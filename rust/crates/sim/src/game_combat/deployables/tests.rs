@@ -2026,3 +2026,66 @@ fn deployable_heal_restores_vitals_and_emits_health_update() {
     assert!((healed - 50.0).abs() < 1e-6);
     assert_eq!(room.take_scripted_health().len(), 1);
 }
+
+#[test]
+fn persistent_burn_zone_ticks_ignore_armor_dot_and_expires() {
+    let mut room = RoomSimulation::new(Vec::new()).unwrap();
+    room.spawn_burn_zone(0xa000_0101, 0, [0.0, 0.0, 0.0], 4.0, 62.5, 3);
+    assert_eq!(
+        room.world
+            .query::<&PersistentBurnZone>()
+            .iter(&room.world)
+            .count(),
+        1
+    );
+    room.advance_deployables(1);
+    room.advance_deployables(2);
+    assert_eq!(
+        room.world
+            .query::<&PersistentBurnZone>()
+            .iter(&room.world)
+            .count(),
+        1
+    );
+    room.advance_deployables(3);
+    assert_eq!(
+        room.world
+            .query::<&PersistentBurnZone>()
+            .iter(&room.world)
+            .count(),
+        0
+    );
+}
+
+#[test]
+fn spawn_impact_deployable_with_normal_aligns_sloped_rotation() {
+    let mut room = RoomSimulation::new(Vec::new()).unwrap();
+    let spawn = ImpactSpawn {
+        definition: 0x0400_0000_0000_7778,
+        on_spawn_graph: None,
+    };
+    let slope_normal = [
+        0.0,
+        std::f64::consts::FRAC_1_SQRT_2,
+        std::f64::consts::FRAC_1_SQRT_2,
+    ];
+    room.spawn_impact_deployable_with_normal(
+        0xa000_0101,
+        0,
+        spawn,
+        [1.0, 0.5, 2.0],
+        0,
+        Some(slope_normal),
+        10,
+    );
+    let created = room.take_created();
+    assert_eq!(created.len(), 1);
+    let Some(Operation::Create(create)) = &created[0].operation else {
+        panic!("expected Create");
+    };
+    assert!(
+        create.rotation[0].abs() > 0.1,
+        "expected non-zero pitch quaternion component on sloped surface, got {:?}",
+        create.rotation
+    );
+}

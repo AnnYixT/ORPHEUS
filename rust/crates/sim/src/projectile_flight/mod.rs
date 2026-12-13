@@ -407,6 +407,7 @@ pub struct ProjectileFlight {
     amplification: RayAmplification,
     deflected_owner: Option<(u32, u8)>,
     contact_interceptors: Vec<u32>,
+    recent_positions: Vec<Vec3>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -539,6 +540,43 @@ impl ProjectileFlight {
         direct.max(blast)
     }
 
+    pub(crate) fn recent_lag_comp_segment(&self) -> (Vec3, Vec3) {
+        (
+            self.recent_positions
+                .first()
+                .copied()
+                .unwrap_or(self.position),
+            self.position,
+        )
+    }
+
+    pub(crate) fn is_stuck(&self) -> bool {
+        self.stuck.is_some()
+    }
+
+    pub(crate) fn stuck_anchor(&self) -> Option<u32> {
+        self.stuck.and_then(|s| s.anchor.map(|(w, _)| w))
+    }
+
+    pub(crate) fn attach_stuck_anchor(&mut self, anchor: u32, hit_point: Vec3, anchor_pos: Vec3) {
+        if let Some(stuck) = &mut self.stuck {
+            stuck.anchor = Some((
+                anchor,
+                [
+                    hit_point[0] - anchor_pos[0],
+                    hit_point[1] - anchor_pos[1],
+                    hit_point[2] - anchor_pos[2],
+                ],
+            ));
+        }
+    }
+
+    pub(crate) fn detach_stuck_barrier(&mut self) {
+        if let Some(stuck) = &mut self.stuck {
+            stuck.anchor = None;
+        }
+    }
+
     #[allow(dead_code)]
     pub(crate) fn terrain_radius(&self) -> f32 {
         self.ballistics.terrain_radius
@@ -620,6 +658,7 @@ impl ProjectileFlight {
             amplification: RayAmplification::default(),
             deflected_owner: None,
             contact_interceptors: Vec::new(),
+            recent_positions: vec![position],
         })
     }
 
@@ -800,6 +839,10 @@ impl ProjectileFlight {
                     Segment::Rebounded(spent) => duration -= spent,
                     Segment::Ended(end) => return Ok(Some(end)),
                 }
+            }
+            self.recent_positions.push(self.position);
+            if self.recent_positions.len() > 6 {
+                self.recent_positions.remove(0);
             }
         }
         Ok(None)

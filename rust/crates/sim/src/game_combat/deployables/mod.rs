@@ -14,7 +14,11 @@ use std::{
 
 mod amplification;
 mod barriers;
+mod burn_zones;
 mod companion;
+
+#[cfg(test)]
+pub use burn_zones::PersistentBurnZone;
 mod fuse;
 mod motion;
 mod pet_model_attachment;

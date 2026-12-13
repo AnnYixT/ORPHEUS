@@ -1107,6 +1107,11 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                 .map_err(unsupported)?;
         }
         self.frame = command.frame;
+        crate::room_script_world::RoomScriptWorld::step_recall_rewind_on_entity(
+            &mut self.ecs,
+            self.subject,
+            command.frame,
+        );
         #[cfg(feature = "inspector")]
         if let Some(before) = trace_charge {
             crate::owner_trace::playtest(format_args!(

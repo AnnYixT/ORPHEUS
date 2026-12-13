@@ -57,6 +57,17 @@ pub fn yaw_rotation(yaw: f64) -> [f32; 4] {
     [0.0, sin as f32, 0.0, cos as f32]
 }
 
+pub fn surface_rotation(yaw: i32, pitch: i32) -> [f32; 4] {
+    let (sy, cy) = (f64::from(yaw) * PI / 65536.0).sin_cos();
+    let (sp, cp) = (f64::from(pitch) * PI / 65536.0).sin_cos();
+    [
+        (cy * sp) as f32,
+        (sy * cp) as f32,
+        (-sy * sp) as f32,
+        (cy * cp) as f32,
+    ]
+}
+
 /// Capture the ordered components, skin and pose once so budget probes and
 /// reliable retries serialize the same entity lifetime.
 pub fn body_create(input: BodyCreate<'_>, view: BodyView<'_>, pools: &PoolCatalog) -> EntityUpdate {

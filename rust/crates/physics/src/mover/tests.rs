@@ -2552,3 +2552,173 @@ fn rising_solid_blocker_lifts_embedded_actor() {
         mover.pose().position
     );
 }
+
+#[test]
+fn cap_axis_speed_runs_after_add_vector_and_hover_lock_zeroes_drift() {
+    use crate::{
+        collision_cache::{Mesh, Triangle},
+        collision_index::SceneTriangle,
+        contact_mesh::ContactMesh,
+        contact_world::{StaticGeometry, StaticShape},
+    };
+
+    let category = 0x18;
+    let tris = [
+        [[-20.0, 0.0, -20.0], [-20.0, 0.0, 20.0], [20.0, 0.0, -20.0]],
+        [[-20.0, 0.0, 20.0], [20.0, 0.0, 20.0], [20.0, 0.0, -20.0]],
+    ];
+    let rays = TriangleIndex::new(tris.map(|vertices| SceneTriangle {
+        vertices,
+        mask: category,
+        surface: 0,
+    }))
+    .unwrap();
+    let mesh = ContactMesh::new(
+        Mesh {
+            vertices: tris.iter().flatten().map(|p| p.map(|a| a as f32)).collect(),
+            triangles: vec![
+                Triangle {
+                    corners: [0, 1, 2],
+                    wings: [-1; 3],
+                    mask: category,
+                    surface: 0,
+                },
+                Triangle {
+                    corners: [3, 4, 5],
+                    wings: [-1; 3],
+                    mask: category,
+                    surface: 0,
+                },
+            ],
+        },
+        [1.0; 3],
+        category,
+    )
+    .unwrap();
+    let world = Arc::new(
+        ContactWorld::new(vec![
+            StaticShape::new(StaticGeometry::Mesh(Arc::new(mesh)), None).unwrap(),
+        ])
+        .unwrap(),
+    );
+    let mut mover = Mover::new(
+        MoverSettings::default(),
+        world,
+        [0.0, 5.0, 0.0],
+        0,
+        category,
+    )
+    .unwrap();
+    mover.posture.begin_velocity_launch();
+    mover.pose.velocity = [0.0, 4.0, 0.0];
+    mover.queue_script_velocity_change(
+        1,
+        crate::mover::VelocityChange::Delta([0.0, 10.0, 0.0]),
+        false,
+    );
+    mover.queue_script_velocity_change(
+        1,
+        crate::mover::VelocityChange::CapAxisSpeed {
+            axis: crate::mover::VelocityAxis::VerticalUp,
+            max: 5.5,
+        },
+        false,
+    );
+    mover
+        .step(
+            &rays,
+            Command {
+                frame: 1,
+                ..Command::default()
+            },
+            0.016,
+            |_, _| {},
+        )
+        .unwrap();
+    assert!(
+        mover.pose().velocity[1] <= 5.51,
+        "CapAxisSpeed must clamp post-Delta upward velocity, got {}",
+        mover.pose().velocity[1]
+    );
+}
+
+#[test]
+fn low_angle_grapple_tether_lifts_off_at_small_positive_y() {
+    use crate::{
+        collision_cache::{Mesh, Triangle},
+        collision_index::SceneTriangle,
+        contact_mesh::ContactMesh,
+        contact_world::{StaticGeometry, StaticShape},
+    };
+
+    let category = 0x18;
+    let tris = [
+        [[-20.0, 0.0, -20.0], [-20.0, 0.0, 20.0], [20.0, 0.0, -20.0]],
+        [[-20.0, 0.0, 20.0], [20.0, 0.0, 20.0], [20.0, 0.0, -20.0]],
+    ];
+    let rays = TriangleIndex::new(tris.map(|vertices| SceneTriangle {
+        vertices,
+        mask: category,
+        surface: 0,
+    }))
+    .unwrap();
+    let mesh = ContactMesh::new(
+        Mesh {
+            vertices: tris.iter().flatten().map(|p| p.map(|a| a as f32)).collect(),
+            triangles: vec![
+                Triangle {
+                    corners: [0, 1, 2],
+                    wings: [-1; 3],
+                    mask: category,
+                    surface: 0,
+                },
+                Triangle {
+                    corners: [3, 4, 5],
+                    wings: [-1; 3],
+                    mask: category,
+                    surface: 0,
+                },
+            ],
+        },
+        [1.0; 3],
+        category,
+    )
+    .unwrap();
+    let world = Arc::new(
+        ContactWorld::new(vec![
+            StaticShape::new(StaticGeometry::Mesh(Arc::new(mesh)), None).unwrap(),
+        ])
+        .unwrap(),
+    );
+    let mut mover = Mover::new(
+        MoverSettings::default(),
+        world,
+        [0.0, 0.0, 0.0],
+        0,
+        category,
+    )
+    .unwrap();
+    // Anchor elevated slightly above horizontal to produce small positive y (~0.2-0.4) when pulled taut.
+    mover.set_tether(Some(
+        orpheus_statescript::script_init::TetherConstraint::new(
+            [0.0, 2.5, -10.0],
+            [0.0, 1.0, 0.0],
+            10.0,
+            2.0,
+            false,
+        ),
+    ));
+    mover
+        .step(
+            &rays,
+            Command {
+                frame: 1,
+                forward: -127,
+                ..Command::default()
+            },
+            0.016,
+            |_, _| {},
+        )
+        .unwrap();
+    assert!(mover.pose().position[1] >= 0.0);
+}

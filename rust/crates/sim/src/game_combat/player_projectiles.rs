@@ -218,6 +218,7 @@ impl RoomSimulation {
                 proj_barrier_damage,
                 proj_dir,
                 piercing_impacts,
+                stuck_without_anchor_pos,
                 result,
             ) = {
                 let barrier_probe_fn = |origin: Vec3, direction: Vec3, reach: f64| {
@@ -234,10 +235,41 @@ impl RoomSimulation {
                         None
                     }
                 };
+                let anchor_wire = self
+                    .world
+                    .get::<AdmittedFlight>(entity)
+                    .and_then(|active| active.flight.stuck_anchor());
+                let barrier_anchor_pos = anchor_wire.and_then(|w| {
+                    self.pet(w)
+                        .map(|p| p.position)
+                        .or_else(|| self.deployable(w).map(|d| d.position))
+                });
+                let mut detach_missing_barrier = false;
+                if let Some(w) = anchor_wire {
+                    if let Some(pos) = barrier_anchor_pos {
+                        if !candidates.iter().any(|(cw, _)| *cw == w) {
+                            candidates.push((
+                                w,
+                                crate::game_hitscan::TargetPose {
+                                    feet: pos,
+                                    height: 2.0,
+                                    radius: 0.5,
+                                    eye: 1.5,
+                                }
+                                .into(),
+                            ));
+                        }
+                    } else if !candidates.iter().any(|(cw, _)| *cw == w) {
+                        detach_missing_barrier = true;
+                    }
+                }
                 let mut active = self
                     .world
                     .get_mut::<AdmittedFlight>(entity)
                     .ok_or(CombatError::MissingFlight { connection, entity })?;
+                if detach_missing_barrier {
+                    active.flight.detach_stuck_barrier();
+                }
                 active.flight.set_contact_interceptors(interceptors);
                 let blast_radius = active.flight.blast_radius();
                 let direct_effect = active.flight.direct_effect();
@@ -307,6 +339,9 @@ impl RoomSimulation {
                 );
                 let proj_barrier_damage = active.flight.barrier_impact_damage();
                 let piercing_impacts = active.flight.drain_piercing_impacts();
+                let stuck_without_anchor =
+                    active.flight.is_stuck() && active.flight.stuck_anchor().is_none();
+                let stuck_pos = active.flight.position();
                 (
                     active.token,
                     active.launch_frame,
@@ -320,9 +355,23 @@ impl RoomSimulation {
                     proj_barrier_damage,
                     proj_dir,
                     piercing_impacts,
+                    stuck_without_anchor.then_some(stuck_pos),
                     result,
                 )
             };
+            if let (Some(stuck_pos), Some((b_wire, _, _)), Ok(None)) =
+                (stuck_without_anchor_pos, hit_barrier, &result)
+            {
+                if let Some(b_pos) = self
+                    .pet(b_wire)
+                    .map(|p| p.position)
+                    .or_else(|| self.deployable(b_wire).map(|d| d.position))
+                {
+                    if let Some(mut active) = self.world.get_mut::<AdmittedFlight>(entity) {
+                        active.flight.attach_stuck_anchor(b_wire, stuck_pos, b_pos);
+                    }
+                }
+            }
             if let (Some((defender, _)), Ok(Some(end))) = (absorbed_by, &result) {
                 if end.impact && end.contact.is_none() {
                     self.finish_projectile_controller(
@@ -445,19 +494,39 @@ impl RoomSimulation {
                         })
                     {
                         let team = self.actor_team(deflector).unwrap_or(context.team);
+                        let mut redirected_script = None;
                         if reflect
                             && self.world.get_mut::<AdmittedFlight>(entity).is_some_and(
                                 |mut active| {
-                                    active.flight.redirect(
+                                    let ok = active.flight.redirect(
                                         deflector,
                                         team,
                                         end.point,
                                         aim,
                                         context.tick,
-                                    )
+                                    );
+                                    if ok {
+                                        redirected_script = active.flight.script_entity;
+                                    }
+                                    ok
                                 },
                             )
                         {
+                            if let Some(script_wire) = redirected_script {
+                                let ecs_opt = self.deployable_mut(script_wire).map(|mut dep| {
+                                    dep.owner = deflector;
+                                    dep.team = team;
+                                    dep.ecs_entity
+                                });
+                                if let Some(ecs) = ecs_opt {
+                                    if let Some(mut sub) = self.world.get_mut::<
+                                        crate::room_script_world::components::ScriptSubjectComponent,
+                                    >(ecs) {
+                                        sub.owner = deflector;
+                                        sub.team = Some(team);
+                                    }
+                                }
+                            }
                             self.position_projectile_controller(entity, context.tick);
                             self.report_rebound_position(entity, context.tick);
                             continue;
@@ -619,12 +688,13 @@ impl RoomSimulation {
                                     .player_body(owner)
                                     .map(|state| state.mover.pose().yaw)
                                     .unwrap_or(0);
-                                self.spawn_impact_deployable(
+                                self.spawn_impact_deployable_with_normal(
                                     owner.entity,
                                     context.team,
                                     spawn,
                                     end.point,
                                     yaw,
+                                    end.normal,
                                     context.tick,
                                 );
                             }

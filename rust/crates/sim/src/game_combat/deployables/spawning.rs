@@ -460,6 +460,7 @@ impl RoomSimulation {
         self.events_mut().created.push(update);
     }
 
+    #[cfg(test)]
     pub(in crate::game_combat) fn spawn_impact_deployable(
         &mut self,
         owner: u32,
@@ -467,6 +468,20 @@ impl RoomSimulation {
         spawn: ImpactSpawn,
         position: Vec3,
         yaw: i32,
+        tick: u32,
+    ) {
+        self.spawn_impact_deployable_with_normal(owner, team, spawn, position, yaw, None, tick);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::game_combat) fn spawn_impact_deployable_with_normal(
+        &mut self,
+        owner: u32,
+        team: u8,
+        spawn: ImpactSpawn,
+        position: Vec3,
+        yaw: i32,
+        normal: Option<Vec3>,
         tick: u32,
     ) {
         // Bound active deployables per owner by retiring the oldest if needed.
@@ -545,6 +560,11 @@ impl RoomSimulation {
                     .and_then(|(_, frame)| frame.primary_possessor(owner))
             })
             .flatten();
+        let (effective_yaw, surface_pitch) =
+            normal.filter(|n| n[1] < 0.999).map_or((yaw, None), |n| {
+                let (sy, sp) = crate::game_combat::mine_room::surface_angles(n);
+                (sy, Some(sp))
+            });
         let with_create_movement = create_flags.requires_create_movement();
         let Some(mut update) = entity_create_update_ext(
             entity,
@@ -553,7 +573,7 @@ impl RoomSimulation {
             spawn.definition,
             None,
             position,
-            yaw,
+            effective_yaw,
             None,
             vitals.as_ref(),
             supported,
@@ -562,6 +582,11 @@ impl RoomSimulation {
         ) else {
             return;
         };
+        if let Some(pitch) = surface_pitch {
+            if let Some(Operation::Create(create)) = &mut update.operation {
+                create.rotation = crate::game_body::surface_rotation(effective_yaw, pitch);
+            }
+        }
         self.apply_body_presentation(owner, spawn.definition, &mut update);
         let armed_effects = graphs_and_mode.as_ref().and_then(|(graphs, _)| {
             crate::script_snapshot_wire::ArmingEffects::from_definition(graphs, body?)
@@ -613,7 +638,7 @@ impl RoomSimulation {
                 team,
                 definition: spawn.definition,
                 position,
-                yaw,
+                yaw: effective_yaw,
                 vitals,
                 create_components: supported,
                 pet_owner,
@@ -657,7 +682,42 @@ impl RoomSimulation {
         if self.actors_index().deployable_entities.is_empty() || max_dist <= 0.0 {
             return None;
         }
-        let mut hit: Option<(u32, f64, Vec3)> = None;
+        let mut hit: Option<(u32, f64, Vec3, bool)> = None;
+        let graphs_opt = self.deployable_graphs().map(|(g, _)| g);
+        let mut flight_query = self.world.query::<(
+            Entity,
+            &crate::game_combat::AdmittedFlight,
+            Option<&crate::game_combat::FlightOwnerComponent>,
+        )>();
+        let mut owner_fuse_flights: Vec<(Entity, Option<u32>, Vec3, Vec3)> = Vec::new();
+        for (f_ent, active, f_owner) in flight_query.iter(&self.world) {
+            if f_owner.is_none_or(|o| o.owner.entity != shooter) {
+                continue;
+            }
+            let has_fuse = active.flight.definition().is_some_and(|def| {
+                graphs_opt.as_deref().is_some_and(|g| {
+                    g.persistent_projectile(def)
+                        .and_then(|b| fuse::script(g, b))
+                        .is_some()
+                })
+            });
+            if has_fuse {
+                let (tail, head) = active.flight.recent_lag_comp_segment();
+                owner_fuse_flights.push((f_ent, active.flight.script_entity, tail, head));
+            }
+        }
+        for (f_ent, script_wire, tail, head) in owner_fuse_flights {
+            if let Some(dist) = crate::static_ray::capsule_entry_distance(
+                origin, direction, max_dist, tail, head, 0.55,
+            ) {
+                if hit.is_none_or(|(_, prev, _, _)| dist < prev) {
+                    // Always detonate at the current authoritative position `head`, never `tail`.
+                    hit = Some((script_wire.unwrap_or(0), dist, head, true));
+                    let _ = self.world.despawn(f_ent);
+                    break;
+                }
+            }
+        }
         for (wire, dep) in self.iter_deployables() {
             // Only owner-shootable unarmored/low-HP throwables (not turrets/lamps with >= 100 HP,
             // and never Wrecking Ball's own Proximity Mines).
@@ -671,15 +731,32 @@ impl RoomSimulation {
             if let Some(dist) = crate::static_ray::capsule_entry_distance(
                 origin, direction, max_dist, center, center, 0.45,
             ) {
-                if hit.is_none_or(|(_, prev, _)| dist < prev) {
-                    hit = Some((wire, dist, center));
+                if hit.is_none_or(|(_, prev, _, _)| dist < prev) {
+                    hit = Some((wire, dist, center, false));
                 }
             }
         }
-        let (wire, dist, center) = hit?;
-        if self.remove_deployable_entity(wire).is_some() {
-            Arc::make_mut(&mut self.actors_index_mut().retired_entity_ids).insert(wire);
-            self.events_mut().retired_enemies.push(wire);
+        let (wire, dist, center, from_air_flight) = hit?;
+        if wire != 0 {
+            if from_air_flight {
+                let has_vm = self.deployable(wire).is_some_and(|d| d.component.is_some());
+                if has_vm {
+                    if let Some(mut dep) = self.deployable_mut(wire) {
+                        dep.position = center;
+                        if let Some(comp) = dep.component.as_mut() {
+                            let _ = comp.queue_entity_message(
+                                fuse::DAMAGED,
+                                crate::script_wire::Variables::new(),
+                            );
+                            return Some(dist);
+                        }
+                    }
+                }
+            }
+            if self.remove_deployable_entity(wire).is_some() {
+                Arc::make_mut(&mut self.actors_index_mut().retired_entity_ids).insert(wire);
+                self.events_mut().retired_enemies.push(wire);
+            }
         }
         let radius = 5.0_f64;
         let targets: Vec<(u32, f64)> = self
@@ -790,6 +867,7 @@ impl RoomSimulation {
 
     pub(in crate::game_combat) fn advance_deployables_at(&mut self, tick: u32, now: Duration) {
         self.step_status_effects(tick);
+        self.step_burn_zones(tick, now);
         self.advance_scheduled_voices(tick);
         self.advance_progression_and_replay(tick);
         self.step_hero_mechanics(tick, now);

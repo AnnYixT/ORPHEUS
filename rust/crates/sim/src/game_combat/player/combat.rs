@@ -662,10 +662,7 @@ impl RoomSimulation {
         let target_facts = state.health_target_facts();
         let (attacker_out_dmg, _, _, _, _) = self.actor_combat_modifiers(source);
         let (_, victim_in_dmg, _, _, _) = self.actor_combat_modifiers(impact.entity);
-        let invulnerable = self
-            .actor_status(impact.entity)
-            .and_then(|s| s.invulnerable_until)
-            .is_some_and(|until| context.tick < until);
+        let invulnerable = self.actor_is_invulnerable(impact.entity, context.tick);
         let crit_scale = if impact.critical {
             self.actor_critical_profile_multiplier(source, impact.entity)
                 .unwrap_or(1.0)

@@ -7572,3 +7572,94 @@ fn absorption_matrix_intercepts_enemy_ray_and_records_damage_blocked() {
     assert!(friendly.is_none());
     drop(room);
 }
+
+#[test]
+fn rip_tire_native_camera_contract_decodes() {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../fixtures/behavior/rip-tire-native-camera-v1.json"
+    ))
+    .unwrap();
+    assert_eq!(fixture["case_id"], "rip-tire.native-camera-inputs.v1");
+    assert!(fixture["synthetic_checkpoint"].is_object());
+}
+
+#[test]
+fn recall_rewind_interpolates_trail_across_ticks_and_restores_hp() {
+    let mut room = RoomSimulation::new(Vec::new()).unwrap();
+    let ecs = room
+        .world
+        .spawn((
+            crate::room_script_world::components::ScriptPoseComponent {
+                recall_history: std::collections::VecDeque::from([
+                    (1, [0.0, 0.0, 0.0], 150.0),
+                    (10, [5.0, 0.0, 0.0], 120.0),
+                    (20, [10.0, 0.0, 0.0], 50.0),
+                ]),
+                recall_rewind: Some(crate::room_script_world::components::RecallRewindState {
+                    trail: vec![[10.0, 0.0, 0.0], [5.0, 0.0, 0.0], [0.0, 0.0, 0.0]],
+                    target_hp: 150.0,
+                    elapsed_ticks: 0,
+                    total_ticks: 4,
+                }),
+                ..Default::default()
+            },
+            crate::room_script_world::components::ScriptVitalsComponent {
+                vitals: crate::vitals::Vitals::with_current_health(150.0, 0.0, 0.0, 50.0),
+                death_source: None,
+            },
+            crate::room_script_world::components::ScriptMotionOutboxComponent::default(),
+        ))
+        .id();
+
+    // Tick 1: halfway toward first waypoint, not finished yet.
+    assert!(
+        crate::room_script_world::RoomScriptWorld::step_recall_rewind_on_entity(
+            &mut room.world,
+            ecs,
+            21
+        )
+    );
+    let pose = room
+        .world
+        .get::<crate::room_script_world::components::ScriptPoseComponent>(ecs)
+        .unwrap();
+    assert!(pose.recall_rewind.is_some());
+    assert!(
+        (room
+            .world
+            .get::<crate::room_script_world::components::ScriptVitalsComponent>(ecs)
+            .unwrap()
+            .vitals
+            .total()
+            - 50.0)
+            .abs()
+            < 1e-6
+    );
+
+    // Finish remaining 3 ticks (total 4).
+    for f in 22..=24 {
+        assert!(
+            crate::room_script_world::RoomScriptWorld::step_recall_rewind_on_entity(
+                &mut room.world,
+                ecs,
+                f
+            )
+        );
+    }
+    let pose = room
+        .world
+        .get::<crate::room_script_world::components::ScriptPoseComponent>(ecs)
+        .unwrap();
+    assert!(pose.recall_rewind.is_none());
+    assert!(
+        (room
+            .world
+            .get::<crate::room_script_world::components::ScriptVitalsComponent>(ecs)
+            .unwrap()
+            .vitals
+            .total()
+            - 150.0)
+            .abs()
+            < 1e-6
+    );
+}

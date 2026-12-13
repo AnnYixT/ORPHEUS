@@ -902,13 +902,19 @@ impl Mover {
             let mut any_server_only = false;
             let mut script_launched = false;
             for &(_, change, server_only) in &due_script_velocity {
-                if change.is_scalar_speed_op() {
+                if change.is_scalar_speed_op() && !change.is_post_vector_cap_op() {
                     script_launched |= change.apply_with_jump(&mut velocity, settings.jump_speed);
                     any_server_only |= server_only;
                 }
             }
             for &(_, change, server_only) in &due_script_velocity {
                 if !change.is_scalar_speed_op() {
+                    script_launched |= change.apply_with_jump(&mut velocity, settings.jump_speed);
+                    any_server_only |= server_only;
+                }
+            }
+            for &(_, change, server_only) in &due_script_velocity {
+                if change.is_post_vector_cap_op() {
                     script_launched |= change.apply_with_jump(&mut velocity, settings.jump_speed);
                     any_server_only |= server_only;
                 }
@@ -931,6 +937,12 @@ impl Mover {
             }
         }
         if ground != Ground::Standing && move_to_velocity.is_none() {
+            if settings.gravity_scale <= 1e-4
+                && settings.run_forward <= 0.01
+                && settings.run_strafe <= 0.01
+            {
+                velocity[1] = 0.0;
+            }
             self.posture.apply_fall(settings.gravity_scale, dt);
         }
         // A pre-cast jump is history, not a jump request on the terminal pose.
@@ -1225,7 +1237,7 @@ impl Mover {
         let movement = self.body.move_capsule_against(displacement, dt, blockers)?;
         let actor_contact = movement.actor_contact;
         let [mut x, mut y, mut z] = clip_velocity(velocity, movement.planes).map(f64::from);
-        let tether_liftoff = grounded && limited.is_some() && y > 0.5;
+        let tether_liftoff = grounded && limited.is_some() && y > 0.1;
         if tether_liftoff {
             self.posture.flags |= u32::from(crate::mover_ground::NOT_GROUND);
             self.posture.air_ticks = self.posture.air_ticks.max(1);

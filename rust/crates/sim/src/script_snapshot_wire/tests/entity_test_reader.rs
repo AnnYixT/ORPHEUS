@@ -593,6 +593,58 @@ fn stage_4e_contract_catalog_fixtures_are_valid_json() {
             "reinhardt-practice-owner-v1.json",
             include_str!("../../../../../../fixtures/behavior/reinhardt-practice-owner-v1.json"),
         ),
+        (
+            "chain-hook-recipient-pull-v1.json",
+            include_str!("../../../../../../fixtures/behavior/chain-hook-recipient-pull-v1.json"),
+        ),
+        (
+            "genji-authored-cooldown-v1.json",
+            include_str!("../../../../../../fixtures/behavior/genji-authored-cooldown-v1.json"),
+        ),
+        (
+            "genji-authored-deflect-v1.json",
+            include_str!("../../../../../../fixtures/behavior/genji-authored-deflect-v1.json"),
+        ),
+        (
+            "genji-climb-worker-v1.json",
+            include_str!("../../../../../../fixtures/behavior/genji-climb-worker-v1.json"),
+        ),
+        (
+            "hook-blocked-recovery-v1.json",
+            include_str!("../../../../../../fixtures/behavior/hook-blocked-recovery-v1.json"),
+        ),
+        (
+            "hook-natural-worker-v1.json",
+            include_str!("../../../../../../fixtures/behavior/hook-natural-worker-v1.json"),
+        ),
+        (
+            "hook-repeated-secondary-v1.json",
+            include_str!("../../../../../../fixtures/behavior/hook-repeated-secondary-v1.json"),
+        ),
+        (
+            "hook-side-placement-v1.json",
+            include_str!("../../../../../../fixtures/behavior/hook-side-placement-v1.json"),
+        ),
+        (
+            "lucio-movement-v1.json",
+            include_str!("../../../../../../fixtures/behavior/lucio-movement-v1.json"),
+        ),
+        (
+            "rip-tire-control-cycle-v1.json",
+            include_str!("../../../../../../fixtures/behavior/rip-tire-control-cycle-v1.json"),
+        ),
+        (
+            "rip-tire-native-camera-v1.json",
+            include_str!("../../../../../../fixtures/behavior/rip-tire-native-camera-v1.json"),
+        ),
+        (
+            "winston-jump-cycle-v1.json",
+            include_str!("../../../../../../fixtures/behavior/winston-jump-cycle-v1.json"),
+        ),
+        (
+            "winston-primal-knockback-v1.json",
+            include_str!("../../../../../../fixtures/behavior/winston-primal-knockback-v1.json"),
+        ),
     ];
     for &(name, raw) in fixtures {
         let doc: serde_json::Value =

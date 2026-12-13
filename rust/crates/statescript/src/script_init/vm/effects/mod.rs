@@ -30,6 +30,7 @@ use crate::script_init::{
     },
 };
 
+mod kinematics_motion;
 mod kinematics_status;
 mod motion_waves;
 mod placement_cast;

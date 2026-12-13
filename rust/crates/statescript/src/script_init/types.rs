@@ -304,6 +304,22 @@ pub struct TetherConstraint {
 }
 
 impl TetherConstraint {
+    pub fn new(
+        anchor: [f64; 3],
+        attach_offset: [f64; 3],
+        rope_len: f64,
+        min_rope_len: f64,
+        jump_was_held: bool,
+    ) -> Self {
+        Self {
+            anchor,
+            attach_offset,
+            rope_len,
+            min_rope_len,
+            jump_was_held,
+        }
+    }
+
     fn radius(self, feet: [f64; 3]) -> [f64; 3] {
         std::array::from_fn(|i| feet[i] - self.anchor[i] + self.attach_offset[i])
     }

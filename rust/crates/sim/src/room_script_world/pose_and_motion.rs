@@ -279,29 +279,85 @@ impl RoomScriptWorld<'_> {
         true
     }
 
-    pub(super) fn ecs_execute_recall(&mut self, site: Site, frame: u32) -> Option<[f64; 3]> {
+    pub(super) fn ecs_execute_recall(&mut self, site: Site, _frame: u32) -> Option<[f64; 3]> {
         let sub = self.subject_comp()?;
         if site.entity != sub.entity {
             return None;
         }
-        let (pos, recorded_hp) = {
-            let pose = self.pose_mut()?;
-            let &(_, pos, hp) = pose.recall_history.front()?;
-            pose.recall_history.clear();
-            (pos, hp)
+        let pose = self.pose_mut()?;
+        let trail: Vec<[f64; 3]> = pose
+            .recall_history
+            .iter()
+            .rev()
+            .map(|&(_, p, _)| p)
+            .collect();
+        let recorded_hp = pose.recall_history.front().map(|x| x.2)?;
+        let dest = trail.last().copied()?;
+        pose.recall_history.clear();
+        pose.recall_rewind = Some(super::components::RecallRewindState {
+            trail,
+            target_hp: recorded_hp,
+            elapsed_ticks: 0,
+            total_ticks: 56,
+        });
+        Some(dest)
+    }
+
+    pub(crate) fn step_recall_rewind_on_entity(
+        world: &mut bevy_ecs::world::World,
+        entity: bevy_ecs::entity::Entity,
+        frame: u32,
+    ) -> bool {
+        let Some((pos, finished_hp)) = world
+            .get_mut::<super::components::ScriptPoseComponent>(entity)
+            .and_then(|mut pose| {
+                let fallback_pos = pose.position;
+                let rewind = pose.recall_rewind.as_mut()?;
+                rewind.elapsed_ticks += 1;
+                let total = rewind.total_ticks.max(1);
+                let t = (f64::from(rewind.elapsed_ticks) / f64::from(total)).clamp(0.0, 1.0);
+                let pos = if rewind.trail.len() <= 1 {
+                    rewind.trail.first().copied().unwrap_or(fallback_pos)
+                } else {
+                    let scaled = t * ((rewind.trail.len() - 1) as f64);
+                    let idx = (scaled.floor() as usize).min(rewind.trail.len() - 2);
+                    let frac = scaled - (idx as f64);
+                    let a = rewind.trail[idx];
+                    let b = rewind.trail[idx + 1];
+                    [
+                        a[0] + (b[0] - a[0]) * frac,
+                        a[1] + (b[1] - a[1]) * frac,
+                        a[2] + (b[2] - a[2]) * frac,
+                    ]
+                };
+                let done = rewind.elapsed_ticks >= total;
+                let hp = done.then_some(rewind.target_hp);
+                if done {
+                    pose.recall_rewind = None;
+                }
+                Some((pos, hp))
+            })
+        else {
+            return false;
         };
-        if let Some(vitals) = self.vitals_comp_mut() {
-            let cur = vitals.vitals.total();
-            if recorded_hp > cur {
-                vitals.vitals.heal(recorded_hp - cur);
+        if let Some(target_hp) = finished_hp {
+            if let Some(mut vitals) =
+                world.get_mut::<super::components::ScriptVitalsComponent>(entity)
+            {
+                let cur = vitals.vitals.total();
+                if target_hp > cur {
+                    vitals.vitals.heal(target_hp - cur);
+                }
             }
         }
         if let Some(reloc) = Relocation::new(pos) {
-            if let Some(outbox) = self.motion_outbox_mut() {
+            if let Some(mut outbox) =
+                world.get_mut::<super::components::ScriptMotionOutboxComponent>(entity)
+            {
                 outbox.scripted_motion = Some((frame, ScriptedMotion::Teleport(reloc)));
             }
         }
-        Some(pos)
+        true
     }
 
     pub(super) fn ecs_set_ball_roll_state(

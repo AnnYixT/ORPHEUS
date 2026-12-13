@@ -347,6 +347,14 @@ impl ScriptSubjectComponent {
 }
 
 /// Spatial pose, kinematics, mover settings, and view history for a scripted entity.
+#[derive(Clone, Debug)]
+pub(crate) struct RecallRewindState {
+    pub(crate) trail: Vec<[f64; 3]>,
+    pub(crate) target_hp: f64,
+    pub(crate) elapsed_ticks: u32,
+    pub(crate) total_ticks: u32,
+}
+
 #[derive(Component, Clone)]
 pub(crate) struct ScriptPoseComponent {
     pub(crate) position: [f64; 3],
@@ -361,6 +369,7 @@ pub(crate) struct ScriptPoseComponent {
     pub(crate) mover_settings: MoverSettings,
     pub(crate) model_hardpoints: Option<Arc<ModelHardpoints>>,
     pub(crate) recall_history: VecDeque<(u32, [f64; 3], f64)>,
+    pub(crate) recall_rewind: Option<RecallRewindState>,
     pub(crate) command_views: VecDeque<ScriptCommandView>,
     pub(crate) wall_contacts: BTreeSet<Site>,
 }
@@ -380,6 +389,7 @@ impl Default for ScriptPoseComponent {
             mover_settings: MoverSettings::default(),
             model_hardpoints: None,
             recall_history: VecDeque::new(),
+            recall_rewind: None,
             command_views: VecDeque::new(),
             wall_contacts: BTreeSet::new(),
         }

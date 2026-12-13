@@ -563,10 +563,17 @@ impl RoomSimulation {
         let Some(&entity) = self.actors_index().players_by_wire.get(&wire) else {
             return false;
         };
-        self.world
+        if self
+            .world
             .get::<PlayerBodyState>(entity)
             .and_then(|state| state.runtime.as_ref())
             .is_some_and(|runtime| runtime.target_tags().presence(INVULNERABLE_TAG) == Some(true))
+        {
+            return true;
+        }
+        self.world
+            .get::<crate::room_script_world::components::ScriptPoseComponent>(entity)
+            .is_some_and(|pose| pose.recall_rewind.is_some())
     }
 
     pub(super) fn actor_is_cc_immune(&self, wire: u32, tick: u32) -> bool {
