@@ -408,6 +408,8 @@ pub struct ProjectileFlight {
     deflected_owner: Option<(u32, u8)>,
     contact_interceptors: Vec<u32>,
     recent_positions: Vec<Vec3>,
+    tether_slow_speed: Option<f64>,
+    effect_pool: Option<f64>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -577,6 +579,44 @@ impl ProjectileFlight {
         }
     }
 
+    pub fn with_tether_slow_speed(mut self, slow_speed: Option<f64>) -> Self {
+        self.tether_slow_speed = slow_speed.filter(|s| s.is_finite() && *s > 0.0);
+        self
+    }
+
+    pub fn with_effect_pool(mut self, pool: Option<f64>) -> Self {
+        self.effect_pool = pool.filter(|p| p.is_finite() && *p > 0.0);
+        self
+    }
+
+    pub fn apply_tether_slowdown(&mut self, tethered: bool) {
+        let Some(slow) = self.tether_slow_speed else {
+            return;
+        };
+        let target_speed = if tethered {
+            slow.min(self.ballistics.speed)
+        } else {
+            self.ballistics.speed
+        };
+        self.velocity = self.direction.map(|axis| axis * target_speed);
+    }
+
+    /// Consume from the finite effect pool; returns `true` if the pool is now exhausted.
+    pub fn consume_effect_pool(&mut self, amount: f64) -> bool {
+        let Some(pool) = &mut self.effect_pool else {
+            return false;
+        };
+        if amount.is_finite() && amount > 0.0 {
+            *pool = (*pool - amount).max(0.0);
+        }
+        if *pool <= 1e-6 {
+            self.ended = true;
+            true
+        } else {
+            false
+        }
+    }
+
     #[allow(dead_code)]
     pub(crate) fn terrain_radius(&self) -> f32 {
         self.ballistics.terrain_radius
@@ -659,6 +699,8 @@ impl ProjectileFlight {
             deflected_owner: None,
             contact_interceptors: Vec::new(),
             recent_positions: vec![position],
+            tether_slow_speed: None,
+            effect_pool: None,
         })
     }
 

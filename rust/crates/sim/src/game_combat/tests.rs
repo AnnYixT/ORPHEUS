@@ -15,7 +15,7 @@ pub(super) fn fixture_bots() -> Vec<Bot> {
     fixture_bots_at([(1, [1.0, 0.0, 0.0]), (1, [2.0, 0.0, 0.0])])
 }
 
-fn fixture_bots_at(spawns: impl IntoIterator<Item = (u8, [f64; 3])>) -> Vec<Bot> {
+pub(super) fn fixture_bots_at(spawns: impl IntoIterator<Item = (u8, [f64; 3])>) -> Vec<Bot> {
     let spawners: Vec<_> = spawns
         .into_iter()
         .map(|(team, position)| {

@@ -45,6 +45,16 @@ impl WorldDelivery {
         bot_dead: bool,
         selected: Option<&[u16]>,
     ) -> io::Result<()> {
+        self.present_scene_script_filtered(projection, bot_dead, selected, None)
+    }
+
+    pub(in crate::game_replication) fn present_scene_script_filtered(
+        &mut self,
+        projection: crate::script_snapshot_wire::SceneProjection<'_>,
+        bot_dead: bool,
+        selected: Option<&[u16]>,
+        hidden: Option<&[u16]>,
+    ) -> io::Result<()> {
         let entity = projection.snapshot.entity;
         if self.gate != Some(entity)
             && self.bots.get(&entity) != Some(&BotLifetime::Live)
@@ -109,6 +119,7 @@ impl WorldDelivery {
         let encoder = projection.encoder;
         let revision = projection.snapshot.revision;
         let can_cache_clean = !projection.snapshot.has_time_sensitive_projection()
+            && hidden.is_none_or(|h| h.is_empty())
             && (!bot || !self.observed_projectiles.has_active_volleys_for(entity));
         if can_cache_clean
             && stream.observer_matches_clean(revision, bot_dead, can_introduce)
@@ -124,6 +135,9 @@ impl WorldDelivery {
             .map_err(invalid)?;
             if bot {
                 snapshot.stage_practice_nameplates((!bot_dead).then_some(base), can_introduce);
+            }
+            if let Some(hidden_ids) = hidden {
+                snapshot.remove_instances(hidden_ids);
             }
             self.observed_projectiles.retain_volleys(&mut snapshot);
             snapshot.map_entity_references(|id| self.projectile_references.resolve(id));
@@ -147,6 +161,9 @@ impl WorldDelivery {
             .map_err(invalid)?;
             if bot {
                 snapshot.stage_practice_nameplates(None, false);
+            }
+            if let Some(hidden_ids) = hidden {
+                snapshot.remove_instances(hidden_ids);
             }
             self.observed_projectiles.retain_volleys(&mut snapshot);
             snapshot.map_entity_references(|id| self.projectile_references.resolve(id));

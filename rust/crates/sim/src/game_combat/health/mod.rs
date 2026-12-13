@@ -72,6 +72,7 @@ impl RoomSimulation {
         &mut self,
         owner: u32,
         id: crate::game_replication::BodyId,
+        tick: u32,
     ) -> bool {
         let possessed_revert = self.player_body(id).and_then(|state| {
             let body_template = state.body_template;
@@ -88,11 +89,26 @@ impl RoomSimulation {
                 });
             primary.filter(|&primary| primary != body_template)
         });
-        let Some(revert_body) = self
-            .remove_active_duplicate(owner)
-            .map(|dup| dup.original_body)
-            .or(possessed_revert)
-        else {
+        if let Some(dup) = self.remove_active_duplicate(owner) {
+            if let Some(state) = self.player_body_mut(id) {
+                if let Some(rt) = state.runtime.as_deref_mut() {
+                    rt.set_ult_charge_scale(1.0);
+                }
+                let floor_hp = dup.pre_duplicate_hp.max(100.0);
+                let cur = state.vitals().map_or(0.0, |v| v.total());
+                if cur < floor_hp {
+                    let _ = state.heal(floor_hp - cur);
+                }
+            }
+            let until = tick.saturating_add(30);
+            if let Some(mut entry) = self.actor_status_mut(id.entity) {
+                entry.invulnerable_until =
+                    Some(entry.invulnerable_until.map_or(until, |c| c.max(until)));
+            }
+            self.insert_pending_duplicate_revert(owner, dup.original_body);
+            return true;
+        }
+        let Some(revert_body) = possessed_revert else {
             return false;
         };
         if let Some(state) = self.player_body_mut(id) {
@@ -489,7 +505,7 @@ impl RoomSimulation {
                         let _ = self.remove_pending_duplicate_revert(owner);
                         false
                     } else {
-                        self.try_revert_dying_player_body(owner, id)
+                        self.try_revert_dying_player_body(owner, id, source.frame)
                     };
                     if outcome.killed && !reverted {
                         let death_pos = self
@@ -595,6 +611,14 @@ impl RoomSimulation {
             }
         });
         if let Some(remaining_stun) = was_sleeping {
+            let mut auras = self
+                .world
+                .query::<&mut super::status_scripts::ActiveAuraStatusComponent>();
+            for mut aura in auras.iter_mut(&mut self.world) {
+                if aura.key.2 == wire && aura.expires_at.is_some() {
+                    aura.expires_at = Some(tick);
+                }
+            }
             if let Some(state) = self.state_mut(wire)? {
                 state.bot.clear_stun();
                 if remaining_stun > 0 {
@@ -610,6 +634,47 @@ impl RoomSimulation {
             self.settle_control_scripts(tick);
         }
         Ok(())
+    }
+
+    pub(in crate::game_combat) fn cleanse_actor_statuses(&mut self, wire: u32, tick: u32) {
+        if let Some(mut status) = self.actor_status_mut(wire) {
+            status.anti_heal_until = None;
+            status.dot_ticks = 0;
+            status.dot_per_tick = 0.0;
+            status.dot_source = 0;
+            status.sleep_until = None;
+            status.stunned_until = None;
+        }
+        if let Ok(Some(state)) = self.state_mut(wire) {
+            state.bot.clear_stun();
+        } else if let Some(id) = self.player_handle_for_wire(wire) {
+            if let Some(player) = self.player_body_mut(id) {
+                player.mover.clear_stun();
+            }
+        }
+        let target_team = self.actor_team(wire);
+        let hostile_sources: Vec<(u32, Option<u8>)> = self
+            .world
+            .query::<&super::status_scripts::ActiveAuraStatusComponent>()
+            .iter(&self.world)
+            .filter(|a| a.key.2 == wire)
+            .map(|a| (a.key.0, self.actor_team(a.key.0)))
+            .collect();
+        let mut auras = self
+            .world
+            .query::<&mut super::status_scripts::ActiveAuraStatusComponent>();
+        for mut aura in auras.iter_mut(&mut self.world) {
+            if aura.key.2 == wire {
+                let is_hostile = hostile_sources
+                    .iter()
+                    .find(|(s, _)| *s == aura.key.0)
+                    .is_some_and(|(_, st)| *st != target_team);
+                if is_hostile {
+                    aura.expires_at = Some(tick);
+                }
+            }
+        }
+        self.settle_control_scripts(tick);
     }
 
     pub(super) fn apply_actor_stun(&mut self, wire: u32, tick: u32, ticks: u32) {

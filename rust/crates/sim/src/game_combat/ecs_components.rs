@@ -45,11 +45,22 @@ pub(crate) struct WitchStaffLinkComponent {
 }
 
 /// Active Echo Duplicate transform attached to the owning player entity.
-#[derive(Component, Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Component, Clone, Copy, Debug, PartialEq)]
 pub(crate) struct DuplicateStateComponent {
     pub(crate) owner: u32,
     pub(crate) original_body: u64,
     pub(crate) expires_tick: u32,
+    pub(crate) pre_duplicate_hp: f64,
+}
+
+/// Active Mercy Resurrect channel (5m initiate, 7m tether break, anti-reuse soul anchor consumed).
+#[derive(Component, Clone, Copy, Debug, PartialEq)]
+pub(crate) struct ResurrectChannelComponent {
+    pub(crate) healer: u32,
+    pub(crate) anchor: SoulAnchorComponent,
+    pub(crate) start_tick: u32,
+    pub(crate) end_tick: u32,
+    pub(crate) max_tether_dist: f64,
 }
 
 /// Pending body revert queued when a duplicated or possessed alternate body expires/reverts.
@@ -104,7 +115,7 @@ pub(crate) struct ServerProjectileWireComponent(pub(crate) u32);
 pub(crate) struct EnemyFlightOrderComponent(pub(crate) u64);
 
 /// Fallen ally soul anchor entity spawned on player or bot death (10s window).
-#[derive(Component, Clone, Copy, Debug)]
+#[derive(Component, Clone, Copy, Debug, PartialEq)]
 pub(crate) struct SoulAnchorComponent {
     pub(crate) body: BodyId,
     pub(crate) bot: Option<u32>,
@@ -136,6 +147,7 @@ impl super::RoomSimulation {
         owner: u32,
         original_body: u64,
         expires_tick: u32,
+        pre_duplicate_hp: f64,
     ) {
         let stale: Vec<bevy_ecs::entity::Entity> = self
             .world
@@ -157,6 +169,7 @@ impl super::RoomSimulation {
                     owner,
                     original_body,
                     expires_tick,
+                    pre_duplicate_hp,
                 });
                 return;
             }
@@ -165,6 +178,7 @@ impl super::RoomSimulation {
             owner,
             original_body,
             expires_tick,
+            pre_duplicate_hp,
         });
     }
 

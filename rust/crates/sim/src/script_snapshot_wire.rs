@@ -184,6 +184,13 @@ impl FrozenVolley {
 }
 
 impl ProjectedSnapshot {
+    /// Remove specific script instance IDs (e.g. caster-team-only aura visuals hidden from enemies).
+    pub(crate) fn remove_instances(&mut self, hidden: &[u16]) {
+        for id in hidden {
+            self.instances.remove(id);
+        }
+    }
+
     /// Rewrite only typed entity references for this peer. Authoritative VM
     /// identities and non-entity values are not changed.
     pub(crate) fn map_entity_references(&mut self, resolve: impl Fn(u32) -> Option<u32>) {

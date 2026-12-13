@@ -608,8 +608,8 @@ impl RoomSimulation {
             .collect();
         let ctx = crate::actor_voice::VoiceContext {
             map: self.config().map_guid,
-            target_hero: None,
             ally_heroes: &ally_heroes,
+            ..Default::default()
         };
         let mut seed = (frame as usize)
             .wrapping_add(speaker_id.entity as usize)

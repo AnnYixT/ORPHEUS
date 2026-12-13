@@ -867,6 +867,7 @@ impl RoomSimulation {
 
     pub(in crate::game_combat) fn advance_deployables_at(&mut self, tick: u32, now: Duration) {
         self.step_status_effects(tick);
+        self.step_aura_los_timeouts(tick);
         self.step_burn_zones(tick, now);
         self.advance_scheduled_voices(tick);
         self.advance_progression_and_replay(tick);

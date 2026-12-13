@@ -2178,6 +2178,25 @@ fn entity_filter(exclusion: u64) -> Json {
 }
 
 #[test]
+fn recipient_self_filter_preserves_category_and_excluded_tag() {
+    let case: Json = serde_json::from_str(include_str!(
+        "../../../../../fixtures/behavior/sound-barrier-v1.json"
+    ))
+    .unwrap();
+    let config = json!({"$":"STU_AC829876", "m_entity":{"$":"STU_B5A0CAF0"},
+        "m_filter":case["recipient_filter"]});
+    let tag = 0x0d60_0000_0000_06ad;
+    for (flags, tagged, accepted) in [(1, false, true), (1, true, false), (16, false, false)] {
+        let mut host = FilterWorld {
+            entity: Some(FILTER_OWNER),
+            flags: Some(flags),
+            tags: BTreeMap::from([(tag, tagged)]),
+        };
+        assert_eq!(evaluate(&config, &mut host), Ok(Value::Bool(accepted)));
+    }
+}
+
+#[test]
 fn entity_filter_distinguishes_rejection_from_unavailable_facts() {
     let mut config = entity_filter(2);
     config["m_filter"]["m_9C7BD8B8"] =

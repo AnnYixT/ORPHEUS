@@ -1258,11 +1258,21 @@ impl WorldDelivery {
             self.present_scene_script(projection)?;
         }
         for projection in scene.enemy_projections().map_err(io::Error::other)? {
-            let dead = scene.simulation().is_bot_dead(projection.snapshot.entity);
-            self.present_scene_script_with_dead(projection, dead, None)?;
+            let entity = projection.snapshot.entity;
+            let dead = scene.simulation().is_bot_dead(entity);
+            let hidden =
+                scene
+                    .simulation()
+                    .hidden_aura_instances(entity, self.owner, self.viewer_team);
+            self.present_scene_script_filtered(projection, dead, None, hidden.as_deref())?;
         }
         for projection in scene.simulation().player_projections(self.owner) {
-            self.present_scene_script(projection)?;
+            let hidden = scene.simulation().hidden_aura_instances(
+                projection.snapshot.entity,
+                self.owner,
+                self.viewer_team,
+            );
+            self.present_scene_script_filtered(projection, false, None, hidden.as_deref())?;
         }
         let active_temp_target = self
             .temporary_control
@@ -1273,7 +1283,17 @@ impl WorldDelivery {
             if active_temp_target == Some(projection.snapshot.entity) {
                 continue;
             }
-            self.present_scene_script_with_dead(projection, false, selected.as_deref())?;
+            let hidden = scene.simulation().hidden_aura_instances(
+                projection.snapshot.entity,
+                self.owner,
+                self.viewer_team,
+            );
+            self.present_scene_script_filtered(
+                projection,
+                false,
+                selected.as_deref(),
+                hidden.as_deref(),
+            )?;
         }
         for baseline in scene.simulation().deployable_baselines() {
             self.present_static_scene_baseline(baseline)?;

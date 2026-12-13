@@ -1036,3 +1036,25 @@ fn nullable_aim_uses_default_channel_zero_and_rejects_other_non_null() {
         None
     );
 }
+
+#[test]
+fn tether_slow_speed_and_effect_pool_consumption() {
+    let mut flight = ProjectileFlight::new(helix(), [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], Some(0))
+        .unwrap()
+        .with_tether_slow_speed(Some(4.0))
+        .with_effect_pool(Some(50.0));
+
+    let speed_mag = |v: [f64; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    assert!((speed_mag(flight.velocity) - 50.0).abs() < 1e-6);
+
+    flight.apply_tether_slowdown(true);
+    assert!((speed_mag(flight.velocity) - 4.0).abs() < 1e-6);
+
+    flight.apply_tether_slowdown(false);
+    assert!((speed_mag(flight.velocity) - 50.0).abs() < 1e-6);
+
+    assert!(!flight.consume_effect_pool(20.0));
+    assert!(!flight.ended);
+    assert!(flight.consume_effect_pool(35.0));
+    assert!(flight.ended);
+}

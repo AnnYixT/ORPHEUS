@@ -223,6 +223,7 @@ impl RoomSpatialFrame {
             target_hero: subject
                 .and_then(|wire| self.script_targets.get(&wire)?.voice.map(|(hero, _)| hero)),
             ally_heroes: &ally_heroes,
+            ..Default::default()
         };
         let (stimulus, line) = options.choose_with_context(&ctx, choose)?;
         Some((

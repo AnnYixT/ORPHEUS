@@ -99,6 +99,8 @@ pub(crate) struct ActiveAuraStatusComponent {
     /// Applied projectile statuses persist for their authored duration even if
     /// their source body is replaced; continuous auras remain source-bound.
     pub(crate) expires_at: Option<u32>,
+    pub(crate) los_timeout_ticks: Option<u32>,
+    pub(crate) los_lost_tick: Option<u32>,
     pub(crate) retirement_failed: bool,
     pub(crate) order: u64,
 }
@@ -128,7 +130,6 @@ impl RoomSimulation {
 
     /// Observer presentation follows the stock effect's caster/local-viewer
     /// relationship. The target still owns its authoritative status instance.
-    #[allow(dead_code)] // wired by game_replication/delivery in Stage 3
     pub(crate) fn hidden_aura_instances(
         &self,
         target: u32,
@@ -603,6 +604,8 @@ impl RoomSimulation {
             caster_team_visual: false,
             carrier_bone: None,
             expires_at: Some(tick.saturating_add(ticks)),
+            los_timeout_ticks: None,
+            los_lost_tick: None,
             retirement_failed: false,
             order,
         });
@@ -717,6 +720,8 @@ impl RoomSimulation {
             caster_team_visual,
             carrier_bone,
             expires_at: None,
+            los_timeout_ticks: None,
+            los_lost_tick: None,
             retirement_failed: false,
             order,
         });
@@ -827,6 +832,53 @@ impl RoomSimulation {
             .collect();
         expired_auras.sort_by_key(|(order, _)| *order);
         for (_, key) in expired_auras {
+            self.detach_aura_status_key(key);
+        }
+    }
+
+    pub(in crate::game_combat) fn step_aura_los_timeouts(&mut self, tick: u32) {
+        let Some(frame) = self
+            .spatial()
+            .spatial_frame
+            .as_ref()
+            .map(|(_, f)| std::sync::Arc::clone(f))
+        else {
+            return;
+        };
+        let aura_entities: Vec<bevy_ecs::entity::Entity> = self
+            .world
+            .iter_entities()
+            .filter_map(|e| {
+                e.get::<ActiveAuraStatusComponent>()
+                    .is_some_and(|a| a.los_timeout_ticks.is_some())
+                    .then_some(e.id())
+            })
+            .collect();
+        let mut expired = Vec::new();
+        for entity in aura_entities {
+            let Some(mut link) = self.world.get_mut::<ActiveAuraStatusComponent>(entity) else {
+                continue;
+            };
+            let Some(timeout) = link.los_timeout_ticks else {
+                continue;
+            };
+            let (source, _, target, _) = link.key;
+            let (Some((src_pos, _)), Some((dst_pos, _))) =
+                (frame.actor_pose(source), frame.actor_pose(target))
+            else {
+                continue;
+            };
+            if frame.line_clear(src_pos, dst_pos).unwrap_or(true) {
+                link.los_lost_tick = None;
+            } else {
+                let lost_tick = *link.los_lost_tick.get_or_insert(tick);
+                if tick.saturating_sub(lost_tick) >= timeout {
+                    expired.push((link.order, link.key));
+                }
+            }
+        }
+        expired.sort_by_key(|(order, _)| *order);
+        for (_, key) in expired {
             self.detach_aura_status_key(key);
         }
     }

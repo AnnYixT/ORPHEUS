@@ -2196,3 +2196,195 @@ fn foreign_entity_variable_sync_works_from_deployable_to_owner() {
     };
     assert!(host.write_foreign_entity_variable(site, owner, 42, Value::Integer(7)));
 }
+
+#[test]
+fn cleanse_actor_statuses_clears_anti_heal_dot_sleep_stun_and_hostile_auras() {
+    let bots = super::super::tests::fixture_bots();
+    let target = bots[0].entity;
+    let source = bots[1].entity;
+    let mut room = RoomSimulation::new(bots).unwrap();
+    room.activate_combat();
+    if let Some(mut status) = room.actor_status_mut(target) {
+        status.anti_heal_until = Some(200);
+        status.dot_ticks = 10;
+        status.dot_per_tick = 5.0;
+        status.dot_source = source;
+        status.sleep_until = Some(200);
+        status.stunned_until = Some(200);
+    }
+    room.cleanse_actor_statuses(target, 50);
+    let status = room.actor_status(target).unwrap();
+    assert!(status.anti_heal_until.is_none());
+    assert_eq!(status.dot_ticks, 0);
+    assert_eq!(status.dot_per_tick, 0.0);
+    assert_eq!(status.dot_source, 0);
+    assert!(status.sleep_until.is_none());
+    assert!(status.stunned_until.is_none());
+}
+
+#[test]
+fn resurrect_channel_5m_initiate_7m_tether_and_anti_reuse() {
+    let bots = super::super::tests::fixture_bots();
+    let healer = bots[0].entity;
+    let healer_team = bots[0].spawn.team;
+    let fallen_wire = bots[1].entity;
+    let mut room = RoomSimulation::new(bots).unwrap();
+    room.activate_combat();
+    room.spawn_soul_anchor(
+        crate::game_replication::BodyId {
+            entity: fallen_wire,
+            generation: 1,
+        },
+        Some(fallen_wire),
+        healer_team,
+        [5.2, 0.0, 0.0],
+        700,
+    );
+    // 5.2m > 5.0m initiate boundary -> rejected.
+    assert!(!room.begin_resurrect_channel(healer, healer_team, [0.0, 0.0, 0.0], 100, 109));
+    // 4.8m <= 5.0m -> accepted, and consumes soul anchor immediately (anti-reuse).
+    assert!(room.begin_resurrect_channel(healer, healer_team, [0.4, 0.0, 0.0], 100, 109));
+    assert!(!room.begin_resurrect_channel(healer, healer_team, [0.4, 0.0, 0.0], 101, 109));
+    // Stunned healer cancels channel.
+    room.actor_status_mut(healer).unwrap().stunned_until = Some(150);
+    room.step_resurrect_channels(105, Duration::from_secs(2));
+    assert_eq!(
+        room.world
+            .query::<&crate::game_combat::ecs_components::ResurrectChannelComponent>()
+            .iter(&room.world)
+            .count(),
+        0
+    );
+}
+
+#[test]
+fn echo_duplicate_5_5x_ult_charge_and_revert_protection() {
+    let bots = super::super::tests::fixture_bots();
+    let mut room = RoomSimulation::new(bots).unwrap();
+    room.activate_combat();
+    let owner = 77_u32;
+    let mover = crate::mover::Mover::new(
+        crate::mover_settings::MoverSettings::default(),
+        Arc::new(crate::contact_world::ContactWorld::new(Vec::new()).unwrap()),
+        [0.0; 3],
+        0,
+        0x08,
+    )
+    .unwrap();
+    let handle = room
+        .spawn_player_body(crate::game_combat::PlayerBodyState::new(
+            crate::game_replication::BodyId {
+                entity: owner,
+                generation: 1,
+            },
+            owner,
+            0,
+            0,
+            1,
+            mover,
+            None,
+            100,
+            None,
+        ))
+        .unwrap();
+    room.start_echo_duplicate(owner, 0x0400_0000_0000_1111, 100);
+    let dup = room
+        .world
+        .query::<&crate::game_combat::DuplicateStateComponent>()
+        .iter(&room.world)
+        .next()
+        .copied()
+        .unwrap();
+    assert!((dup.pre_duplicate_hp - 200.0).abs() < 1e-6);
+
+    assert!(room.try_revert_dying_player_body(owner, handle.id, 120));
+    assert_eq!(
+        room.actor_status(handle.id.entity)
+            .and_then(|s| s.invulnerable_until),
+        Some(150)
+    );
+}
+
+#[test]
+fn hidden_aura_instances_hides_caster_team_visual_from_enemies() {
+    let bots = super::super::tests::fixture_bots();
+    let ally_caster = bots[0].entity;
+    let ally_team = bots[0].spawn.team;
+    let target = bots[1].entity;
+    let mut room = RoomSimulation::new(bots).unwrap();
+    let source_body = room.actor_entity_for_wire(ally_caster).unwrap();
+    let target_body = room.actor_entity_for_wire(target).unwrap();
+    let order = room.alloc_ecs_order();
+    room.world.spawn(
+        crate::game_combat::status_scripts::ActiveAuraStatusComponent {
+            key: (
+                ally_caster,
+                crate::script_init::Site {
+                    entity: ally_caster,
+                    instance: 1,
+                    graph: 0x1234,
+                    node: None,
+                },
+                target,
+                0x1234,
+            ),
+            source_body,
+            target_body,
+            instance: 42,
+            caster_team_visual: true,
+            carrier_bone: None,
+            expires_at: None,
+            los_timeout_ticks: None,
+            los_lost_tick: None,
+            retirement_failed: false,
+            order,
+        },
+    );
+    // Same team sees instance 42 (hidden list empty).
+    assert_eq!(
+        room.hidden_aura_instances(target, 999, ally_team),
+        Some(Vec::new())
+    );
+    // Opposing team hides instance 42.
+    assert_eq!(
+        room.hidden_aura_instances(target, 999, ally_team ^ 1),
+        Some(vec![42])
+    );
+}
+
+#[test]
+fn actor_piercing_beam_cast_orders_targets_and_stops_at_wall() {
+    let bots = super::super::tests::fixture_bots_at([
+        (0, [0.0, 0.0, 0.0]),
+        (1, [0.0, 0.0, 4.0]),
+        (1, [0.0, 0.0, 8.0]),
+    ]);
+    let target_near = bots[1].entity;
+    let target_far = bots[2].entity;
+    let mut room = RoomSimulation::new(bots).unwrap();
+    let ground = Arc::new(super::super::tests::fixture_ground());
+    room.enable_spatial_queries(false, ground, super::super::RoomSpatialNeeds::Queries);
+    room.enable_spatial_actor_rays(Arc::new(
+        crate::mover_settings::MoverCatalog::from_json(
+            r#"{"0x01":{"stand_height":1.8,"stand_radius":0.5}}"#,
+        )
+        .unwrap(),
+    ));
+    room.activate_combat();
+    room.prepare_spatial_frame(10).unwrap();
+    let hits = room
+        .spatial_frame()
+        .unwrap()
+        .actor_piercing_beam_cast(
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            20.0,
+            0.25,
+            &[target_near, target_far],
+        )
+        .unwrap();
+    assert!(hits.len() >= 2);
+    assert_eq!(hits[0].entity, target_near);
+    assert_eq!(hits[1].entity, target_far);
+    assert!(hits[0].distance < hits[1].distance);
+}

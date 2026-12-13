@@ -248,11 +248,6 @@ impl PlayerBodyRuntime {
     }
 
     pub(super) fn credit_applied_damage(&mut self, damage: AppliedDamage) -> io::Result<()> {
-        let Some(binding) = self.charge_binding else {
-            return Ok(());
-        };
-        // Old detached callers bootstrap charge even without room activity.
-        // A known room phase takes precedence for live damage credit.
         if damage.source != self.subject_comp().entity
             || self.vitals_comp().vitals.death().is_some()
             || !damage.amount.is_finite()
@@ -261,67 +256,91 @@ impl PlayerBodyRuntime {
             return Ok(());
         }
         let snapshot = self.component.snapshot();
-        let charge_instance = snapshot.and_then(|snapshot| binding.receiving_instance(snapshot));
-        let charge_inhibited = !binding.activity_allows(self.env().room_activity)
-            || binding.inhibited_by.is_some_and(|(graph, state)| {
-                snapshot.is_some_and(|snapshot| {
-                    snapshot.instances.values().any(|instance| {
-                        instance.graph == graph
-                            && instance
-                                .states
-                                .get(&state)
-                                .is_some_and(State::ability_running)
-                    })
-                })
-            });
-        if charge_instance.is_none()
-            && !matches!(
-                binding.recipient,
-                ChargeRecipient::SubScript { .. } | ChargeRecipient::CommonGraph(_)
-            )
-        {
-            return Err(unsupported(
-                "damage credit requires the authored common charge graph",
-            ));
-        }
-        let scaled_amount = damage.amount * self.ult_charge_scale;
-        if !scaled_amount.is_finite() || scaled_amount <= 0.0 {
-            return Ok(());
-        }
-        let parameters = Variables::from([
-            (0x13, Value::Float(f64::from(scaled_amount as f32))),
-            (0x15, Value::Entity(damage.target_facts.target)),
-            (
-                0x3d,
-                Value::Array(
-                    damage
-                        .tags
-                        .as_slice()
-                        .iter()
-                        .copied()
-                        .map(Value::Asset)
-                        .collect(),
-                ),
-            ),
-            (0x624, named_pool_records(&damage.named_pool_losses)),
-        ]);
-        // Broadcast settled damage to all active body instances (both `0x0B8B`
-        // ultimate charge and passive listeners such as Doomfist `0x0DDD`).
-        // Ult-charge inhibition only skips the charge graph instance so abilities
-        // like Meteor Strike still trigger passive shields on hit.
-        let exclude = if charge_inhibited {
-            charge_instance
-        } else {
-            None
+        let (damage_message, charge_instance, charge_inhibited) = match self.charge_binding {
+            Some(binding) => {
+                let ci = snapshot.and_then(|s| binding.receiving_instance(s));
+                let inhibited = !binding.activity_allows(self.env().room_activity)
+                    || binding.inhibited_by.is_some_and(|(graph, state)| {
+                        snapshot.is_some_and(|snapshot| {
+                            snapshot.instances.values().any(|instance| {
+                                instance.graph == graph
+                                    && instance
+                                        .states
+                                        .get(&state)
+                                        .is_some_and(State::ability_running)
+                            })
+                        })
+                    });
+                if ci.is_none()
+                    && !matches!(
+                        binding.recipient,
+                        ChargeRecipient::SubScript { .. } | ChargeRecipient::CommonGraph(_)
+                    )
+                {
+                    return Err(unsupported(
+                        "damage credit requires the authored common charge graph",
+                    ));
+                }
+                (binding.damage_message, ci, inhibited)
+            }
+            None => (COMMON_DAMAGE_CHARGE_MESSAGE, None, false),
         };
-        self.component
-            .queue_settled_damage_broadcast(
-                exclude,
-                binding.damage_message,
-                parameters,
-                Arc::new(damage.target_facts),
-            )
-            .map_err(unsupported)?;
+        let target_entity = damage.target_facts.target;
+        let make_params = |amt: f64| {
+            Variables::from([
+                (0x13, Value::Float(f64::from(amt as f32))),
+                (0x15, Value::Entity(target_entity)),
+                (
+                    0x3d,
+                    Value::Array(
+                        damage
+                            .tags
+                            .as_slice()
+                            .iter()
+                            .copied()
+                            .map(Value::Asset)
+                            .collect(),
+                    ),
+                ),
+                (0x624, named_pool_records(&damage.named_pool_losses)),
+            ])
+        };
+        let facts = Arc::new(damage.target_facts);
+        if (self.ult_charge_scale - 1.0).abs() > 1e-6 && charge_instance.is_some() {
+            // Send raw damage to passive/lifesteal listeners and scaled damage to charge graph.
+            let raw_params = make_params(damage.amount);
+            self.component
+                .queue_settled_damage_broadcast(
+                    charge_instance,
+                    damage_message,
+                    raw_params,
+                    Arc::clone(&facts),
+                )
+                .map_err(unsupported)?;
+            if !charge_inhibited {
+                let scaled = damage.amount * self.ult_charge_scale;
+                if scaled.is_finite() && scaled > 0.0 {
+                    let scaled_params = make_params(scaled);
+                    self.component
+                        .queue_settled_damage_broadcast(None, damage_message, scaled_params, facts)
+                        .map_err(unsupported)?;
+                }
+            }
+        } else {
+            let scaled_amount = damage.amount * self.ult_charge_scale;
+            if !scaled_amount.is_finite() || scaled_amount <= 0.0 {
+                return Ok(());
+            }
+            let parameters = make_params(scaled_amount);
+            let exclude = if charge_inhibited {
+                charge_instance
+            } else {
+                None
+            };
+            self.component
+                .queue_settled_damage_broadcast(exclude, damage_message, parameters, facts)
+                .map_err(unsupported)?;
+        }
         self.component
             .run_now(&mut crate::room_script_world::RoomScriptWorld::new(
                 &mut self.ecs,

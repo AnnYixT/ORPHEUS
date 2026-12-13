@@ -389,6 +389,7 @@ impl RoomSimulation {
         );
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(in crate::game_combat) fn damage_bot_with_hit(
         state: &mut BotState,
         amount: f64,

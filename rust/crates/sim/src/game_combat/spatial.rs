@@ -754,6 +754,72 @@ impl RoomSpatialFrame {
         result
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn actor_piercing_beam_cast(
+        &self,
+        origin: Vec3,
+        direction: Vec3,
+        max_distance: f64,
+        beam_radius: f64,
+        targets: &[u32],
+    ) -> Option<Vec<crate::script_expr::SpatialActorRayHit>> {
+        let extra_radius = if beam_radius.is_finite() && beam_radius > 0.0 {
+            beam_radius
+        } else {
+            0.0
+        };
+        let capsules = self.actor_capsules.as_ref()?;
+        let wall = self.ground.checked_cast_ray_with_breakables(
+            origin,
+            direction,
+            max_distance,
+            self.terrain_category(),
+            self.breakables.as_deref(),
+        )?;
+        let mut hits = Vec::new();
+        for &entity in targets {
+            let target = self.script_targets.get(&entity)?;
+            let candidate = self.candidates.get(target.candidate_index?)?;
+            let pose = capsules.get(&entity)?;
+            if candidate.entity != entity
+                || candidate.position != pose.feet
+                || !pose.feet.into_iter().all(f64::is_finite)
+                || !pose.height.is_finite()
+                || pose.height < 0.0
+                || !pose.radius.is_finite()
+                || pose.radius <= 0.0
+            {
+                return None;
+            }
+            let [bottom, top] = pose.segment();
+            let Some(hit) = capsule_entry_hit(
+                origin,
+                direction,
+                max_distance,
+                bottom,
+                top,
+                pose.radius + extra_radius,
+            ) else {
+                continue;
+            };
+            if wall.is_some_and(|w| w.distance < hit.distance) {
+                continue;
+            }
+            hits.push(crate::script_expr::SpatialActorRayHit {
+                entity,
+                distance: hit.distance,
+                normal: hit.normal,
+            });
+        }
+        hits.sort_by(|a, b| {
+            a.distance
+                .total_cmp(&b.distance)
+                .then_with(|| a.entity.cmp(&b.entity))
+        });
+        Some(hits)
+    }
+
     pub(crate) fn profiled_static_ray(
         &self,
         origin: Vec3,

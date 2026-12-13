@@ -427,6 +427,9 @@ impl RoomSimulation {
             ScriptEffect::Message(message) | ScriptEffect::AuthoredMessage(message) => {
                 // Route authored StateScript messages directly to the target entity VM.
                 let topic = message.id;
+                if matches!(topic, 0x0240_0000_0000_0c72 | 0x0240_0000_0000_150f) {
+                    self.cleanse_actor_statuses(request.wire, tick);
+                }
                 if request.wire == source.wire
                     && matches!(
                         topic,

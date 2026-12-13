@@ -756,7 +756,7 @@ impl RoomSimulation {
                 .scoreboard
                 .preview_elimination_fire(attacker_owner, id.entity)
         });
-        if killed && !self.try_revert_dying_player_body(owner, id) {
+        if killed && !self.try_revert_dying_player_body(owner, id, context.tick) {
             self.remove_actor_status(id.entity);
             if let Some(e) = self.actor_entity_for_wire(id.entity) {
                 if let Ok(mut ent) = self.world.get_entity_mut(e) {
