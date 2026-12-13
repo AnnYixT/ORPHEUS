@@ -343,20 +343,18 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                     .map(|(button, _)| button)
                     .or_else(|| self.logical_button_id(id, node, None));
                 if let Some(button) = button {
-                    if let Some((_, duration)) = button_lock {
+                    if let Some((_, Some(frames))) = button_lock {
                         // Resynchronizing logical buttons can synchronously end this lock.
-                        if let Some(frames) = duration {
-                            self.post_after(
-                                id,
-                                u64::from(frames.get()) * FRAME_MS,
-                                Event::Finish(key.raw),
-                            )?;
-                        }
-                        self.machine.ability_presses.retain(|_, presses| {
-                            presses.retain(|press| press.button != button);
-                            !presses.is_empty()
-                        });
+                        self.post_after(
+                            id,
+                            u64::from(frames.get()) * FRAME_MS,
+                            Event::Finish(key.raw),
+                        )?;
                     }
+                    self.machine.ability_presses.retain(|_, presses| {
+                        presses.retain(|press| press.button != button);
+                        !presses.is_empty()
+                    });
                     self.state_mut(key).expect("active button block").kind =
                         StateKind::ButtonBlock(Some(button));
                     self.machine.button_blocks[usize::from(button)] += 1;

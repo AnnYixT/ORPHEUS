@@ -851,21 +851,18 @@ impl RoomScriptWorld<'_> {
         if self.npc_pair().is_some() {
             return self.npc_write_foreign_entity_variable(site, target, variable, value);
         }
-        if self.is_owner_site(site) {
-            let Some(entity) = self.subject_comp().map(|s| s.entity) else {
-                return false;
-            };
-            if target == entity {
-                return false;
-            }
-            let frame = self.env().spatial_frame.clone();
-            return frame.as_deref().is_some_and(|frame| {
-                self.requests_mut().is_some_and(|o| {
-                    o.script_requests
-                        .queue_entity_variable_write(frame, target, variable, value)
-                })
-            });
+        let Some(entity) = self.subject_comp().map(|s| s.entity) else {
+            return false;
+        };
+        if site.entity != entity || target == entity {
+            return false;
         }
-        false
+        let frame = self.env().spatial_frame.clone();
+        frame.as_deref().is_some_and(|frame| {
+            self.requests_mut().is_some_and(|o| {
+                o.script_requests
+                    .queue_entity_variable_write(frame, target, variable, value)
+            })
+        })
     }
 }

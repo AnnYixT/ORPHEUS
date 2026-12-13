@@ -1263,12 +1263,33 @@ fn queue_deployable_volley_hits(
     else {
         return;
     };
-    let origin = [position[0], position[1] + 0.85, position[2]];
+    let default_origin = [position[0], position[1] + 0.85, position[2]];
     for report in shots {
         let shot = report.event;
         let Some(node) = component.shot_node(&shot) else {
             continue;
         };
+        let hp_guid = node.field("m_hardPoint").and_then(|v| {
+            crate::script_graph::asset_guid(v).or_else(|| {
+                component
+                    .evaluate_shot_config(&shot, v, host)
+                    .ok()
+                    .and_then(|val| match val {
+                        Value::Asset(id) => Some(id),
+                        _ => None,
+                    })
+            })
+        });
+        let origin = hp_guid
+            .and_then(|hp| {
+                <crate::room_script_world::RoomScriptWorld<'_> as crate::script_init::World>::body_bone_point(
+                    host,
+                    wire_entity,
+                    hp,
+                    [0.0; 3],
+                )
+            })
+            .unwrap_or(default_origin);
         let amount = node
             .field("m_6396149F")
             .and_then(|v| v.get("m_modifyHealth"))

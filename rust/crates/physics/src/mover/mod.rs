@@ -46,6 +46,7 @@ pub struct Mover {
     modifiers: ModifierTimeline,
     cinematic_aim: Option<[i32; 2]>,
     pitch_lock: Option<i32>,
+    pub(super) yaw_lock: Option<i32>,
     surface_target_mode: Option<orpheus_statescript::script_init::SurfaceTargetMode>,
     authored_facing: Option<[i32; 2]>,
     tether: Option<orpheus_statescript::script_init::TetherConstraint>,
@@ -103,6 +104,7 @@ impl Mover {
             modifiers: ModifierTimeline::default(),
             cinematic_aim: None,
             pitch_lock: None,
+            yaw_lock: None,
             surface_target_mode: None,
             authored_facing: None,
             tether: None,
@@ -633,8 +635,13 @@ impl Mover {
             last_stepped = Some(command);
             if let Some(aim) = self.cinematic_aim.or(self.authored_facing) {
                 [command.yaw, command.pitch] = aim;
-            } else if let Some(pitch) = self.pitch_lock {
-                command.pitch = pitch;
+            } else {
+                if let Some(pitch) = self.pitch_lock {
+                    command.pitch = pitch;
+                }
+                if let Some(yaw) = self.yaw_lock {
+                    command.yaw = yaw;
+                }
             }
             self.step_pose(rays, command, dt, blockers)?;
             self.corrected_input = corrected_input;

@@ -1132,6 +1132,7 @@ fn summoned_entity_hostility_uses_its_team_and_captured_free_for_all_rules() {
             None,
             10,
         );
+        room.activate_combat();
         room.prepare_spatial_frame(10).unwrap();
         let mut env =
             crate::room_script_world::components::ScriptEnvResource::new(Arc::clone(&graphs), 1);
@@ -1194,7 +1195,11 @@ fn summoned_entity_retirement_preserves_its_final_authored_effects() {
         Arc::new(super::super::tests::fixture_ground()),
         super::super::RoomSpatialNeeds::Queries,
     );
-    room.set_script_graphs(graphs, 1);
+    room.enable_stock_bot_scripts(
+        graphs,
+        Arc::new(crate::script_codecs::CodecTable::from_json(r#"{"classes":{}}"#).unwrap()),
+        1,
+    );
     let wire = 0xc008_7100;
     room.spawn_room_pet(
         owner,
@@ -1296,7 +1301,11 @@ fn health_bearing_pets_publish_damage_ratio_inputs() {
         }
     }));
     let mut room = RoomSimulation::new(Vec::new()).unwrap();
-    room.set_script_graphs(graphs, 1);
+    room.enable_stock_bot_scripts(
+        graphs,
+        Arc::new(crate::script_codecs::CodecTable::from_json(r#"{"classes":{}}"#).unwrap()),
+        1,
+    );
     room.spawn_room_pet(
         owner,
         0,
@@ -1448,7 +1457,11 @@ fn ordinary_pet_ownership_is_published_from_authored_component_metadata() {
     let graphs = Arc::new(GraphStore::from_json(fixture["bundle"].to_string().as_bytes()).unwrap());
     let owner = 0xa000_0101;
     let mut room = RoomSimulation::new(Vec::new()).unwrap();
-    room.set_script_graphs(graphs, 1);
+    room.enable_stock_bot_scripts(
+        graphs,
+        Arc::new(crate::script_codecs::CodecTable::from_json(r#"{"classes":{}}"#).unwrap()),
+        1,
+    );
     room.set_script_codecs(Arc::new(
         crate::script_codecs::CodecTable::from_json(r#"{"classes":{}}"#).unwrap(),
     ));
@@ -1604,7 +1617,11 @@ fn hidden_stationary_pet_publishes_its_admitted_pose_on_reveal_and_recast() {
         bundle["graphs"].as_array_mut().unwrap().push(rehide);
         let graphs = Arc::new(GraphStore::from_json(bundle.to_string().as_bytes()).unwrap());
         let mut room = RoomSimulation::new(Vec::new()).unwrap();
-        room.set_script_graphs(graphs, 1);
+        room.enable_stock_bot_scripts(
+            graphs,
+            Arc::new(crate::script_codecs::CodecTable::from_json(r#"{"classes":{}}"#).unwrap()),
+            1,
+        );
         room.enable_spatial_queries(
             false,
             Arc::new(super::super::tests::fixture_ground()),
@@ -1913,14 +1930,48 @@ fn companion_summoned_character_projects_root() {
     .unwrap();
     assert_eq!(fixture["case_id"], "summoned-character-v1");
     let mut room = RoomSimulation::new(Vec::new()).unwrap();
-    let graphs = single_state_store(json!({
-        "pos": 1, "uid": 1, "rid": 1, "remote": -1,
-        "class": "STUStatescriptState", "state": 0,
-        "server_only": false, "client_only": false, "fields": {
-            "m_2BBEEAB8": 1, "m_beginPlug": { "$": "STUStatescriptInputPlug", "links": [] }
-        }
-    }));
-    room.set_script_graphs(graphs, 1);
+    let bundle = serde_json::json!({
+        "version": 1,
+        "missing": [],
+        "bodies": {},
+        "entities": {
+            "0x0400000000007779": {
+                "name": "Test Pet",
+                "weapons": [],
+                "components": ["STUHealthComponent", "STUPetComponent", "STUStatescriptComponent"],
+                "graphs": [{ "m_75408640": 1 }]
+            }
+        },
+        "graphs": [{
+            "index": 1,
+            "items": 1,
+            "states": [0],
+            "entries": [],
+            "remote": [],
+            "sync_vars": [],
+            "containers": {},
+            "unknown_nodes": [],
+            "fields": {},
+            "header": {
+                "m_nodesBitCount": 1,
+                "m_statesBitCount": 1,
+                "m_remoteSyncNodesBitCount": 0,
+                "m_syncVarsBitCount": 0
+            },
+            "nodes": [{
+                "pos": 0, "uid": 1, "rid": 1, "remote": -1,
+                "class": "STUStatescriptState", "state": 0,
+                "server_only": false, "client_only": false,
+                "fields": { "m_2BBEEAB8": 1, "m_beginPlug": { "$": "STUStatescriptInputPlug", "links": [] } }
+            }]
+        }]
+    });
+    let graphs = Arc::new(GraphStore::from_json(&serde_json::to_vec(&bundle).unwrap()).unwrap());
+    room.enable_stock_bot_scripts(
+        graphs,
+        Arc::new(crate::script_codecs::CodecTable::from_json(r#"{"classes":{}}"#).unwrap()),
+        1,
+    );
     let wire = 0xc008_7199;
     room.spawn_room_pet(
         0xa000_0101,
@@ -2088,4 +2139,60 @@ fn spawn_impact_deployable_with_normal_aligns_sloped_rotation() {
         "expected non-zero pitch quaternion component on sloped surface, got {:?}",
         create.rotation
     );
+}
+
+#[test]
+fn foreign_entity_variable_sync_works_from_deployable_to_owner() {
+    use crate::script_init::World as _;
+
+    let contract: Json = serde_json::from_str(include_str!(
+        "../../../../../../fixtures/behavior/pet-authored-message-sender-v1.json"
+    ))
+    .unwrap();
+    let bots = super::super::tests::fixture_bots();
+    let owner = bots[0].entity;
+    let ground = Arc::new(super::super::tests::fixture_ground());
+    let mut room = RoomSimulation::new(bots).unwrap();
+    let graphs = Arc::new(
+        GraphStore::from_json(&serde_json::to_vec(&contract["input"]["bundle"]).unwrap()).unwrap(),
+    );
+    room.enable_stock_bot_scripts(
+        graphs,
+        Arc::new(crate::script_codecs::CodecTable::from_json(r#"{"classes":{}}"#).unwrap()),
+        1,
+    );
+    room.enable_spatial_queries(false, ground, super::super::RoomSpatialNeeds::Queries);
+    let pet_a = 0xc009_1234;
+    room.spawn_room_pet(
+        owner,
+        1,
+        pet_a,
+        0x0400_0000_0000_7110,
+        None,
+        [0.0; 3],
+        0,
+        Some(100.0),
+        None,
+        10,
+    );
+    room.activate_combat();
+    room.prepare_spatial_frame(10).unwrap();
+    let frame_arc = room.spatial_frame();
+    assert!(frame_arc.is_some());
+    if let Some(mut env) = room
+        .world
+        .get_resource_mut::<crate::room_script_world::components::ScriptEnvResource>()
+    {
+        env.frame = 10;
+        env.spatial_frame = frame_arc;
+    }
+    let ecs_entity = room.actors_index().pet_entities[&pet_a];
+    let mut host = crate::room_script_world::RoomScriptWorld::new(&mut room.world, ecs_entity);
+    let site = Site {
+        entity: pet_a,
+        instance: 1,
+        graph: 1,
+        node: Some(1),
+    };
+    assert!(host.write_foreign_entity_variable(site, owner, 42, Value::Integer(7)));
 }

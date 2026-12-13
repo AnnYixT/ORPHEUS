@@ -882,11 +882,27 @@ impl Component {
         if self.halted {
             return Err(InitFault::Halted);
         }
-        Ok(self
-            .machine
-            .snapshot
-            .initialization_complete()
-            .then(|| self.machine.movement_modifiers.clone()))
+        Ok(self.machine.snapshot.initialization_complete().then(|| {
+            let mut mods = self.machine.movement_modifiers.clone();
+            if self.machine.control_blocked {
+                for (slot, index) in [(0usize, 17u8), (1, 18), (2, 19), (3, 20), (4, 21)] {
+                    mods.insert(
+                        ModifierKey {
+                            instance: u16::MAX,
+                            state: u16::MAX,
+                            slot,
+                        },
+                        Modifier {
+                            index,
+                            operation: crate::script_modifiers::Operation::Set,
+                            value: 0.0,
+                            priority: 999.0,
+                        },
+                    );
+                }
+            }
+            mods
+        }))
     }
 
     pub fn published_movement_modifiers(&self) -> Option<&BTreeMap<ModifierKey, Modifier>> {

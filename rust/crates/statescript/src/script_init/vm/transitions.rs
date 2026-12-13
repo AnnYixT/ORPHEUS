@@ -686,19 +686,32 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                 }
             }
         }
+        let client_removes_literal = field(&node.fields, "m_154DBA91")["$"] == "STUConfigVarBool"
+            && (field(&node.fields, "m_154DBA91")["m_value"].as_u64() == Some(1)
+                || field(&node.fields, "m_154DBA91")["m_value"].as_bool() == Some(true));
         if authored_seconds.is_none()
-            && !looping.is_null()
             && self
                 .world
                 .admits_generic_player_runtime(self.site(id, node))
+            && (!looping.is_null()
+                || (field(&node.fields, "m_2DEAE6A9").is_null()
+                    && (!is_unlinked_plug(
+                        &node.fields,
+                        "m_onEndPlug",
+                        "STUStatescriptOutputPlug",
+                    ) || !is_unlinked_plug(
+                        &node.fields,
+                        "m_onFinishedPlug",
+                        "STUStatescriptOutputPlug",
+                    ) || client_removes_literal)))
             && (!is_unlinked_plug(&node.fields, "m_onEndPlug", "STUStatescriptOutputPlug")
-                || !is_unlinked_plug(&node.fields, "m_onFinishedPlug", "STUStatescriptOutputPlug"))
+                || !is_unlinked_plug(&node.fields, "m_onFinishedPlug", "STUStatescriptOutputPlug")
+                || client_removes_literal)
         {
             // Non-looping transition clips with an explicit end/finished link
-            // (e.g. Wrecking Ball 0x1203:Anim_41 -> looping Anim_40) need a
-            // fallback finish duration when no anim_timing_174.json table is
-            // present; otherwise the server keeps the one-shot active forever
-            // and the client reverts to idle pose when the clip finishes.
+            // or client-removed finite 1P clips need a fallback finish duration
+            // when no anim_timing_174.json table is present; otherwise the server
+            // keeps the one-shot active forever (hidden-gun freeze).
             authored_seconds = Some(0.4);
         }
         let Some(seconds) = authored_seconds else {

@@ -251,8 +251,13 @@ impl VelocityStep<'_> {
             )
         };
         let speed = length(x, z);
-        let rate = base * data.run_forward
-            + (speed - base_speed).max(0.0) * per_speed * self.base.run_forward;
+        let brake_ref = if grounded && data.run_forward <= 0.01 {
+            self.base.run_forward
+        } else {
+            data.run_forward
+        };
+        let rate =
+            base * brake_ref + (speed - base_speed).max(0.0) * per_speed * self.base.run_forward;
         let slow = speed.min(self.dt * rate);
         if speed * speed > EPSILON && slow > 0.0 {
             x -= x / speed * slow;

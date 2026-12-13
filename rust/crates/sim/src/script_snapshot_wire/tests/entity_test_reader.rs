@@ -645,6 +645,22 @@ fn stage_4e_contract_catalog_fixtures_are_valid_json() {
             "winston-primal-knockback-v1.json",
             include_str!("../../../../../../fixtures/behavior/winston-primal-knockback-v1.json"),
         ),
+        (
+            "blizzard-cold-native-v1.json",
+            include_str!("../../../../../../fixtures/behavior/blizzard-cold-native-v1.json"),
+        ),
+        (
+            "meteor-obstacle-recovery-v1.json",
+            include_str!("../../../../../../fixtures/behavior/meteor-obstacle-recovery-v1.json"),
+        ),
+        (
+            "sigma-flux-cycle-v1.json",
+            include_str!("../../../../../../fixtures/behavior/sigma-flux-cycle-v1.json"),
+        ),
+        (
+            "zarya-particle-cannon-v1.json",
+            include_str!("../../../../../../fixtures/behavior/zarya-particle-cannon-v1.json"),
+        ),
     ];
     for &(name, raw) in fixtures {
         let doc: serde_json::Value =

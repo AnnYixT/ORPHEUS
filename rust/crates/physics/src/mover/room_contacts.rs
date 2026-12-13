@@ -3,6 +3,10 @@
 use super::*;
 
 impl Mover {
+    pub fn set_yaw_lock(&mut self, yaw: Option<i32>) {
+        self.yaw_lock = yaw;
+    }
+
     /// Resolve the shape supporting the current pose in the supplied room layer.
     pub fn supporting_shape(
         &self,

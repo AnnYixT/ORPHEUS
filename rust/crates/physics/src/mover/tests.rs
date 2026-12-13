@@ -2722,3 +2722,98 @@ fn low_angle_grapple_tether_lifts_off_at_small_positive_y() {
         .unwrap();
     assert!(mover.pose().position[1] >= 0.0);
 }
+
+#[test]
+fn grounded_lock_braking_and_yaw_lock_prevent_sliding_and_enforce_facing() {
+    use crate::{
+        collision_cache::{Mesh, Triangle},
+        collision_index::SceneTriangle,
+        contact_mesh::ContactMesh,
+        contact_world::{StaticGeometry, StaticShape},
+    };
+
+    let category = 0x18;
+    let tris = [
+        [[-20.0, 0.0, -20.0], [-20.0, 0.0, 20.0], [20.0, 0.0, -20.0]],
+        [[-20.0, 0.0, 20.0], [20.0, 0.0, 20.0], [20.0, 0.0, -20.0]],
+    ];
+    let rays = TriangleIndex::new(tris.map(|vertices| SceneTriangle {
+        vertices,
+        mask: category,
+        surface: 0,
+    }))
+    .unwrap();
+    let mesh = ContactMesh::new(
+        Mesh {
+            vertices: tris.iter().flatten().map(|p| p.map(|a| a as f32)).collect(),
+            triangles: vec![
+                Triangle {
+                    corners: [0, 1, 2],
+                    wings: [-1; 3],
+                    mask: category,
+                    surface: 0,
+                },
+                Triangle {
+                    corners: [3, 4, 5],
+                    wings: [-1; 3],
+                    mask: category,
+                    surface: 0,
+                },
+            ],
+        },
+        [1.0; 3],
+        category,
+    )
+    .unwrap();
+    let world = Arc::new(
+        ContactWorld::new(vec![
+            StaticShape::new(StaticGeometry::Mesh(Arc::new(mesh)), None).unwrap(),
+        ])
+        .unwrap(),
+    );
+    let mut mover = Mover::new(
+        MoverSettings::default(),
+        world,
+        [0.0, 0.0, 0.0],
+        0,
+        category,
+    )
+    .unwrap();
+    mover.pose.velocity = [0.0, 0.0, 5.0];
+    let mut lock_mods = BTreeMap::new();
+    lock_mods.insert(
+        ModifierKey {
+            instance: 1,
+            state: 1,
+            slot: 0,
+        },
+        Modifier {
+            index: 0,
+            operation: Operation::Set,
+            value: 0.0,
+            priority: 100.0,
+        },
+    );
+    mover.set_yaw_lock(Some(16384));
+    for frame in 1..=20 {
+        mover.track_modifiers(frame, &lock_mods);
+        mover
+            .step(
+                &rays,
+                Command {
+                    frame,
+                    yaw: 1234,
+                    ..Command::default()
+                },
+                0.016,
+                |_, _| {},
+            )
+            .unwrap();
+    }
+    assert_eq!(mover.pose().yaw, 16384);
+    assert!(
+        mover.pose().velocity[2].abs() < 0.05,
+        "grounded lock must brake sliding drift cleanly, got {:?}",
+        mover.pose().velocity
+    );
+}

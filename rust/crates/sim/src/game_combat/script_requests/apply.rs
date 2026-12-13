@@ -1233,27 +1233,33 @@ impl RoomSimulation {
                     let _ = script.set_entity_variable(variable, value);
                 }
             }
-        } else if let Some(mut pet) = self
+        } else if let Some(mut component) = self
             .world
             .get_mut::<super::super::deployables::RoomPet>(entity)
+            .and_then(|mut pet| pet.component.take())
         {
-            if let Some(component) = pet.component.as_mut() {
-                let _ = component.set_entity_variable(
-                    variable,
-                    value,
-                    &mut crate::script_init::EmptyWorld,
-                );
+            let mut host = crate::room_script_world::RoomScriptWorld::new(&mut self.world, entity);
+            let _ = component.set_entity_variable(variable, value, &mut host);
+            let _ = component.run_now(&mut host);
+            if let Some(mut pet) = self
+                .world
+                .get_mut::<super::super::deployables::RoomPet>(entity)
+            {
+                pet.component = Some(component);
             }
-        } else if let Some(mut dep) = self
+        } else if let Some(mut component) = self
             .world
             .get_mut::<super::super::deployables::RoomDeployable>(entity)
+            .and_then(|mut dep| dep.component.take())
         {
-            if let Some(component) = dep.component.as_mut() {
-                let _ = component.set_entity_variable(
-                    variable,
-                    value,
-                    &mut crate::script_init::EmptyWorld,
-                );
+            let mut host = crate::room_script_world::RoomScriptWorld::new(&mut self.world, entity);
+            let _ = component.set_entity_variable(variable, value, &mut host);
+            let _ = component.run_now(&mut host);
+            if let Some(mut dep) = self
+                .world
+                .get_mut::<super::super::deployables::RoomDeployable>(entity)
+            {
+                dep.component = Some(component);
             }
         }
     }
