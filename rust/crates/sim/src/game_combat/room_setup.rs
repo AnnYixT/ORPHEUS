@@ -481,6 +481,24 @@ impl RoomSimulation {
         }
     }
 
+    /// Clear active bots in the room (for host-console `ClearBots`).
+    pub fn clear_active_bots(&mut self) -> usize {
+        self.config_mut().stock_bots = None;
+        let entities: Vec<Entity> = self.actors_index().by_wire.values().copied().collect();
+        let mut cleared = 0usize;
+        for entity in entities {
+            if let Some(mut state) = self.world.get_mut::<BotState>(entity) {
+                if !state.bot.dead || state.stock_script.is_some() || state.bot.slot.is_some() {
+                    state.stock_script = None;
+                    state.bot.dead = true;
+                    state.bot.slot = None;
+                    cleared += 1;
+                }
+            }
+        }
+        cleared
+    }
+
     pub fn seat_bots(&mut self, map: &crate::game_content::GameMap, player_count: usize) {
         if map.free_for_all {
             return;

@@ -39,6 +39,10 @@ pub fn match_channel(id: [u64; 2]) -> Fields {
     chat_channel(id, 6)
 }
 
+pub fn party_channel(party_id: [u64; 2]) -> Fields {
+    chat_channel(party_id, 4)
+}
+
 pub fn join_chat_channel(channel: Fields) -> LobbyMessage {
     (
         CHAT_IN,

@@ -71,6 +71,28 @@ impl CareerProfileRequest {
         competitive_cards: &[u64],
         wall_time: u64,
     ) -> io::Result<Vec<LobbyMessage>> {
+        self.reply_with_places(
+            login,
+            accounts,
+            collection,
+            ranked,
+            competitive_cards,
+            &LeaderboardPlaces::new(),
+            wall_time,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn reply_with_places(
+        &self,
+        login: &PreparedLogin,
+        accounts: &Accounts,
+        collection: &Collection,
+        ranked: &Ranked,
+        competitive_cards: &[u64],
+        places: &LeaderboardPlaces,
+        wall_time: u64,
+    ) -> io::Result<Vec<LobbyMessage>> {
         let target_lo = self
             .target
             .get(&0x0)
@@ -112,7 +134,7 @@ impl CareerProfileRequest {
             .cloned()
             .unwrap_or_else(|| Array(Vec::new()));
         let cards = ranked
-            .cards(&profile, competitive_cards, &LeaderboardPlaces::new())?
+            .cards(&profile, competitive_cards, places)?
             .into_iter()
             .map(Struct)
             .collect();

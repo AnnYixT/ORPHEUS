@@ -49,6 +49,7 @@ pub(super) struct SharedRouterTables {
     pub(super) timing: Option<Arc<Mutex<WorkerTiming>>>,
     pub(super) start: Instant,
     pub(super) exited_tx: mpsc::Sender<MatchId>,
+    pub(super) seat_lifecycle_sink: Arc<Mutex<Option<super::SeatLifecycleSink>>>,
 }
 
 pub(super) fn send_std(socket: &StdUdpSocket, outgoing: Outgoing) -> io::Result<u32> {
@@ -118,6 +119,19 @@ pub(super) enum RoomCommand {
     },
     SetWorkshopProgram {
         program: Arc<orpheus_workshop::WorkshopProgram>,
+    },
+    KickEntity {
+        entity: u32,
+        now: Duration,
+        reply: mpsc::SyncSender<bool>,
+    },
+    ClearBots {
+        reply: mpsc::SyncSender<usize>,
+    },
+    MatchControl {
+        time_scale: Option<f64>,
+        phase: Option<String>,
+        reply: mpsc::SyncSender<(usize, String)>,
     },
     #[cfg(feature = "lua-mods")]
     SetModHost {
@@ -408,9 +422,15 @@ impl ResidentRoom {
     }
 
     fn retire_member(&mut self, connection: u32) {
-        if !self.room.members.contains_key(&connection) {
+        let Some(member) = self.room.members.get(&connection) else {
             return;
-        }
+        };
+        let player_name = self
+            .room
+            .players
+            .get(member.slot)
+            .map(|player| player.info.name.clone())
+            .unwrap_or_default();
         let clock_frame = self.clock.frame();
         let done = self.run_stage(RoomStage::Retire, Some(connection), |room| {
             let room_tick = room.sim_tick(clock_frame);
@@ -419,6 +439,13 @@ impl ResidentRoom {
         });
         self.flush_career_records();
         if done.is_some() {
+            super::host_control::emit_seat_lifecycle(
+                &self.tables,
+                self.id,
+                connection,
+                player_name,
+                super::SeatLifecycleKind::Disconnected,
+            );
             if let Ok(mut links) = self.tables.links.lock() {
                 links.revoke(connection);
             }
@@ -474,6 +501,20 @@ impl ResidentRoom {
         }
         if received.admitted {
             self.order.insert(connection, ());
+            let player_name = self
+                .room
+                .members
+                .get(&connection)
+                .and_then(|member| self.room.players.get(member.slot))
+                .map(|player| player.info.name.clone())
+                .unwrap_or_default();
+            super::host_control::emit_seat_lifecycle(
+                &self.tables,
+                self.id,
+                connection,
+                player_name,
+                super::SeatLifecycleKind::Connected,
+            );
         }
         if draining && received.admitted {
             self.send_home(connection, now, "server draining on admit");
@@ -1044,6 +1085,34 @@ impl ResidentRoom {
                         .simulation_mut()
                         .attach_workshop_program(program.as_ref().clone());
                 }
+            }
+            RoomCommand::KickEntity { entity, now, reply } => {
+                let kicked = if let Some(connection) =
+                    super::host_control::find_connection_for_entity(&self.room, entity)
+                {
+                    self.send_home(connection, now, "kicked by host console");
+                    self.retire_member(connection);
+                    true
+                } else {
+                    false
+                };
+                let _ = reply.send(kicked);
+            }
+            RoomCommand::ClearBots { reply } => {
+                let cleared = super::host_control::clear_bots_in_room(&mut self.room);
+                let _ = reply.send(cleared);
+            }
+            RoomCommand::MatchControl {
+                time_scale,
+                phase,
+                reply,
+            } => {
+                let outcome = super::host_control::apply_match_control_in_room(
+                    &mut self.room,
+                    time_scale,
+                    phase.as_deref(),
+                );
+                let _ = reply.send(outcome);
             }
             #[cfg(feature = "lua-mods")]
             RoomCommand::SetModHost { host } => {

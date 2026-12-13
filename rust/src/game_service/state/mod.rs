@@ -670,6 +670,17 @@ impl State {
             Request::RoomThreadId { id, reply } => {
                 let _ = reply.send(self.rooms.contains_key(&id).then(|| thread::current().id()));
             }
+            Request::SetSeatLifecycleSink { reply, .. } => {
+                let _ = reply.send(());
+            }
+            Request::HostKickEntity { reply, .. }
+            | Request::HostClearBots { reply }
+            | Request::HostMatchControl { reply, .. } => {
+                let _ = reply.send(super::HostControlOutcome {
+                    affected: 0,
+                    detail: "test state stub".into(),
+                });
+            }
         }
         Ok(())
     }

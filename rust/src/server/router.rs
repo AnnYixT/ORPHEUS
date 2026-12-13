@@ -30,6 +30,11 @@ pub enum Crcode {
     MatchLobby = 0x1cfb_43cd,
     MatchMake = 0x1c6e_c712,
     Queue = 0xb4f8_bc62,
+    OutConnect = 0x3c7e_3468,
+    FriendsOut = 0xa287_df29,
+    PartyOut = 0xb2ff_5a5e,
+    GroupFinder = 0x9529_f0ed,
+    LeaderboardOut = 0x1f8a_43dd,
 }
 #[repr(u64)]
 #[derive(OpcodeEnum, Eq, Hash, PartialEq, Copy, Clone)]
@@ -80,8 +85,41 @@ pub enum Opcode {
     ReqArcade = make_opcode(Crcode::MatchMake, 44100),
     ReqQueueCancel = make_opcode(Crcode::MatchMake, 44101),
     ReqQueueCancelAlt = make_opcode(Crcode::MatchMake, 44102),
+    ReqSetRoles = make_opcode(Crcode::MatchMake, 44103),
+    ReqAcceptRoleCheck = make_opcode(Crcode::MatchMake, 44104),
+    ReqDeclineRoleCheck = make_opcode(Crcode::MatchMake, 44105),
+    ReqPassRole = make_opcode(Crcode::MatchMake, 44106),
+    ReqChangeRole = make_opcode(Crcode::MatchMake, 44107),
     ReqRoleQueueJoin = make_opcode(Crcode::MatchMake, 44110),
     ReqRoleQueueJoinPass = make_opcode(Crcode::MatchMake, 44111),
+
+    ReqMatchLobbyAnswer = make_opcode(Crcode::MatchLobbyOut, 52903),
+    ReqLeavingGame = make_opcode(Crcode::OutConnect, 21801),
+    ReqLeaderboard = make_opcode(Crcode::LeaderboardOut, 39100),
+
+    ReqFriendSend = make_opcode(Crcode::FriendsOut, 27000),
+    ReqFriendAnswer = make_opcode(Crcode::FriendsOut, 27001),
+    ReqFriendRemove = make_opcode(Crcode::FriendsOut, 27002),
+    ReqWhisper = make_opcode(Crcode::FriendsOut, 27004),
+    ReqPresenceStatus = make_opcode(Crcode::FriendsOut, 27011),
+
+    ReqPartyInvite = make_opcode(Crcode::PartyOut, 22102),
+    ReqPartyJoinGroup = make_opcode(Crcode::PartyOut, 22103),
+    ReqPartyInviteGroup = make_opcode(Crcode::PartyOut, 22104),
+    ReqPartyKick = make_opcode(Crcode::PartyOut, 22105),
+    ReqPartyPromote = make_opcode(Crcode::PartyOut, 22106),
+    ReqPartyLeave = make_opcode(Crcode::PartyOut, 22107),
+    ReqPartyAccept = make_opcode(Crcode::PartyOut, 22108),
+    ReqPartyDecline = make_opcode(Crcode::PartyOut, 22109),
+    ReqPartyAcceptMerge = make_opcode(Crcode::PartyOut, 22110),
+    ReqPartyDeclineMerge = make_opcode(Crcode::PartyOut, 22111),
+
+    ReqGroupSearch = make_opcode(Crcode::GroupFinder, 52200),
+    ReqGroupList = make_opcode(Crcode::GroupFinder, 52201),
+    ReqGroupStop = make_opcode(Crcode::GroupFinder, 52202),
+    ReqGroupSlots = make_opcode(Crcode::GroupFinder, 52203),
+    ReqGroupWatch = make_opcode(Crcode::GroupFinder, 52204),
+    ReqGroupUnwatch = make_opcode(Crcode::GroupFinder, 52205),
 }
 const fn make_opcode(crc: Crcode, id: u32) -> u64 {
     ((crc as u64) << 32) | (id as u64)

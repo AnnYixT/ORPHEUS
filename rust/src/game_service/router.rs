@@ -83,6 +83,7 @@ impl UdpRouter {
             timing: collect_timing.then(|| Arc::new(Mutex::new(WorkerTiming::new()))),
             start,
             exited_tx,
+            seat_lifecycle_sink: Arc::new(Mutex::new(None)),
         };
         Self {
             tables,
@@ -616,6 +617,70 @@ impl UdpRouter {
                     });
                 }
                 let _ = reply.send(());
+            }
+            Request::SetSeatLifecycleSink { sink, reply } => {
+                if let Ok(mut guard) = self.tables.seat_lifecycle_sink.lock() {
+                    *guard = Some(sink);
+                }
+                let _ = reply.send(());
+            }
+            Request::HostKickEntity { entity, reply } => {
+                let mut outcomes = Vec::new();
+                for resident in self.residents.values() {
+                    let (tx, rx) = mpsc::sync_channel(1);
+                    if resident
+                        .tx
+                        .send(RoomCommand::KickEntity {
+                            entity,
+                            now,
+                            reply: tx,
+                        })
+                        .is_ok()
+                        && rx.recv().unwrap_or(false)
+                    {
+                        outcomes.push((1, format!("kicked entity {entity}")));
+                    }
+                }
+                let _ = reply.send(super::host_control::collect_room_outcomes(outcomes));
+            }
+            Request::HostClearBots { reply } => {
+                let mut outcomes = Vec::new();
+                for resident in self.residents.values() {
+                    let (tx, rx) = mpsc::sync_channel(1);
+                    if resident
+                        .tx
+                        .send(RoomCommand::ClearBots { reply: tx })
+                        .is_ok()
+                    {
+                        let cleared = rx.recv().unwrap_or(0);
+                        outcomes.push((cleared, format!("cleared {cleared} bots")));
+                    }
+                }
+                let _ = reply.send(super::host_control::collect_room_outcomes(outcomes));
+            }
+            Request::HostMatchControl {
+                time_scale,
+                phase,
+                reply,
+            } => {
+                let mut outcomes = Vec::new();
+                for resident in self.residents.values() {
+                    let (tx, rx) = mpsc::sync_channel(1);
+                    if resident
+                        .tx
+                        .send(RoomCommand::MatchControl {
+                            time_scale,
+                            phase: phase.clone(),
+                            reply: tx,
+                        })
+                        .is_ok()
+                    {
+                        if let Ok(outcome) = rx.recv() {
+                            outcomes.push(outcome);
+                        }
+                    }
+                }
+                let _ = reply.send(super::host_control::collect_room_outcomes(outcomes));
             }
             #[cfg(feature = "lua-mods")]
             Request::SetModHost { host, reply } => {

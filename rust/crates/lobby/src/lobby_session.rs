@@ -27,7 +27,7 @@ use crate::{
     lobby_presence::Presence,
     lobby_ranked::{LeaderboardPlaces, Ranked},
     lobby_transport::{Event, LobbyMessage, LobbyTransport},
-    retail_templates::{IN_CONNECT, LOBBY, RetailTemplates},
+    retail_templates::{CONFIG, IN_CONNECT, LOBBY, RetailTemplates},
     service_tcp::PeerStream,
 };
 
@@ -348,6 +348,8 @@ impl PreparedLogin {
                 menu_hero: party.menu_hero,
                 ratings: &ratings,
                 membership: Membership::Leader,
+                lfg_slots: None,
+                role_choice: None,
             };
             messages.push(lobby_party::state(
                 collection,
@@ -361,6 +363,72 @@ impl PreparedLogin {
         messages.push((LOBBY, 20802, player::settings(schemas, &profile)?));
         Ok(messages)
     }
+}
+
+/// Build the live GM / profile refresh burst (`36602`, `36600`, `20502`,
+/// `20504`/`38900`/`38902`, `24307`/`24308`/`24309`/`24313`, `24302`, `58501`).
+#[allow(clippy::too_many_arguments)]
+pub fn live_profile_messages(
+    account: &Account,
+    identity: Identity,
+    templates: &RetailTemplates,
+    collection: &Collection,
+    celebrations: &Celebrations,
+    events: &[String],
+    menu_hero: Option<u64>,
+    wall_time: u64,
+) -> io::Result<Vec<LobbyMessage>> {
+    let profile = account.profile();
+    let now = server_time(&profile.server_date, wall_time)?;
+    let record = player::record(
+        &profile,
+        identity,
+        collection.portrait_frame(&profile),
+        wall_time,
+    );
+    let [keys, records, progress] =
+        celebrations.login_messages_for_events(&profile, events, collection.items(), now)?;
+    Ok(vec![
+        (CONFIG, 36602, Fields::from([(0x78, Value::Unsigned(1))])),
+        (
+            CONFIG,
+            36600,
+            templates.menu_config(&profile, identity, menu_hero)?,
+        ),
+        (
+            IN_CONNECT,
+            20502,
+            Fields::from([(0x78, Value::Struct(record))]),
+        ),
+        keys,
+        records,
+        progress,
+        (
+            PROGRESSION,
+            24307,
+            Fields::from([(0x78, Value::Signed(profile.credits))]),
+        ),
+        (
+            PROGRESSION,
+            24308,
+            Fields::from([(0x78, Value::Signed(profile.comp_points))]),
+        ),
+        (
+            PROGRESSION,
+            24309,
+            Fields::from([(0x78, Value::Signed(profile.league_tokens))]),
+        ),
+        (
+            PROGRESSION,
+            24313,
+            Fields::from([
+                (0x78, Value::Signed(profile.level)),
+                (0x80, Value::Signed(0)),
+            ]),
+        ),
+        Collection::boxes_update(&profile.loot_boxes),
+        lobby_passes::counts(&profile)?,
+    ])
 }
 
 fn resolve_battle_tag(accounts: &Accounts, name: &str) -> String {
