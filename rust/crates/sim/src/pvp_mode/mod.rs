@@ -20,6 +20,9 @@ pub(crate) const BODY_PUBLICATION_TOPICS: [u64; 2] = [BODY_PHASE_TOPIC, BODY_ROU
 pub(crate) mod cart_progress;
 pub(crate) mod collision;
 pub(crate) mod control_hud;
+pub(crate) mod ctf;
+pub(crate) mod deathmatch;
+pub(crate) mod elimination;
 pub(crate) mod objective_registration;
 pub(crate) mod presentation;
 pub(crate) mod room_signs;
@@ -32,12 +35,15 @@ pub use crate::pvp_rules::{
     ASSEMBLY_TIME, CAPTURE_DECAY_DELAY, CAPTURE_RATES, CONTROL_INTERMISSION_SECONDS,
     CONTROL_ROUND_SUMMARY_DELAY, CONTROL_SETUP_SECONDS, CONTROL_UNLOCK_SECONDS,
     ControlRuleSettings, CustomMatchStart, CustomModeRules, FIRST_ATTACKING_TEAM,
-    FIRST_DEFENDING_TEAM, MODE_ASSAULT, MODE_CONTROL, MODE_ESCORT, MODE_HYBRID, MatchPhase,
-    ModePlaceablesCatalog, OVERTIME_SECONDS, OvertimeFuse, SETTING_CAPTURE_SPEED,
-    SETTING_CONTROL_SCORE_SPEED, SETTING_CONTROL_SCORE_TO_WIN, SETTING_PAYLOAD_SPEED,
-    SETTING_START_MODE, SETUP_SECONDS, START_IMMEDIATELY, START_MANUALLY, START_WHEN_FULL,
-    SettingRow, hud_clock_seconds,
+    FIRST_DEFENDING_TEAM, MODE_ASSAULT, MODE_CONTROL, MODE_CTF, MODE_ELIMINATION, MODE_ESCORT,
+    MODE_FFA, MODE_HYBRID, MODE_TDM, MatchPhase, ModePlaceablesCatalog, OVERTIME_SECONDS,
+    OvertimeFuse, SETTING_CAPTURE_SPEED, SETTING_CONTROL_SCORE_SPEED, SETTING_CONTROL_SCORE_TO_WIN,
+    SETTING_PAYLOAD_SPEED, SETTING_START_MODE, SETUP_SECONDS, START_IMMEDIATELY, START_MANUALLY,
+    START_WHEN_FULL, SettingRow, hud_clock_seconds,
 };
+pub use ctf::{CtfRound, FlagState};
+pub use deathmatch::DeathmatchRound;
+pub use elimination::EliminationRound;
 pub use presentation::spawn_room_visual;
 pub use runtime::*;
 

@@ -2388,3 +2388,37 @@ fn actor_piercing_beam_cast_orders_targets_and_stops_at_wall() {
     assert_eq!(hits[1].entity, target_far);
     assert!(hits[0].distance < hits[1].distance);
 }
+
+#[test]
+fn hidden_bot_controller_omits_comp_74_and_nameplate_8807_is_per_attacker() {
+    let update = crate::match_scene::hidden_bot_controller_create(
+        0x1001,
+        0,
+        9001,
+        "Training Bot",
+        0x02E0_0000_0000_0002,
+    )
+    .unwrap();
+    let Some(crate::world::Operation::Create(def)) = update.operation else {
+        panic!("expected Create");
+    };
+    let ids: Vec<u8> = def.components.iter().map(|c| c.index).collect();
+    assert!(ids.contains(&26));
+    assert!(ids.contains(&29));
+    assert!(ids.contains(&75));
+    assert!(!ids.contains(&74));
+    assert!(!ids.contains(&44));
+
+    let bots = super::super::tests::fixture_bots();
+    let bot_wire = bots[0].entity;
+    let mut room = RoomSimulation::new(bots).unwrap();
+    room.record_bot_damage_nameplate(11, bot_wire, 100);
+    assert!(room.is_bot_nameplate_visible(11, bot_wire, 100));
+    assert!(room.is_bot_nameplate_visible(11, bot_wire, 412));
+    assert!(!room.is_bot_nameplate_visible(11, bot_wire, 413));
+    assert!(!room.is_bot_nameplate_visible(22, bot_wire, 100));
+    assert_eq!(
+        crate::actor_voice::STIMULUS_FALL_SCREAM,
+        0x0ee0_0000_0000_074e
+    );
+}

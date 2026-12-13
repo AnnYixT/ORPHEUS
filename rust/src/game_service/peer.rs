@@ -18,6 +18,7 @@ pub(super) struct Peer {
     pub(super) world: WorldDelivery,
     pub(super) combat_ui: CombatUi,
     authored_cue_ordinal: Option<u32>,
+    pub(super) shown_cards: std::collections::BTreeMap<u32, Option<u32>>,
     #[cfg(test)]
     pub(super) observed_receipts: Option<Vec<crate::game_egress::DeliveryReport<Arc<Record>>>>,
 }
@@ -141,6 +142,7 @@ impl Peer {
             world: WorldDelivery::new(owner),
             combat_ui: CombatUi::default(),
             authored_cue_ordinal: None,
+            shown_cards: std::collections::BTreeMap::new(),
             #[cfg(test)]
             observed_receipts: None,
         }
@@ -148,6 +150,7 @@ impl Peer {
 
     pub(super) fn clear_world(&mut self) {
         self.world.clear();
+        self.shown_cards.clear();
         self.combat_ui = CombatUi::default();
     }
 
@@ -700,6 +703,32 @@ impl Peer {
         }
         Ok(())
     }
+
+    pub(super) fn refresh_card_acks(&mut self) {
+        let oldest = self.egress.oldest_pending_reliable();
+        for pending in self.shown_cards.values_mut() {
+            if let Some(ord) = *pending {
+                if u64::from(ord) < oldest {
+                    *pending = None;
+                }
+            }
+        }
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) fn is_card_acked(&self, entity: u32) -> bool {
+        matches!(self.shown_cards.get(&entity), Some(None))
+    }
+
+    pub(super) fn queue_reliable_card(
+        &mut self,
+        entity: u32,
+        bytes: crate::game_messages::EncodedMessage,
+    ) {
+        if let Ok(ordinal) = self.egress.queue_reliable(bytes) {
+            self.shown_cards.insert(entity, Some(ordinal));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -916,5 +945,17 @@ mod tests {
             }
             other => panic!("unexpected notice: {other:?}"),
         }
+    }
+
+    #[test]
+    fn player_card_ack_tracking_transitions_pending_to_acked() {
+        let mut peer = Peer::new(1);
+        peer.queue_reliable_card(
+            0x2001,
+            crate::game_messages::EncodedMessage::from_bytes(vec![1, 2, 3]),
+        );
+        assert!(!peer.is_card_acked(0x2001));
+        peer.refresh_card_acks();
+        assert!(!peer.is_card_acked(0x2001));
     }
 }

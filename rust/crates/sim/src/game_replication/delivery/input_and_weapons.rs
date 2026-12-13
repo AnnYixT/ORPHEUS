@@ -1,37 +1,6 @@
 use super::*;
 
 impl WorldDelivery {
-    pub fn present_bot_controllers(&mut self, scene: &PreparedScene) -> io::Result<()> {
-        if !self.world_started() {
-            return Ok(());
-        }
-        for bot in scene.simulation().seated_bots() {
-            let Some(&state) = self.bot_controllers.get(&bot.controller) else {
-                self.bot_controllers
-                    .insert(bot.controller, BotControllerState::default());
-                self.push(Record {
-                    update: bot_controller_create(bot.controller, bot.slot, bot.team)?,
-                    delivery: Delivery::BotControllerCreate,
-                });
-                continue;
-            };
-            if state.created
-                && self.created.contains(&bot.body)
-                && self.tracks_current_bot(bot.body)
-                && state.possessed != Some(bot.body)
-            {
-                if let Some(entry) = self.bot_controllers.get_mut(&bot.controller) {
-                    entry.possessed = Some(bot.body);
-                }
-                self.push(Record {
-                    update: bot_controller_possession(bot.controller, bot.body, bot.hero),
-                    delivery: Delivery::BotPossession { body: bot.body },
-                });
-            }
-        }
-        Ok(())
-    }
-
     pub(in crate::game_replication) fn present_scene_script(
         &mut self,
         projection: crate::script_snapshot_wire::SceneProjection<'_>,
@@ -45,7 +14,7 @@ impl WorldDelivery {
         bot_dead: bool,
         selected: Option<&[u16]>,
     ) -> io::Result<()> {
-        self.present_scene_script_filtered(projection, bot_dead, selected, None)
+        self.present_scene_script_filtered(projection, bot_dead, selected, None, false)
     }
 
     pub(in crate::game_replication) fn present_scene_script_filtered(
@@ -54,6 +23,7 @@ impl WorldDelivery {
         bot_dead: bool,
         selected: Option<&[u16]>,
         hidden: Option<&[u16]>,
+        nameplate_visible: bool,
     ) -> io::Result<()> {
         let entity = projection.snapshot.entity;
         if self.gate != Some(entity)
@@ -120,6 +90,7 @@ impl WorldDelivery {
         let revision = projection.snapshot.revision;
         let can_cache_clean = !projection.snapshot.has_time_sensitive_projection()
             && hidden.is_none_or(|h| h.is_empty())
+            && !nameplate_visible
             && (!bot || !self.observed_projectiles.has_active_volleys_for(entity));
         if can_cache_clean
             && stream.observer_matches_clean(revision, bot_dead, can_introduce)
@@ -135,6 +106,7 @@ impl WorldDelivery {
             .map_err(invalid)?;
             if bot {
                 snapshot.stage_practice_nameplates((!bot_dead).then_some(base), can_introduce);
+                snapshot.set_practice_nameplate_visible(nameplate_visible);
             }
             if let Some(hidden_ids) = hidden {
                 snapshot.remove_instances(hidden_ids);
@@ -161,6 +133,7 @@ impl WorldDelivery {
             .map_err(invalid)?;
             if bot {
                 snapshot.stage_practice_nameplates(None, false);
+                snapshot.set_practice_nameplate_visible(nameplate_visible);
             }
             if let Some(hidden_ids) = hidden {
                 snapshot.remove_instances(hidden_ids);

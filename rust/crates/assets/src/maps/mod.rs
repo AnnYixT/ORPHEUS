@@ -64,6 +64,10 @@ const ASSAULT_MODE: u32 = 0x14;
 const ESCORT_MODE: u32 = 0x15;
 const HYBRID_MODE: u32 = 0x16;
 const CONTROL_MODE: u32 = 0x17;
+const ELIMINATION_MODE: u32 = 0x1C;
+const TDM_MODE: u32 = 0x1D;
+const FFA_MODE: u32 = 0x1E;
+const CTF_MODE: u32 = 0x21;
 
 const FFA_TAG: u32 = 0x0413;
 const ROOM_PANEL_SIZE: f64 = 4.0;
@@ -721,6 +725,10 @@ fn pvp_mode_prefix(mode: u32) -> Option<&'static str> {
         ESCORT_MODE => Some("escort"),
         HYBRID_MODE => Some("hybrid"),
         CONTROL_MODE => Some("control"),
+        ELIMINATION_MODE => Some("elimination"),
+        TDM_MODE => Some("tdm"),
+        FFA_MODE => Some("ffa"),
+        CTF_MODE => Some("ctf"),
         _ => None,
     }
 }

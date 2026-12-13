@@ -1278,3 +1278,129 @@ fn spawn_room_visual_resolves_role_semantically_and_rejects_unknown_graphs() {
         "unsupported graph must return an explicit error"
     );
 }
+
+#[test]
+fn tdm_and_ffa_deathmatch_scoring_suicide_and_top4() {
+    let mut tdm = DeathmatchRound::new_tdm(DynamicBarrierRegistry::default());
+    tdm.score_to_win = 3;
+    tdm.start_active(0.0);
+    tdm.record_kill(Some(10), Some(0), 20, 1);
+    tdm.record_kill(Some(10), Some(0), 20, 1);
+    tdm.record_kill(None, None, 10, 0); // suicide -1
+    assert_eq!(tdm.team_scores, [1, 0]);
+    tdm.record_kill(Some(10), Some(0), 20, 1);
+    tdm.record_kill(Some(10), Some(0), 20, 1);
+    assert_eq!(tdm.phase, MatchPhase::Complete);
+    assert_eq!(tdm.winner, Some(0));
+
+    let mut ffa = DeathmatchRound::new_ffa(DynamicBarrierRegistry::default(), true);
+    assert!(ffa.solo_skirmish);
+    ffa.score_to_win = 5;
+    ffa.start_active(0.0);
+    ffa.record_kill(Some(1), None, 2, 4);
+    ffa.record_kill(Some(1), None, 3, 4);
+    ffa.record_kill(Some(2), None, 3, 4);
+    let top = ffa.ffa_top_placements(4);
+    assert_eq!(top, vec![(1, 2), (2, 1)]);
+}
+
+#[test]
+fn elimination_round_wipe_lockout_and_tiebreaker() {
+    let mut elim = EliminationRound::new(DynamicBarrierRegistry::default());
+    elim.rounds_to_win = 2;
+    elim.start_setup(0.0);
+    elim.record_hero_pick(0, 0x02E0_0000_0000_0002);
+    elim.advance(10.0, &[]);
+    assert_eq!(elim.phase, MatchPhase::Active);
+
+    // Team 1 wiped -> Team 0 wins round 1 and locks out its hero.
+    let actors = [
+        ActorSample {
+            entity: 1,
+            team: 0,
+            position: [0.0; 3],
+            alive: true,
+        },
+        ActorSample {
+            entity: 2,
+            team: 1,
+            position: [0.0; 3],
+            alive: false,
+        },
+    ];
+    elim.advance(20.0, &actors);
+    assert_eq!(elim.scores, [1, 0]);
+    assert!(elim.is_hero_locked(0, 0x02E0_0000_0000_0002));
+    assert_eq!(elim.phase, MatchPhase::Setup);
+
+    // Round 2 timer expires with both alive -> tiebreaker unlocks.
+    elim.advance(30.0, &[]);
+    let both_alive = [
+        ActorSample {
+            entity: 1,
+            team: 0,
+            position: [0.0; 3],
+            alive: true,
+        },
+        ActorSample {
+            entity: 2,
+            team: 1,
+            position: [0.0; 3],
+            alive: true,
+        },
+    ];
+    elim.advance(120.0, &both_alive);
+    assert_eq!(elim.phase, MatchPhase::Unlock);
+    assert!(elim.tiebreaker_unlocked);
+
+    // Team 1 wiped in overtime -> Team 0 wins match (2-0).
+    elim.advance(125.0, &actors);
+    assert_eq!(elim.phase, MatchPhase::Complete);
+    assert_eq!(elim.winner, Some(0));
+}
+
+#[test]
+fn ctf_pickup_movement_drop_return_and_capture() {
+    let mut ctf = CtfRound::new(
+        [[0.0, 0.0, 0.0], [20.0, 0.0, 0.0]],
+        DynamicBarrierRegistry::default(),
+    );
+    ctf.captures_to_win = 1;
+    ctf.start_active(0.0);
+    // Team 1 picks up Team 0's flag at [0, 0, 0].
+    let carrier = ActorSample {
+        entity: 10,
+        team: 1,
+        position: [0.5, 0.0, 0.0],
+        alive: true,
+    };
+    ctf.advance(20.0, &[carrier]);
+    assert_eq!(ctf.flags[0], FlagState::Carried { carrier: 10 });
+
+    // Movement ability drops the flag.
+    assert!(ctf.drop_flag_for_carrier(10, [10.0, 0.0, 0.0], 21.0));
+    assert!(matches!(ctf.flags[0], FlagState::Dropped { .. }));
+
+    // Friendly Team 0 touches dropped flag -> returns to base.
+    let defender = ActorSample {
+        entity: 1,
+        team: 0,
+        position: [10.0, 0.0, 0.0],
+        alive: true,
+    };
+    ctf.advance(22.0, &[defender]);
+    assert_eq!(ctf.flags[0], FlagState::AtBase);
+
+    // Team 1 picks up again and caps at [20, 0, 0].
+    ctf.advance(23.0, &[carrier]);
+    let at_own_base = ActorSample {
+        entity: 10,
+        team: 1,
+        position: [20.0, 0.0, 0.0],
+        alive: true,
+    };
+    ctf.advance(24.0, &[at_own_base]);
+    assert_eq!(ctf.scores, [0, 1]);
+    assert_eq!(ctf.phase, MatchPhase::Complete);
+    assert_eq!(ctf.winner, Some(1));
+}

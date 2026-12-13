@@ -172,6 +172,12 @@ fn tracking_path<'a>(
         if node.tracks_placed_actor_radius() {
             nodes.insert(node.pos);
             tracks.insert(node.pos);
+            pending.extend(
+                node.plugs()
+                    .keys()
+                    .flat_map(|key| node.links(key))
+                    .filter_map(|(pos, _)| graph.node(pos?)),
+            );
             continue;
         }
         if matches!(
@@ -181,6 +187,10 @@ fn tracking_path<'a>(
                 | "STUStatescriptStateGameMessageEntry"
                 | "STUStatescriptStateBooleanSwitch"
                 | "STUStatescriptActionSetVar"
+                | "STUStatescriptActionPlayVoice"
+                | "STUStatescriptActionEffect"
+                | "STUStatescriptActionGameMessage"
+                | "STUStatescriptStateWait"
                 | "STU_3387AB5D"
                 | "STU_0F647E55"
         ) {

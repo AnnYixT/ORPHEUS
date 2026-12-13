@@ -191,6 +191,20 @@ impl ProjectedSnapshot {
         }
     }
 
+    /// Overlay `var 8807 = true` on `PRACTICE_NAMEPLATE` instances for an attacker
+    /// whose 5s damage nameplate timer is active.
+    pub(crate) fn set_practice_nameplate_visible(&mut self, visible: bool) {
+        if !visible {
+            return;
+        }
+        for instance in self.instances.values_mut() {
+            if instance.graph == Self::PRACTICE_NAMEPLATE {
+                let inst = Arc::make_mut(instance);
+                inst.variables.values.insert(8807, Value::Bool(true));
+            }
+        }
+    }
+
     /// Rewrite only typed entity references for this peer. Authoritative VM
     /// identities and non-entity values are not changed.
     pub(crate) fn map_entity_references(&mut self, resolve: impl Fn(u32) -> Option<u32>) {

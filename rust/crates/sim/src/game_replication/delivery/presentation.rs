@@ -1264,7 +1264,16 @@ impl WorldDelivery {
                 scene
                     .simulation()
                     .hidden_aura_instances(entity, self.owner, self.viewer_team);
-            self.present_scene_script_filtered(projection, dead, None, hidden.as_deref())?;
+            let nameplate_visible = scene
+                .simulation()
+                .is_bot_nameplate_visible(self.owner, entity, tick);
+            self.present_scene_script_filtered(
+                projection,
+                dead,
+                None,
+                hidden.as_deref(),
+                nameplate_visible,
+            )?;
         }
         for projection in scene.simulation().player_projections(self.owner) {
             let hidden = scene.simulation().hidden_aura_instances(
@@ -1272,7 +1281,7 @@ impl WorldDelivery {
                 self.owner,
                 self.viewer_team,
             );
-            self.present_scene_script_filtered(projection, false, None, hidden.as_deref())?;
+            self.present_scene_script_filtered(projection, false, None, hidden.as_deref(), false)?;
         }
         let active_temp_target = self
             .temporary_control
@@ -1293,6 +1302,7 @@ impl WorldDelivery {
                 false,
                 selected.as_deref(),
                 hidden.as_deref(),
+                false,
             )?;
         }
         for baseline in scene.simulation().deployable_baselines() {

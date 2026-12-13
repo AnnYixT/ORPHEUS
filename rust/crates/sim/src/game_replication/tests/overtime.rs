@@ -188,6 +188,9 @@ fn prepared_objective_overtime_delivers_hud_countdown_retry_and_late_join() {
                     assert_eq!(round.owner, 0);
                     (round.last_update + 118.8, position, 80, 81)
                 }
+                PvpObjectiveRuntime::Deathmatch(_)
+                | PvpObjectiveRuntime::Elimination(_)
+                | PvpObjectiveRuntime::Ctf(_) => unreachable!(),
             };
         let contest = [
             ActorSample::living(0x100, 1, position),

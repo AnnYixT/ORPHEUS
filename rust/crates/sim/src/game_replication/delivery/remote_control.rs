@@ -250,4 +250,61 @@ impl WorldDelivery {
         });
         Ok(())
     }
+
+    pub fn advance_death_spectate(
+        &mut self,
+        simulation: &crate::game_combat::RoomSimulation,
+        now: Duration,
+    ) {
+        let Some(body) = self.body else {
+            self.death_started_at = None;
+            self.death_view_target = None;
+            return;
+        };
+        if simulation.pending_player_respawn(body.id).is_none() {
+            self.death_started_at = None;
+            self.death_view_target = None;
+            return;
+        }
+        let started = *self.death_started_at.get_or_insert(now);
+        if now.saturating_sub(started) < Duration::from_millis(1500) {
+            return;
+        }
+        let own_pos = simulation
+            .player_body(body.id)
+            .map(|s| s.mover.pose().position)
+            .unwrap_or([0.0; 3]);
+        let next_target = simulation
+            .living_allies_for_spectate(self.viewer_team, body.id.entity)
+            .into_iter()
+            .filter(|(wire, _)| self.created.contains(wire))
+            .min_by(|(wa, pa), (wb, pb)| {
+                let da = (pa[0] - own_pos[0])
+                    .hypot(pa[2] - own_pos[2])
+                    .hypot(pa[1] - own_pos[1]);
+                let db = (pb[0] - own_pos[0])
+                    .hypot(pb[2] - own_pos[2])
+                    .hypot(pb[1] - own_pos[1]);
+                da.total_cmp(&db).then_with(|| wa.cmp(wb))
+            })
+            .map(|(wire, _)| wire);
+        if next_target != self.death_view_target {
+            let target_entity = next_target.unwrap_or(body.id.entity);
+            self.push(Record {
+                update: EntityUpdate {
+                    entity: self.owner,
+                    operation: Some(Operation::Update(vec![Possession::death_spectate(
+                        body.id.entity,
+                        target_entity,
+                    )])),
+                    ..Default::default()
+                },
+                delivery: Delivery::TemporaryPossession {
+                    source: body.id,
+                    target: target_entity,
+                },
+            });
+            self.death_view_target = next_target;
+        }
+    }
 }

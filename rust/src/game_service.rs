@@ -55,6 +55,7 @@ use crate::{
     game_timing::WorkerTiming,
 };
 
+mod notices;
 mod peer;
 mod room;
 mod room_thread;

@@ -2,7 +2,7 @@
 
 use crate::jam_codec::{
     Fields,
-    Value::{Array, String, Struct, Unsigned},
+    Value::{Array, Bool, String, Struct, Unsigned},
 };
 use crate::{game_content::GameMap, game_messages::Message, room_primitives::SPECTATOR_TEAM};
 
@@ -10,6 +10,8 @@ pub const RETAIL_QUANTA: u32 = 16_000;
 pub const TOURNAMENT_QUANTA: u32 = 7_000;
 pub const PARTICIPANTS: usize = 24;
 pub const FREE_FOR_ALL_TEAM: u8 = 4;
+pub const PLAYER_CARD_MESSAGE: u32 = 20308;
+pub const NEW_PLAYERS_PER_TICK: usize = 3;
 
 /// Membership of the admitted player roster, independent of spawned bodies.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -154,9 +156,62 @@ pub fn ownership(viewer: u32) -> Message {
         id: 20302,
         fields: Fields::from([
             (0x78, entity(viewer)),
-            (0x7c, crate::jam_codec::Value::Bool(false)),
+            (0x7c, Bool(false)),
             (0x80, Unsigned(0)),
         ]),
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PlayerCardNotice {
+    CardOnly,
+    Joined,
+    Spectating,
+    Left,
+}
+
+/// Build an in-game `20308` (`ClientInPlayerCard`) reliable message for TAB cards,
+/// hidden Practice Range bot identities, and join/spectate/leave chat notices.
+pub fn player_card_message(
+    account: [u64; 2],
+    level: u32,
+    name: &str,
+    notice: PlayerCardNotice,
+) -> Message {
+    let id_pair = Array(vec![Unsigned(account[0]), Unsigned(account[1])]);
+    let card = Struct(Fields::from([
+        (0x0, id_pair.clone()),
+        (0x10, id_pair),
+        (0x38, Unsigned(u64::from(level))),
+        (0x40, String(name.into())),
+    ]));
+    let fields = match notice {
+        PlayerCardNotice::CardOnly => Fields::from([(0x78, Bool(false)), (0x80, card)]),
+        PlayerCardNotice::Joined => Fields::from([
+            (0x78, Bool(true)),
+            (0x79, Bool(true)),
+            (0x7a, Bool(true)),
+            (0x7b, Bool(true)),
+            (0x80, card),
+        ]),
+        PlayerCardNotice::Spectating => Fields::from([
+            (0x78, Bool(true)),
+            (0x79, Bool(true)),
+            (0x7a, Bool(false)),
+            (0x7b, Bool(true)),
+            (0x80, card),
+        ]),
+        PlayerCardNotice::Left => Fields::from([
+            (0x78, Bool(true)),
+            (0x79, Bool(false)),
+            (0x7a, Bool(false)),
+            (0x7b, Bool(true)),
+            (0x80, card),
+        ]),
+    };
+    Message {
+        id: PLAYER_CARD_MESSAGE,
+        fields,
     }
 }
 
@@ -398,5 +453,25 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn player_card_message_encodes_all_20308_notice_variants() {
+        let card_only = player_card_message([1, 2], 25, "Bot#0001", PlayerCardNotice::CardOnly);
+        assert_eq!(card_only.id, 20308);
+        assert_eq!(card_only.fields.get(&0x78), Some(&Bool(false)));
+        assert!(!card_only.fields.contains_key(&0x79));
+
+        let joined = player_card_message([1, 2], 25, "Alice#1", PlayerCardNotice::Joined);
+        assert_eq!(joined.fields.get(&0x78), Some(&Bool(true)));
+        assert_eq!(joined.fields.get(&0x79), Some(&Bool(true)));
+        assert_eq!(joined.fields.get(&0x7a), Some(&Bool(true)));
+
+        let spec = player_card_message([1, 2], 25, "Bob#2", PlayerCardNotice::Spectating);
+        assert_eq!(spec.fields.get(&0x79), Some(&Bool(true)));
+        assert_eq!(spec.fields.get(&0x7a), Some(&Bool(false)));
+
+        let left = player_card_message([1, 2], 25, "Bob#2", PlayerCardNotice::Left);
+        assert_eq!(left.fields.get(&0x79), Some(&Bool(false)));
     }
 }

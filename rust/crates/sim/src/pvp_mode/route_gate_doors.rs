@@ -116,13 +116,7 @@ impl RoomSimulation {
             {
                 continue;
             }
-            // Multi-attachment placements can share a model with a separate
-            // gate effect. They retain their existing presentation until that path is migrated.
-            let Some([binding]) = route
-                .barrier_scripts
-                .get(&entry.placeable)
-                .map(Vec::as_slice)
-            else {
+            let Some(bindings) = route.barrier_scripts.get(&entry.placeable) else {
                 continue;
             };
             let invalid = || {
@@ -131,18 +125,9 @@ impl RoomSimulation {
                     entry.placeable
                 ))
             };
-            let graph = graphs.graph(binding.graph).ok_or_else(invalid)?;
-            let mut subscribers = graph.nodes.iter().filter(|node| {
-                node.runs_on_server()
-                    && node.class == "STUStatescriptStateGameMessageEntry"
-                    && node.literal_game_message_id() == Some(GATE_REQUEST)
-            });
-            let Some(subscriber) = subscribers.next() else {
+            let Some((binding, pose)) = select_door_binding(graphs, bindings, &invalid)? else {
                 continue;
             };
-            let pose = DoorPoseBinding::bind(graph, subscriber)
-                .filter(|_| subscribers.next().is_none())
-                .ok_or_else(invalid)?;
             let mut root = Root::new(INSTANCE, binding.graph);
             for (&id, operand) in &binding.variables {
                 root.variables.insert(
@@ -236,6 +221,34 @@ impl RoomSimulation {
             .flat_map(|doors| doors.0.values())
             .filter_map(|door| door.vm.snapshot())
     }
+}
+
+fn select_door_binding<'a>(
+    graphs: &GraphStore,
+    bindings: &'a [crate::game_content::PlacementScriptBinding],
+    invalid: &impl Fn() -> io::Error,
+) -> io::Result<
+    Option<(
+        &'a crate::game_content::PlacementScriptBinding,
+        DoorPoseBinding,
+    )>,
+> {
+    for binding in bindings {
+        let graph = graphs.graph(binding.graph).ok_or_else(invalid)?;
+        let mut subscribers = graph.nodes.iter().filter(|node| {
+            node.runs_on_server()
+                && node.class == "STUStatescriptStateGameMessageEntry"
+                && node.literal_game_message_id() == Some(GATE_REQUEST)
+        });
+        let Some(subscriber) = subscribers.next() else {
+            continue;
+        };
+        let pose = DoorPoseBinding::bind(graph, subscriber)
+            .filter(|_| subscribers.next().is_none())
+            .ok_or_else(invalid)?;
+        return Ok(Some((binding, pose)));
+    }
+    Ok(None)
 }
 
 #[cfg(test)]
@@ -344,5 +357,44 @@ mod tests {
             .find(|snapshot| snapshot.entity == door)
             .unwrap();
         assert!(restored.instances[&INSTANCE].states[&(number("closed_pose_state") as u16)].active);
+    }
+
+    #[test]
+    fn mount_route_gate_doors_tolerates_companion_attachments() {
+        let bundle = serde_json::json!({
+            "version": 1,
+            "graphs": [{
+                "index": 9991,
+                "items": 1,
+                "nodes": [{
+                    "pos": 0, "rid": 1, "uid": 1,
+                    "client_only": false, "server_only": true,
+                    "class": "STUStatescriptEntry", "remote": 0, "fields": {}
+                }],
+                "entries": [0],
+                "states": [],
+                "remote": [],
+                "sync_vars": [],
+                "containers": {},
+                "unknown_nodes": [],
+                "fields": {},
+                "header": {
+                    "m_nodesBitCount": 4,
+                    "m_statesBitCount": 4,
+                    "m_remoteSyncNodesBitCount": 4,
+                    "m_syncVarsBitCount": 4
+                }
+            }],
+            "bodies": {},
+            "missing": []
+        });
+        let graphs = GraphStore::from_json(&serde_json::to_vec(&bundle).unwrap()).unwrap();
+        let bindings = vec![crate::game_content::PlacementScriptBinding {
+            graph: graphs.graph_indexes().next().unwrap(),
+            variables: BTreeMap::new(),
+        }];
+        let selected =
+            select_door_binding(&graphs, &bindings, &|| io::Error::other("bad")).unwrap();
+        assert!(selected.is_none());
     }
 }

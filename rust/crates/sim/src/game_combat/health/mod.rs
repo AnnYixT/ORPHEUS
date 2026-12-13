@@ -322,6 +322,7 @@ impl RoomSimulation {
                         self.resolve_player_owner(source.killer)
                     {
                         if attacker_body != wire {
+                            self.record_bot_damage_nameplate(attacker_owner, wire, source.frame);
                             self.services_mut().scoreboard.record_damage(
                                 attacker_owner,
                                 wire,
@@ -491,6 +492,9 @@ impl RoomSimulation {
                         named_pool_losses: outcome.named_pool_losses,
                     };
                     if outcome.dealt > 0.0 || outcome.killed {
+                        if boundary && outcome.killed {
+                            self.record_boundary_fall_scream(wire, source.frame);
+                        }
                         self.record_actor_hurt_voice(
                             wire,
                             false,

@@ -83,6 +83,7 @@ pub struct PlayerBodyState {
     pub hitscan: Vec<(PosedHitscan, crate::game_hitscan::HitTargetPolicy)>,
     pub observer_create: Option<EntityUpdate>,
     pub respawn_at: Option<Duration>,
+    pub(super) respawn_total_secs: f64,
     pub last_buttons: u32,
     pub pending_pressed_buttons: u32,
     pub pending_released_buttons: u32,
@@ -134,6 +135,7 @@ impl PlayerBodyState {
             hitscan: Vec::new(),
             observer_create,
             respawn_at: None,
+            respawn_total_secs: 0.0,
             last_buttons: 0,
             pending_pressed_buttons: 0,
             pending_released_buttons: 0,
@@ -991,7 +993,51 @@ impl RoomSimulation {
     pub fn clear_player_respawn(&mut self, body: BodyId) {
         if let Some(state) = self.player_body_mut(body) {
             state.respawn_at = None;
+            state.respawn_total_secs = 0.0;
         }
+    }
+
+    pub fn sync_player_death_hud(&mut self, body: BodyId, now: Duration) -> bool {
+        let Some(state) = self.player_body_mut(body) else {
+            return false;
+        };
+        if state.alive() {
+            return false;
+        }
+        let Some(due) = state.respawn_at else {
+            return false;
+        };
+        let remaining = due.saturating_sub(now).as_secs_f64();
+        if state.respawn_total_secs <= 0.0 {
+            state.respawn_total_secs = remaining.max(0.25);
+        }
+        let total = state.respawn_total_secs;
+        let Some(runtime) = state.runtime.as_mut() else {
+            return false;
+        };
+        runtime.sync_death_hud(remaining, total)
+    }
+
+    pub fn living_allies_for_spectate(&self, team: u8, exclude_wire: u32) -> Vec<(u32, [f64; 3])> {
+        if team >= crate::room_primitives::SPECTATOR_TEAM
+            || team == crate::game_instance::FREE_FOR_ALL_TEAM
+        {
+            return Vec::new();
+        }
+        let mut out: Vec<(u32, [f64; 3])> = self
+            .actors_index()
+            .players_by_wire
+            .values()
+            .filter_map(|&e| self.world.get::<PlayerBodyState>(e))
+            .filter(|state| state.id.entity != exclude_wire && state.team == team && state.alive())
+            .map(|state| (state.id.entity, state.mover.pose().position))
+            .collect();
+        for state in self.states().flatten() {
+            if state.bot.entity != exclude_wire && state.bot.spawn.team == team && !state.bot.dead {
+                out.push((state.bot.entity, state.bot.position));
+            }
+        }
+        out
     }
 
     pub fn set_player_activity(&mut self, id: BodyId, activity: OwnerRoomActivity) {

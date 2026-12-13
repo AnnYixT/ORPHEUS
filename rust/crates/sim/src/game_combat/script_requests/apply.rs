@@ -956,6 +956,79 @@ impl RoomSimulation {
         }
     }
 
+    pub(in super::super::super) fn record_boundary_fall_scream(
+        &mut self,
+        speaker_wire: u32,
+        frame: u32,
+    ) {
+        let Some(catalog) = self
+            .spatial()
+            .spatial_queries
+            .as_ref()
+            .and_then(|q| q.actor_voice.as_ref())
+        else {
+            return;
+        };
+        let Some(player_ent) = self
+            .actors_index()
+            .players_by_wire
+            .get(&speaker_wire)
+            .copied()
+        else {
+            return;
+        };
+        let Some((hero, skin)) = self
+            .world
+            .get::<PlayerBodyState>(player_ent)
+            .map(|p| (p.hero, p.selected_model.map_or(0, |(_, s)| s)))
+        else {
+            return;
+        };
+        let mut seed = frame as usize;
+        let Some((stimulus, line)) = catalog
+            .stimulus_options(hero, skin, crate::actor_voice::STIMULUS_FALL_SCREAM)
+            .and_then(|opts| {
+                opts.choose(&mut |count| {
+                    seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                    (seed >> 16) % count
+                })
+            })
+        else {
+            return;
+        };
+        let listeners: Vec<(u32, Entity)> = self
+            .actors_index()
+            .players_by_wire
+            .iter()
+            .map(|(&w, &e)| (w, e))
+            .collect();
+        for (listener_wire, player_entity) in listeners {
+            let Some((owner, listener)) = self
+                .world
+                .get::<PlayerBodyState>(player_entity)
+                .filter(|player| player.id.entity == listener_wire && player.alive())
+                .map(|player| (player.owner, player.id))
+            else {
+                continue;
+            };
+            self.events_mut().player_cues.push(PlayerRoomCue {
+                owner,
+                listener,
+                source: RoomBodyIdentity {
+                    wire: listener_wire,
+                    generation: player_entity.to_bits(),
+                },
+                notice: CombatNotice::Voice {
+                    anchor: speaker_wire,
+                    speaker: speaker_wire,
+                    listener: listener_wire,
+                    stimulus,
+                    line,
+                },
+            });
+        }
+    }
+
     pub(in super::super::super) fn record_enemy_elimination(
         &mut self,
         killer_wire: u32,

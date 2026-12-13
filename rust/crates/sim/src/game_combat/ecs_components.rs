@@ -71,6 +71,13 @@ pub(crate) struct PendingDuplicateRevertComponent {
     pub(crate) original_body: u64,
 }
 
+/// Practice Range post-ult 2s (125-tick) auto-refill tracker on player entities.
+#[derive(Component, Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct PracticeUltRefillComponent {
+    pub(crate) was_ult_active: bool,
+    pub(crate) refill_at_tick: Option<u32>,
+}
+
 /// Per-actor jump-pad reuse cooldown attached to the actor entity.
 #[derive(Component, Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct JumpPadCooldownComponent {

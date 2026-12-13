@@ -84,6 +84,15 @@ impl WorldDelivery {
             } else {
                 0
             };
+            let near_console = self
+                .practice_console_pos
+                .zip(
+                    scene
+                        .simulation()
+                        .player_body_by_owner(self.owner)
+                        .map(|b| b.mover.pose().position),
+                )
+                .is_some_and(|(c, p)| (c[0] - p[0]).hypot(c[2] - p[2]).hypot(c[1] - p[1]) <= 3.5);
             self.queue_objective(
                 &encoder,
                 crate::pvp_mode::presentation::practice_target_console(
@@ -91,7 +100,7 @@ impl WorldDelivery {
                     267,
                     scene.simulation().practice_target_hero(),
                     picker_body,
-                    false,
+                    near_console,
                 )?,
                 None,
             )?;

@@ -2,6 +2,7 @@
 
 use orpheus_core::parse_guid;
 mod charge;
+mod death_hud;
 mod lifecycle;
 mod owner_walk;
 mod shots;
@@ -701,6 +702,7 @@ impl PlayerBodyFactory {
             charge_binding: self.charge_route.bind(self.mode, self.hero),
             continuous_corrections: self.continuous_corrections,
             ult_charge_scale: 1.0,
+            ult_charge_inhibited: false,
         };
         runtime
             .sync_charge_admission(true)

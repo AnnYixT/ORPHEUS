@@ -18,6 +18,7 @@ pub const STIMULUS_HERO_SELECT: u64 = 0x0ee0_0000_0000_002b;
 pub const STIMULUS_RESPAWN: u64 = 0x0ee0_0000_0000_002c;
 pub const STIMULUS_HELLO: u64 = 0x0ee0_0000_0000_01cf;
 pub const STIMULUS_THANKS: u64 = 0x0ee0_0000_0000_01d0;
+pub const STIMULUS_FALL_SCREAM: u64 = 0x0ee0_0000_0000_074e;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct Guid(u64);

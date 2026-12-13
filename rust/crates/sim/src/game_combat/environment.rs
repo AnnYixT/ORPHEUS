@@ -192,6 +192,62 @@ impl RoomSimulation {
         Ok(())
     }
 
+    fn step_practice_ult_refill(&mut self, tick: u32) {
+        const REFILL_DELAY_TICKS: u32 = 125;
+        if self.config().environment.ultimate_station.is_none() {
+            return;
+        }
+        let entities: Vec<bevy_ecs::entity::Entity> = self
+            .actors_index()
+            .players_by_wire
+            .values()
+            .copied()
+            .collect();
+        for entity in entities {
+            let Some(body_wire) = self
+                .world
+                .get::<PlayerBodyState>(entity)
+                .map(|b| b.id.entity)
+            else {
+                continue;
+            };
+            let has_active_ult_pet = self.world.iter_entities().any(|e| {
+                e.get::<super::deployables::RoomPet>()
+                    .is_some_and(|p| p.owner == body_wire)
+            });
+            let mut tracker = self
+                .world
+                .get::<super::ecs_components::PracticeUltRefillComponent>(entity)
+                .copied()
+                .unwrap_or_default();
+            let Some(mut body) = self.world.get_mut::<PlayerBodyState>(entity) else {
+                continue;
+            };
+            if !body.alive() {
+                tracker.was_ult_active = false;
+                tracker.refill_at_tick = None;
+                if let Some(rt) = body.runtime.as_mut() {
+                    rt.set_ult_charge_inhibited(false);
+                }
+            } else if let Some(rt) = body.runtime.as_mut() {
+                let ult_active = rt.is_ult_active() || has_active_ult_pet;
+                rt.set_ult_charge_inhibited(ult_active);
+                if ult_active {
+                    tracker.refill_at_tick = None;
+                } else if tracker.was_ult_active {
+                    tracker.refill_at_tick = Some(tick.saturating_add(REFILL_DELAY_TICKS));
+                } else if tracker.refill_at_tick.is_some_and(|t| tick >= t) {
+                    let _ = rt.refill_ultimate();
+                    tracker.refill_at_tick = None;
+                }
+                tracker.was_ult_active = ult_active;
+            }
+            if let Ok(mut ent) = self.world.get_entity_mut(entity) {
+                ent.insert(tracker);
+            }
+        }
+    }
+
     pub(super) fn settle_environment(
         &mut self,
         tick: u32,
@@ -200,6 +256,7 @@ impl RoomSimulation {
         self.step_placed_pickups(tick, now)?;
         self.step_environment_motion(tick, now)?;
         self.step_ultimate_station();
+        self.step_practice_ult_refill(tick);
         if self.config().environment.is_empty() {
             return Ok(());
         }

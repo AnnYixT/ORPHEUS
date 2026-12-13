@@ -60,5 +60,6 @@ pub(crate) struct StockBotCatalog {
     pub(crate) anim_timing: Option<Arc<crate::anim_timing::AnimationTiming>>,
 }
 
+mod nameplate;
 mod script;
 pub(in crate::game_combat) use script::{BodyEntry, StockBotScript};

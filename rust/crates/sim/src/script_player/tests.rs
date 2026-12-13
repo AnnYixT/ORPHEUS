@@ -4630,6 +4630,7 @@ fn prepared_wheel_packet_bindings_reach_both_authored_handlers() {
             charge_binding: None,
             continuous_corrections: false,
             ult_charge_scale: 1.0,
+            ult_charge_inhibited: false,
         };
         assert_eq!(
             runtime.wheel_actions_available(),

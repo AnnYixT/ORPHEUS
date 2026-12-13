@@ -67,6 +67,7 @@ pub struct Controller {
     screen_states: usize,
     assembling_sync: usize,
     select_lock: Option<SelectLock>,
+    switch_notice_slots: Option<(usize, usize, usize)>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -116,6 +117,7 @@ impl Controller {
             screen_states: 0,
             assembling_sync: 0,
             select_lock: None,
+            switch_notice_slots: None,
         }
     }
 
@@ -148,6 +150,7 @@ impl Controller {
             screen_states: 0,
             assembling_sync: 0,
             select_lock: None,
+            switch_notice_slots: None,
         }
     }
 
@@ -272,6 +275,11 @@ impl Controller {
             .nth(allow)
             .expect("validated root allow slot")
             .0;
+        let switch_notice_slots = root
+            .presence_bit(4513)
+            .zip(root.presence_bit(4514))
+            .zip(root.presence_bit(4515))
+            .map(|((old_s, new_s), who_s)| (old_s, new_s, who_s));
         Ok(Self {
             root: layout(root)?,
             host: layout(host)?,
@@ -292,11 +300,16 @@ impl Controller {
             screen_states: screen.states.len(),
             assembling_sync,
             select_lock: select_lock(screen),
+            switch_notice_slots,
         })
     }
 
     pub(crate) fn has_select_lock(&self) -> bool {
         self.select_lock.is_some()
+    }
+
+    pub fn switch_notice_slots(&self) -> Option<(usize, usize, usize)> {
+        self.switch_notice_slots
     }
 
     pub(crate) fn assembly_screen<'a>(

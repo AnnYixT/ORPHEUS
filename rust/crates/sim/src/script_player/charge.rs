@@ -28,7 +28,7 @@ pub(super) struct ChargeBinding {
     admission: u32,
     damage_message: u64,
     heal_message: Option<u64>,
-    inhibited_by: Option<(u32, u16)>,
+    pub(super) inhibited_by: Option<(u32, u16)>,
     require_encounter: bool,
 }
 
@@ -259,7 +259,8 @@ impl PlayerBodyRuntime {
         let (damage_message, charge_instance, charge_inhibited) = match self.charge_binding {
             Some(binding) => {
                 let ci = snapshot.and_then(|s| binding.receiving_instance(s));
-                let inhibited = !binding.activity_allows(self.env().room_activity)
+                let inhibited = self.ult_charge_inhibited
+                    || !binding.activity_allows(self.env().room_activity)
                     || binding.inhibited_by.is_some_and(|(graph, state)| {
                         snapshot.is_some_and(|snapshot| {
                             snapshot.instances.values().any(|instance| {
@@ -361,7 +362,8 @@ impl PlayerBodyRuntime {
         let Some(heal_message) = binding.heal_message else {
             return Ok(());
         };
-        if !binding.activity_allows(self.env().room_activity)
+        if self.ult_charge_inhibited
+            || !binding.activity_allows(self.env().room_activity)
             || source != self.subject_comp().entity
             || self.vitals_comp().vitals.death().is_some()
             || !amount.is_finite()
@@ -443,7 +445,7 @@ impl PlayerBodyRuntime {
 
     #[cfg_attr(not(feature = "lua-mods"), allow(dead_code))]
     pub(crate) fn add_ult_charge_points(&mut self, points: f64) -> io::Result<()> {
-        if !points.is_finite() || points == 0.0 {
+        if self.ult_charge_inhibited || !points.is_finite() || points == 0.0 {
             return Ok(());
         }
         self.update_ult_charge(|current, _cap| current + points)

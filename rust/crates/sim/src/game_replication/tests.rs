@@ -5314,3 +5314,28 @@ fn spawn_room_visuals_deliver_placement_snapshot_and_team_retraction() {
         "barrier-owned placements keep their view but are never re-snapshotted by the static path"
     );
 }
+
+#[test]
+fn death_spectate_component_and_hero_swap_notice_queue_rules() {
+    let comp = crate::match_scene::Possession::death_spectate(101, 202);
+    assert_eq!(comp.index, 44);
+    assert_eq!(
+        comp.fields,
+        vec![
+            Some(crate::world::ComponentValue::Entity(101)),
+            Some(crate::world::ComponentValue::Entity(202)),
+            Some(crate::world::ComponentValue::Entity(101)),
+        ]
+    );
+
+    let mut world = WorldDelivery::new(100);
+    // Skips FFA and initial picks (old_hero == 0) and same-hero swaps.
+    world.queue_hero_swap_notice(101, 0, 0x02E0_0000_0000_0002, false);
+    world.queue_hero_swap_notice(101, 0x02E0_0000_0000_0002, 0x02E0_0000_0000_0003, true);
+    world.queue_hero_swap_notice(101, 0x02E0_0000_0000_0002, 0x02E0_0000_0000_0002, false);
+    assert!(world.pending_swap_notices.is_empty());
+
+    // Valid team hero swap is queued.
+    world.queue_hero_swap_notice(101, 0x02E0_0000_0000_0002, 0x02E0_0000_0000_0003, false);
+    assert_eq!(world.pending_swap_notices.len(), 1);
+}

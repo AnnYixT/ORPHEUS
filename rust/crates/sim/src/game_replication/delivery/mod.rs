@@ -132,7 +132,9 @@ fn acknowledged_contact(
 }
 
 mod body_lifecycle;
+mod bot_controllers;
 mod input_and_weapons;
+pub(crate) mod notices;
 mod presentation;
 
 impl WorldDelivery {
@@ -198,6 +200,11 @@ impl WorldDelivery {
             input: InputQueue::default(),
             body_script: None,
             temporary_control: None,
+            death_view_target: None,
+            death_started_at: None,
+            pending_swap_notices: std::collections::VecDeque::new(),
+            swap_notice_active: false,
+            last_swap_notice_at: None,
             detached_motion: None,
             pending_owner_correction: None,
             #[cfg(any(test, feature = "test-support"))]
@@ -280,6 +287,11 @@ impl WorldDelivery {
         self.gate_team_sent = None;
         self.body_script = None;
         self.temporary_control = None;
+        self.death_view_target = None;
+        self.death_started_at = None;
+        self.pending_swap_notices.clear();
+        self.swap_notice_active = false;
+        self.last_swap_notice_at = None;
         self.detached_motion = None;
         self.pending_owner_correction = None;
         self.projectile_destroys.clear();

@@ -40,6 +40,7 @@ pub struct PlayerBodyRuntime {
     pub(super) charge_binding: Option<super::charge::ChargeBinding>,
     pub(super) continuous_corrections: bool,
     pub(super) ult_charge_scale: f64,
+    pub(super) ult_charge_inhibited: bool,
 }
 
 impl PlayerBodyRuntime {
@@ -703,6 +704,25 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
         }
     }
 
+    fn set_ult_charge_inhibited(&mut self, inhibited: bool) {
+        self.ult_charge_inhibited = inhibited;
+    }
+
+    fn is_ult_active(&self) -> bool {
+        let Some((graph, state)) = self.charge_binding.and_then(|b| b.inhibited_by) else {
+            return false;
+        };
+        self.component.snapshot().is_some_and(|snapshot| {
+            snapshot.instances.values().any(|instance| {
+                instance.graph == graph
+                    && instance
+                        .states
+                        .get(&state)
+                        .is_some_and(crate::script_init::State::ability_running)
+            })
+        })
+    }
+
     fn set_cooldown_scale(&mut self, scale: f64) {
         self.component.set_cooldown_scale(scale);
     }
@@ -764,6 +784,10 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                 &mut crate::room_script_world::RoomScriptWorld::new(&mut self.ecs, self.subject),
             );
         }
+    }
+
+    fn sync_death_hud(&mut self, remaining_secs: f64, total_secs: f64) -> bool {
+        super::death_hud::sync_death_hud(self, remaining_secs, total_secs)
     }
 
     fn vitals(&self) -> Option<&Vitals> {

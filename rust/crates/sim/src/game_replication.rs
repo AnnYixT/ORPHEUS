@@ -339,6 +339,12 @@ pub trait OwnerBodyRuntime: Send + Sync {
     #[cfg_attr(not(feature = "lua-mods"), allow(dead_code))]
     fn set_ult_charge_scale(&mut self, _scale: f64) {}
 
+    fn set_ult_charge_inhibited(&mut self, _inhibited: bool) {}
+
+    fn is_ult_active(&self) -> bool {
+        false
+    }
+
     #[cfg_attr(not(feature = "lua-mods"), allow(dead_code))]
     fn set_cooldown_scale(&mut self, _scale: f64) {}
 
@@ -372,6 +378,10 @@ pub trait OwnerBodyRuntime: Send + Sync {
     }
 
     fn set_on_fire(&mut self, _active: bool) {}
+
+    fn sync_death_hud(&mut self, _remaining_secs: f64, _total_secs: f64) -> bool {
+        false
+    }
 
     fn has_deadeye(&self) -> bool {
         false
@@ -601,6 +611,11 @@ pub struct WorldDelivery {
     input: InputQueue,
     pub body_script: Option<BodyScript>,
     temporary_control: Option<TemporaryControlDelivery>,
+    death_view_target: Option<u32>,
+    death_started_at: Option<Duration>,
+    pending_swap_notices: std::collections::VecDeque<delivery::notices::HeroSwapNotice>,
+    swap_notice_active: bool,
+    last_swap_notice_at: Option<Duration>,
     detached_motion: Option<(BodyId, CorrectionHistory)>,
     pending_owner_correction: Option<PendingOwnerCorrection>,
     #[cfg(any(test, feature = "test-support"))]

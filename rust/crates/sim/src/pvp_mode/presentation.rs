@@ -1008,7 +1008,10 @@ pub(crate) fn capture_mode(
         .map(plain)
         .collect();
     append_objective_states(&mut states, &mut entity, objectives);
-    if phase == MatchPhase::Active {
+    if matches!(
+        phase,
+        MatchPhase::Assemble | MatchPhase::Setup | MatchPhase::Active
+    ) {
         states.push(plain(capture.scoreboard));
     }
     if phase == MatchPhase::Waiting {

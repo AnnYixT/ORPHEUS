@@ -372,7 +372,10 @@ pub(crate) fn mount(
         PvpObjectiveRuntime::Assault(capture) => Some(capture),
         PvpObjectiveRuntime::Hybrid(hybrid) => Some(&hybrid.capture),
         PvpObjectiveRuntime::Escort(_) => None,
-        PvpObjectiveRuntime::Control(_) => return Ok(()),
+        PvpObjectiveRuntime::Control(_)
+        | PvpObjectiveRuntime::Deathmatch(_)
+        | PvpObjectiveRuntime::Elimination(_)
+        | PvpObjectiveRuntime::Ctf(_) => return Ok(()),
     };
     let route = round.escort_round().filter(|_| map.payload_route.is_some());
     let cart = route
@@ -605,7 +608,10 @@ fn objective_input(
             round.escort.deadline,
         ),
         PvpObjectiveRuntime::Escort(round) => (round.room_stage(), round.deadline),
-        PvpObjectiveRuntime::Control(_) => return None,
+        PvpObjectiveRuntime::Control(_)
+        | PvpObjectiveRuntime::Deathmatch(_)
+        | PvpObjectiveRuntime::Elimination(_)
+        | PvpObjectiveRuntime::Ctf(_) => return None,
     };
     let phase = round.phase();
     Some(ObjectiveInput {

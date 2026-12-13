@@ -13,13 +13,16 @@ impl WorldDelivery {
         let Some(body) = self.body else {
             return Ok(());
         };
-        if !scene.simulation().is_player_respawn_due(body.id, now)
-            || self.input.work.iter().any(|work| {
-                // A partial command encodes work for the old mover. Ordered
-                // messages and skin choices get a chance to replace that body.
-                !matches!(work, InputWork::Command { pending: None, .. })
-            })
-        {
+        if !scene.simulation().is_player_respawn_due(body.id, now) {
+            scene.simulation_mut().sync_player_death_hud(body.id, now);
+            self.advance_death_spectate(scene.simulation(), now);
+            return Ok(());
+        }
+        if self.input.work.iter().any(|work| {
+            // A partial command encodes work for the old mover. Ordered
+            // messages and skin choices get a chance to replace that body.
+            !matches!(work, InputWork::Command { pending: None, .. })
+        }) {
             return Ok(());
         }
         let Some(entity) = self.next_body(now) else {
@@ -560,6 +563,8 @@ impl WorldDelivery {
         self.cancel_body_script(None);
         self.body_script = script;
         self.bound = None;
+        self.death_started_at = None;
+        self.death_view_target = None;
         self.select_open = open;
         self.push(Record {
             update: create,

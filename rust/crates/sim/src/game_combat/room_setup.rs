@@ -510,6 +510,7 @@ impl RoomSimulation {
     }
 
     pub fn seated_bots(&self) -> Vec<SeatedBotInfo> {
+        let is_practice = self.config().environment.ultimate_station.is_some();
         self.actors_index()
             .by_wire
             .values()
@@ -527,6 +528,7 @@ impl RoomSimulation {
                     hero: state.bot.spawn.hero,
                     team: state.bot.spawn.team,
                     name: state.bot.spawn.name.clone(),
+                    hidden: is_practice,
                 })
             })
             .collect()
@@ -1214,6 +1216,9 @@ impl RoomSimulation {
                         PvpObjectiveRuntime::Control(round) => {
                             contacts.update_control(round, now_secs)
                         }
+                        PvpObjectiveRuntime::Deathmatch(_)
+                        | PvpObjectiveRuntime::Elimination(_)
+                        | PvpObjectiveRuntime::Ctf(_) => Ok(false),
                     }
                     .map_err(CombatError::ObjectiveContacts)?;
                     if changed {

@@ -297,6 +297,7 @@ pub struct SeatedBotInfo {
     pub hero: u64,
     pub team: u8,
     pub name: String,
+    pub hidden: bool,
 }
 
 pub(crate) mod definition_messages;
