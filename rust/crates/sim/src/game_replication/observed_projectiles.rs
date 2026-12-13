@@ -517,7 +517,14 @@ impl WorldDelivery {
                     } else {
                         let mut expected = view.shot.volley.clone();
                         expected.map_entity_references(|actor| references.resolve(actor));
-                        if base.is_some_and(|base| base.has_volley(&expected)) {
+                        // For the source's own connection the volley lives in
+                        // this stream's projected deltas, not in the base
+                        // snapshot the state was later removed from: the shot
+                        // event itself came from the authoritative body VM,
+                        // so its presentation is live by construction.
+                        let presented = owner_ready_body == Some(source)
+                            || base.is_some_and(|base| base.has_volley(&expected));
+                        if presented {
                             let update = view.launch()?;
                             super::delivery::ensure_script_chunk_fits(
                                 &update,

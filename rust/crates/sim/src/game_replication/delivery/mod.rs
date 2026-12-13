@@ -1,4 +1,5 @@
 mod control;
+mod frame_send;
 mod remote_control;
 
 use super::{body::*, *};
@@ -82,7 +83,14 @@ pub(super) enum Delivery {
         frame: u32,
     },
     BioticCreate,
-    MineActor,
+    MineActor {
+        view: MineView,
+        destroy: bool,
+    },
+    MineScene {
+        view: MineView,
+        last: u32,
+    },
     BioticFrame {
         last: u32,
     },
@@ -189,8 +197,10 @@ impl WorldDelivery {
             gate: None,
             next_biotic_view: FIRST_BIOTIC_VIEW,
             mine_seen: HashMap::new(),
+            mine_retiring: HashMap::new(),
             mine_owner_handoffs: HashMap::new(),
             mine_observer_handoffs: HashMap::new(),
+            observer_clean_identities: HashMap::new(),
         }
     }
 
@@ -252,6 +262,11 @@ impl WorldDelivery {
         self.observed_projectiles = Default::default();
         self.projectile_references = Default::default();
         self.projectile_position_frames.clear();
+        self.mine_seen.clear();
+        self.mine_retiring.clear();
+        self.mine_owner_handoffs.clear();
+        self.mine_observer_handoffs.clear();
+        self.observer_clean_identities.clear();
         self.bot_chunk_waited = false;
         self.last_sent_remote_movement = None;
         self.gate = None;
@@ -694,7 +709,27 @@ impl WorldDelivery {
                 .biotic_views
                 .get(&entity)
                 .is_some_and(|view| !view.retiring && !view.created),
-            Delivery::MineActor => true,
+            Delivery::MineActor { view, destroy } => {
+                if destroy {
+                    self.mine_retiring.get(&view.wire).is_some_and(|retiring| {
+                        retiring.actor == view.actor && retiring.generation == view.generation
+                    })
+                } else {
+                    self.mine_seen.get(&view.actor).is_some_and(|live| {
+                        live.actor == view.actor
+                            && live.generation == view.generation
+                            && live.wire == view.wire
+                    })
+                }
+            }
+            Delivery::MineScene { view, last } => {
+                self.mine_seen.get(&view.actor).is_some_and(|live| {
+                    live.generation == view.generation && live.wire == view.wire
+                }) && self
+                    .scene_views
+                    .get(&view.wire)
+                    .is_some_and(|stream| stream.pending().any(|(pending, _, _)| pending == last))
+            }
             Delivery::BioticFrame { last } => self.biotic_views.get(&entity).is_some_and(|view| {
                 !view.retiring
                     && view.stream.latest_data() == last
@@ -734,6 +769,27 @@ impl WorldDelivery {
         let mut retry = Vec::new();
         for packet in report.packets {
             for record in packet.records {
+                if let Delivery::MineActor {
+                    view,
+                    destroy: false,
+                }
+                | Delivery::MineScene { view, .. } = record.delivery
+                {
+                    let current = self
+                        .mine_seen
+                        .get_mut(&view.actor)
+                        .filter(|current| {
+                            current.generation == view.generation && current.wire == view.wire
+                        })
+                        .or_else(|| {
+                            self.mine_retiring.get_mut(&view.wire).filter(|current| {
+                                current.actor == view.actor && current.generation == view.generation
+                            })
+                        });
+                    if let Some(current) = current {
+                        current.records_in_flight = current.records_in_flight.saturating_sub(1);
+                    }
+                }
                 if !self.current(&record) {
                     continue;
                 }
@@ -746,7 +802,10 @@ impl WorldDelivery {
                     );
                 }
                 match (packet.arrived, record.delivery) {
-                    (arrived, Delivery::SceneScript { last }) => {
+                    (
+                        arrived,
+                        Delivery::SceneScript { last } | Delivery::MineScene { last, .. },
+                    ) => {
                         if arrived {
                             self.retiring_nameplate_chunks
                                 .remove(&(record.update.entity, last));
@@ -971,7 +1030,23 @@ impl WorldDelivery {
                             .expect("current field view")
                             .created = true;
                     }
-                    (true, Delivery::MineActor) => {}
+                    (
+                        true,
+                        Delivery::MineActor {
+                            view,
+                            destroy: true,
+                        },
+                    ) => {
+                        self.mine_retiring.remove(&view.wire);
+                    }
+                    (true, Delivery::MineActor { destroy: false, .. }) => {
+                        // The viewer has seen the actor create: the entity is
+                        // live for it, so its idle presentation section and its
+                        // sender references may now name this wire.
+                        if matches!(record.update.operation, Some(Operation::Create(_))) {
+                            self.created.insert(record.update.entity);
+                        }
+                    }
                     (true, Delivery::BioticFrame { last }) => {
                         self.biotic_views
                             .get_mut(&record.update.entity)
@@ -1095,12 +1170,22 @@ impl WorldDelivery {
                     return None;
                 }
                 match record.delivery {
+                    Delivery::MineActor {
+                        view,
+                        destroy: true,
+                    } if self
+                        .mine_retiring
+                        .get(&view.wire)
+                        .is_some_and(|retiring| retiring.records_in_flight != 0) =>
+                    {
+                        return None;
+                    }
                     Delivery::ParticipantDestroy
                         if !self.created.contains(&record.update.entity) =>
                     {
                         return None;
                     }
-                    Delivery::SceneScript { last }
+                    Delivery::SceneScript { last } | Delivery::MineScene { last, .. }
                         if !self
                             .scene_views
                             .get(&record.update.entity)
@@ -1207,249 +1292,6 @@ impl WorldDelivery {
             .collect()
     }
 
-    /// Retain blocked records and remove only the exact records selected by the
-    /// successful send, even when eligibility skipped an earlier queue entry.
-    pub fn sent(&mut self, indexes: &[usize]) {
-        if indexes.is_empty() {
-            return;
-        }
-        for &index in indexes {
-            let record = &self.queued[index];
-            if let Delivery::SceneScript { last } = record.delivery {
-                if let Some(stream) = self.scene_views.get_mut(&record.update.entity) {
-                    stream.sent(last);
-                }
-            }
-        }
-        if let Some(control) = &mut self.temporary_control {
-            for &index in indexes {
-                if let Delivery::TemporaryControlScript {
-                    source,
-                    target,
-                    last,
-                } = self.queued[index].delivery
-                {
-                    if control.active && control.source == source && control.lease.target == target
-                    {
-                        control.stream.sent(last);
-                    }
-                }
-            }
-        }
-        if let Some(script) = &mut self.body_script {
-            for &index in indexes {
-                match self.queued[index].delivery {
-                    Delivery::BodyScript { id, last, .. } if id == script.id => script.sent(last),
-                    _ => {}
-                }
-            }
-        }
-        let mut selected = indexes.iter().copied().peekable();
-        let mut index = 0;
-        self.queued.retain(|_| {
-            let keep = selected.next_if_eq(&index).is_none();
-            index += 1;
-            keep
-        });
-    }
-
-    pub fn sent_indices(ready: &[Ready<'_>], sent: &[RecordSource]) -> Vec<usize> {
-        sent.iter()
-            .filter_map(|source| match *source {
-                RecordSource::Queued(index) => Some(ready[index].index),
-                RecordSource::Movement(_) => None,
-            })
-            .collect()
-    }
-
-    /// Whether this owner body is currently inside a server-driven motion
-    /// camera window (e.g. `STU_4773DA56` dash or `server_only` `STU_316CFEF2`
-    /// movement modifier + its bounded tail) that should stream at 62.5 Hz.
-    pub fn has_server_camera_motion(&self) -> bool {
-        self.body_script.as_ref().is_some_and(|script| {
-            script.server_camera_window
-                && script
-                    .corrections
-                    .as_ref()
-                    .is_some_and(|history| history.impulse_correction().is_some())
-        })
-    }
-
-    pub fn send_frame<E>(
-        &mut self,
-        tick: u32,
-        mut movements: Vec<EntityUpdate>,
-        reliable_only: bool,
-        simulation: Option<&mut RoomSimulation>,
-        egress: &mut GameEgress<Arc<Record>>,
-        send: impl FnOnce(Vec<u8>) -> Result<u32, E>,
-    ) -> Result<SentFrame, SendError<E>> {
-        // Numbered notices can still be retransmitted after an entity starts
-        // retiring. Keep its destroy behind the acknowledged reliable prefix.
-        let pending = egress.oldest_pending_reliable();
-        self.entity_notice_ordinals
-            .retain(|_, ordinal| u64::from(*ordinal) >= pending);
-        if !reliable_only {
-            if let Some(simulation) = simulation {
-                self.prepare_body_updates(simulation);
-            }
-        }
-        let script = self.body_script.as_ref();
-        let hero_eligible = script.is_some_and(|script| script.continuous_corrections);
-        let script_history = script.and_then(|script| {
-            script
-                .corrections
-                .as_ref()
-                .map(|history| (script.id, history))
-        });
-        let detached = script_history.is_none();
-        let owner_history = script_history.or_else(|| {
-            let (id, history) = self.detached_motion.as_ref()?;
-            (self.body.is_some_and(|body| body.id == *id)).then_some((*id, history))
-        });
-        let history = owner_history.map(|(_, history)| history);
-        let pending = self.current_owner_correction();
-        let protect_correction = pending.is_some()
-            || history.is_some_and(|history| history.impulse_correction().is_some());
-        let correction = if reliable_only {
-            None
-        } else {
-            owner_history
-                .and_then(|(id, history)| {
-                    history.candidate_with_hero(
-                        tick,
-                        self.created.contains(&id.entity),
-                        hero_eligible,
-                    )
-                })
-                .or_else(|| {
-                    pending
-                        .filter(|pending| {
-                            pending.retry
-                                && pending.pose.frame() <= tick
-                                && self.created.contains(&pending.id.entity)
-                        })
-                        .map(|pending| pending.pose)
-                })
-        };
-        if let Some(last) = self.last_sent_remote_movement {
-            movements.sort_unstable_by_key(|record| (record.entity <= last, record.entity));
-        }
-        let owner_index = correction.map(|correction| {
-            let index = movements.len();
-            movements.push(EntityUpdate {
-                entity: correction.entity(),
-                movement: Some(correction.pose()),
-                ..EntityUpdate::default()
-            });
-            index
-        });
-        let mut queued = self.ready();
-        let is_bot_chunk = |item: &Ready<'_>| {
-            let record = item.record;
-            matches!(
-                record.delivery,
-                Delivery::SceneScript { last }
-                    if record.update.chunk.is_some()
-                        && self.bots.contains_key(&record.update.entity)
-                        && !self
-                            .retiring_nameplate_chunks
-                            .contains(&(record.update.entity, last))
-            )
-        };
-        // A mixed packet can be acknowledged even when the receiver drops
-        // the NPC chunk. Give each class a send opportunity under sustained
-        // traffic and let the ordinary stream handle acknowledgements.
-        let contention =
-            !reliable_only && egress.has_queued_reliable() && queued.iter().any(is_bot_chunk);
-        let bot_turn = contention && self.bot_chunk_waited;
-        if contention {
-            queued.retain(|item| is_bot_chunk(item) == bot_turn);
-        }
-        let newest = self.command_ack(tick);
-        let sent = egress.send_frame_with_messages(
-            FrameRecords {
-                tick,
-                queued: &queued,
-                movements: &movements,
-                owner_correction: owner_index.is_some(),
-                reliable_only,
-            },
-            !bot_turn,
-            |records| {
-                let selected = owner_index
-                    .filter(|&index| {
-                        records
-                            .iter()
-                            .any(|record| std::ptr::eq(*record, &movements[index]))
-                    })
-                    .and(correction.as_ref());
-                let ack = history.map_or(newest, |history| {
-                    history.command_ack(tick, Some(newest), selected)
-                });
-                pending.map_or(ack, |pending| {
-                    selected.unwrap_or(&pending.pose).limit_replay_ack(ack)
-                })
-            },
-            |source| match source {
-                RecordSource::Queued(index) => queued[index].tracked(),
-                RecordSource::Movement(_) => unreachable!("movement records are not retried"),
-            },
-            send,
-        )?;
-        let indexes = Self::sent_indices(&queued, &sent.records);
-        if let Some(entity) = sent.records.iter().rev().find_map(|source| match *source {
-            RecordSource::Movement(index) if Some(index) != owner_index => {
-                Some(movements[index].entity)
-            }
-            _ => None,
-        }) {
-            self.last_sent_remote_movement = Some(entity);
-        }
-        for &index in &indexes {
-            if let Delivery::ObservedProjectile {
-                id,
-                step: super::observed_projectiles::ProjectileDelivery::Launch,
-            } = self.queued[index].delivery
-            {
-                self.observed_projectiles.launch_sent(id, tick);
-            }
-        }
-        #[cfg(feature = "inspector")]
-        if crate::owner_trace::playtest_enabled() {
-            for &index in &indexes {
-                self.trace_playtest_delivery(&self.queued[index], sent.sequence, "sent");
-            }
-        }
-        self.sent(&indexes);
-        if !reliable_only {
-            self.bot_chunk_waited = contention && !bot_turn;
-        }
-        let selected = owner_index
-            .zip(correction)
-            .filter(|(index, _)| sent.records.contains(&RecordSource::Movement(*index)));
-        if let Some((_, correction)) = selected {
-            if let Some(body) = self.body.filter(|_| protect_correction) {
-                egress.track_owner_correction(sent.sequence);
-                self.pending_owner_correction = Some(PendingOwnerCorrection {
-                    id: body.id,
-                    sequence: sent.sequence,
-                    pose: correction,
-                    retry: false,
-                });
-            }
-            if detached {
-                if let Some((_, history)) = &mut self.detached_motion {
-                    if history.sent(&correction) && history.impulse_correction().is_none() {
-                        self.detached_motion = None;
-                    }
-                }
-            } else if let Some(script) = &mut self.body_script {
-                script.correction_sent(&correction);
-            }
-        }
-        Ok(sent)
-    }
 }
 
 pub(super) fn command_prefix(

@@ -65,6 +65,21 @@ impl WorldDelivery {
                 .values()
                 .any(|state| state.possessed_acked == Some(entity));
         let can_introduce = self.mode_ready() && !bot_dead && controller_ready;
+        // Snapshot for this viewer's acknowledged deployed-actor identities
+        // before the per-entity stream borrow: references to the room's
+        // actor wires are viewer-local, exactly as in the owner projection.
+        let remap = self.mine_identity_remap();
+        let clean_identities: BTreeSet<(u32, u32)> = remap.iter().copied().collect();
+        let resolve = move |wire: u32| -> u32 {
+            if crate::game_combat::mine_room::is_deployed_identity(wire) {
+                remap
+                    .iter()
+                    .find(|(server, _)| *server == wire)
+                    .map_or(0, |(_, viewer)| *viewer)
+            } else {
+                wire
+            }
+        };
         let stream = self
             .scene_views
             .entry(entity)
@@ -95,7 +110,10 @@ impl WorldDelivery {
         let revision = projection.snapshot.revision;
         let can_cache_clean = !projection.snapshot.has_time_sensitive_projection()
             && (!bot || !self.observed_projectiles.has_active_volleys_for(entity));
-        if can_cache_clean && stream.observer_matches_clean(revision, bot_dead, can_introduce) {
+        if can_cache_clean
+            && stream.observer_matches_clean(revision, bot_dead, can_introduce)
+            && self.observer_clean_identities.get(&entity) == Some(&clean_identities)
+        {
             return Ok(());
         }
         let chunk = if let Some((_, base)) = stream.base() {
@@ -109,11 +127,16 @@ impl WorldDelivery {
             }
             self.observed_projectiles.retain_volleys(&mut snapshot);
             snapshot.map_entity_references(|id| self.projectile_references.resolve(id));
+            snapshot.resolve_entity_values(&resolve);
             let delta = encoder
                 .queue_delta(stream, &snapshot, DeltaKind::Observer { resend: true }, 16)
                 .map_err(invalid)?;
             if delta.is_none() && can_cache_clean {
                 stream.mark_observer_clean(revision, bot_dead, can_introduce);
+                self.observer_clean_identities
+                    .insert(entity, clean_identities.clone());
+            } else {
+                self.observer_clean_identities.remove(&entity);
             }
             delta
         } else {
@@ -127,6 +150,8 @@ impl WorldDelivery {
             }
             self.observed_projectiles.retain_volleys(&mut snapshot);
             snapshot.map_entity_references(|id| self.projectile_references.resolve(id));
+            snapshot.resolve_entity_values(&resolve);
+            self.observer_clean_identities.remove(&entity);
             Some(encoder.queue_full(stream, &snapshot).map_err(invalid)?)
         };
         if let Some(chunk) = chunk {
@@ -702,10 +727,52 @@ impl WorldDelivery {
         if !self.can_handle_game_message() {
             return Ok(());
         }
-        let mut live = Vec::new();
-        for mine in simulation.live_mines() {
-            live.push(mine.entity);
-            if self.mine_seen.contains_key(&mine.entity) {
+        let mines = simulation.live_mines();
+        let gone: Vec<_> = self
+            .mine_seen
+            .values()
+            .copied()
+            .filter(|view| {
+                !mines
+                    .iter()
+                    .any(|mine| mine.entity == view.actor && mine.generation == view.generation)
+            })
+            .collect();
+        for view in gone {
+            self.mine_seen.remove(&view.actor);
+            self.scene_views.remove(&view.wire);
+            self.created.remove(&view.wire);
+            if view.create_sent {
+                self.mine_retiring.insert(view.wire, view);
+                self.push(Record {
+                    update: EntityUpdate {
+                        entity: view.wire,
+                        operation: Some(Operation::Destroy),
+                        ..EntityUpdate::default()
+                    },
+                    delivery: Delivery::MineActor {
+                        view,
+                        destroy: true,
+                    },
+                });
+            }
+        }
+        self.remove_stale();
+        let live: Vec<_> = mines.iter().map(|mine| mine.entity).collect();
+        for mine in mines {
+            if let Some(&view) = self.mine_seen.get(&mine.entity) {
+                let wire = view.wire;
+                // The create has been acknowledged when the viewer's created
+                // set names the wire it saw; the authored idle baseline then
+                // follows once on that wire's scene stream.
+                if self.created.contains(&wire) && !self.scene_views.contains_key(&wire) {
+                    if let Some(baseline) = simulation.mine_baseline(mine.entity) {
+                        if let Some((graphs, codecs)) = simulation.script_graphs_and_codecs() {
+                            let encoder = SnapshotEncoder::new(graphs, codecs);
+                            self.present_mine_baseline(view, &baseline, &encoder)?;
+                        }
+                    }
+                }
                 continue;
             }
             let entity = if let Some(&(token, wire)) = self.mine_owner_handoffs.get(&mine.entity) {
@@ -726,6 +793,18 @@ impl WorldDelivery {
             } else {
                 mine.entity
             };
+            if self.mine_retiring.contains_key(&entity)
+                || self.mine_seen.values().any(|view| view.wire == entity)
+            {
+                continue;
+            }
+            let view = MineView {
+                actor: mine.entity,
+                generation: mine.generation,
+                wire: entity,
+                create_sent: false,
+                records_in_flight: 0,
+            };
             let team = crate::match_scene::team_bit(mine.team)
                 .map_err(|error| invalid(error.to_string()))?;
             let mut create = Create::new(mine.definition, Vec::new());
@@ -744,7 +823,10 @@ impl WorldDelivery {
                     operation: Some(Operation::Create(Box::new(create))),
                     ..EntityUpdate::default()
                 },
-                delivery: Delivery::MineActor,
+                delivery: Delivery::MineActor {
+                    view,
+                    destroy: false,
+                },
             });
             self.push(Record {
                 update: EntityUpdate {
@@ -755,26 +837,12 @@ impl WorldDelivery {
                     }])),
                     ..EntityUpdate::default()
                 },
-                delivery: Delivery::MineActor,
-            });
-            self.mine_seen.insert(mine.entity, entity);
-        }
-        let gone = self
-            .mine_seen
-            .keys()
-            .copied()
-            .filter(|entity| !live.contains(entity))
-            .collect::<Vec<_>>();
-        for entity in gone {
-            let entity = self.mine_seen.remove(&entity).expect("seen mine");
-            self.push(Record {
-                update: EntityUpdate {
-                    entity,
-                    operation: Some(Operation::Destroy),
-                    ..EntityUpdate::default()
+                delivery: Delivery::MineActor {
+                    view,
+                    destroy: false,
                 },
-                delivery: Delivery::MineActor,
             });
+            self.mine_seen.insert(mine.entity, view);
         }
         self.mine_owner_handoffs
             .retain(|actor, _| live.contains(actor));

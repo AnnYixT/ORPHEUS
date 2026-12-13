@@ -154,7 +154,7 @@ impl Evaluator {
                     _ => return Err(EvalError::MalformedConfig("asset category operand")),
                 }
             }
-            "STU_8556841E" | "STU_43CF7A79" => {
+            "STU_8556841E" => {
                 if native_fields(config, &["m_entityDef", "m_resourceKey"])
                     && config.get("m_resourceKey") == Some(&Json::Null)
                     && config.get("m_entityDef") == Some(&Json::Null)
@@ -402,6 +402,47 @@ impl Evaluator {
                     ),
                     Value::Entity(_) | Value::Null => Value::Asset(0),
                     _ => return Err(EvalError::UnsupportedConfig(class.into())),
+                }
+            }
+            // Hero-definition query over an entity operand (`Hero of Entity`,
+            // authored with the operand under `m_hero`); same value space as
+            // `STU_1A3FA5B0`, which carries the operand under `m_entity`.
+            "STU_94AED9DC"
+                if native_fields(config, &["m_hero", "m_resourceKey"])
+                    && child(config, "m_resourceKey").is_null() =>
+            {
+                let selected = self.config(child(config, "m_hero"), context, nested)?;
+                match first_scalar(&selected) {
+                    Some(Value::Entity(entity)) if valid_entity(*entity) => Value::Asset(
+                        context
+                            .entity_definition(*entity)
+                            .ok_or_else(|| EvalError::UnsupportedConfig(class.into()))?,
+                    ),
+                    Some(Value::Entity(_)) => Value::Asset(0),
+                    Some(Value::Asset(hero)) if *hero != 0 => context
+                        .hero_definition(*hero)
+                        .or_else(|| context.hero_gameplay_entity(*hero))
+                        .map_or(initial, Value::Asset),
+                    _ => initial,
+                }
+            }
+            "STU_43CF7A79"
+                if native_fields(config, &["m_entityDef", "m_resourceKey"])
+                    && child(config, "m_resourceKey").is_null() =>
+            {
+                // Entity-definition literal: the configured body definition
+                // as an asset, comparable with hero/definition query results.
+                // An authored null is "no definition"; a present operand that
+                // is not a definition literal is malformed authoring, not the
+                // null sentinel.
+                let operand = child(config, "m_entityDef");
+                if operand.is_null() {
+                    Value::Asset(0)
+                } else {
+                    Value::Asset(
+                        resource(operand)
+                            .ok_or(EvalError::MalformedConfig("entity definition literal"))?,
+                    )
                 }
             }
             "STUConfigVarTexture"
@@ -675,18 +716,6 @@ impl Evaluator {
                     .related_entity(relation, entity)
                     .ok_or_else(|| EvalError::UnsupportedConfig(class.into()))?;
                 Value::Entity(related)
-            }
-            "STU_94AED9DC"
-                if native_fields(config, &["m_hero", "m_resourceKey"])
-                    && child(config, "m_resourceKey").is_null() =>
-            {
-                let hero = self.config(child(config, "m_hero"), context, nested)?;
-                match first_scalar(&hero) {
-                    Some(Value::Asset(hero)) if *hero >> 48 == 0x02e0 => context
-                        .hero_gameplay_entity(*hero)
-                        .map_or(initial, Value::Asset),
-                    _ => initial,
-                }
             }
             "STU_0340A42A" => {
                 if !native_shape(config, class, Some("m_entity")) {

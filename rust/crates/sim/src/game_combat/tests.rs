@@ -1691,6 +1691,7 @@ mod encounter_ecs;
 mod faulted_owner_vitals;
 mod hardpoint_fallback;
 mod junkenstein;
+mod mine_presentation;
 mod projectile_expiry;
 mod settled_bonus;
 mod swept_displacement;

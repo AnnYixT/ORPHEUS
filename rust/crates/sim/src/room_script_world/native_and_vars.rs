@@ -332,14 +332,29 @@ impl RoomScriptWorld<'_> {
                 EntityRelation::OwningController if entity == sub.entity => Some(
                     self.world
                         .get::<super::components::AuthoredPetOwner>(self.subject)
-                        .map_or(0, |owner| owner.0),
+                        .map_or(sub.controller, |owner| owner.0),
                 ),
-                EntityRelation::PossessedBody if entity == 0 => Some(0),
+                EntityRelation::CurrentPossessor | EntityRelation::AiControlEntity
+                    if entity == sub.entity =>
+                {
+                    Some(sub.controller)
+                }
+                EntityRelation::PossessedBody | EntityRelation::ControllerBodyField
+                    if entity == 0 =>
+                {
+                    Some(0)
+                }
                 EntityRelation::PossessedBody => self.spatial_frame()?.controller_body(entity),
                 _ => None,
             };
         }
         match relation {
+            // An owned subject answers its creator relation from the owner
+            // the room mounted at startup; that fact is independent of the
+            // controller, which resolves through the arms below.
+            EntityRelation::CreatorBody if entity == sub.entity && sub.owner != 0 => {
+                Some(sub.owner)
+            }
             EntityRelation::PossessedBody
                 if entity == sub.entity && sub.placement_graphs.contains(&site.graph) =>
             {
@@ -411,8 +426,12 @@ impl RoomScriptWorld<'_> {
             return self.owner_entity_definition(site, entity);
         }
         let sub = self.subject_comp()?;
-        (site.entity == sub.entity && entity == sub.entity && sub.body_definition != 0)
-            .then_some(sub.body_definition)
+        if site.entity == sub.entity && entity == sub.entity && sub.body_definition != 0 {
+            return Some(sub.body_definition);
+        }
+        // Any other room identity answers from the frozen frame table (the
+        // creator's body definition for a deployed actor's hero query).
+        self.spatial_frame()?.actor_definition(entity)
     }
 
     pub(super) fn ecs_equipped_cosmetic(

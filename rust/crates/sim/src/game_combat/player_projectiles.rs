@@ -530,6 +530,19 @@ impl RoomSimulation {
                                         normal,
                                         context.tick,
                                     )?;
+                                    if let (Some(controller), Some(mine_entity)) = (
+                                        proj_shooter_owner,
+                                        mine_room::mine_ecs_entity(&self.world, actor_entity),
+                                    ) {
+                                        if let Some(mut mine) =
+                                            self.world
+                                                .get_mut::<mine_room::DeployedMineComponent>(
+                                                    mine_entity,
+                                                )
+                                        {
+                                            mine.startup_owner = Some((controller, owner));
+                                        }
+                                    }
                                     outcomes.push(FlightOutcome::Handoff(token, actor_entity));
                                     self.report_projectile_handoff(entity, actor_entity);
                                 }
