@@ -118,9 +118,10 @@ fn handle_career_profile(ctx: &mut LobbyCtx<'_, '_>, m: &LobbyMessage) -> Result
                 .state_for_events(ctx.events, ctx.lobby.ranked.season(&profile), now_secs)?
                 .competitive_cards
         };
+        let me_profile = { ctx.login.account.profile().clone() };
         let places = super::login_flow::compute_leaderboard_places(
             &ctx.lobby.accounts,
-            &ctx.login.account.profile(),
+            &me_profile,
             ctx.login.identity.account_lo,
         )?;
         for message in career.reply_with_places(

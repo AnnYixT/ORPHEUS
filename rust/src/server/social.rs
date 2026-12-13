@@ -2,17 +2,18 @@
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
-    sync::mpsc,
+    sync::{Arc, mpsc},
     time::{Duration, Instant},
 };
 
 use orpheus_lobby::{
-    accounts::{Accounts, Profile, account_id_for},
+    accounts::{Account, Accounts, Profile, account_id_for},
     lobby_leaving::{match_connected, match_disconnected, ranked_empty_roster},
     lobby_login::Identity,
     lobby_matchmaker::QueueTicket,
     lobby_menu::MenuHero,
     lobby_party::{self, Membership, PartyExtras, PartyMember},
+    lobby_player_messages,
     lobby_presence::{STATUS_OFFLINE, View},
     lobby_queue::{queue_entry, role_choice},
     lobby_ranked::LeaderboardPlaces,
@@ -183,15 +184,61 @@ pub(super) fn route_party_chat(
     true
 }
 
-/// Build and push `20700` party state to every member of `party_id`.
 pub(super) fn broadcast_party_state(lobby: &Lobby, party_id: [u64; 2], wall_time: u64) {
-    let snapshot = {
+    let members = {
+        let social = lobby.social.lock().unwrap_or_else(|e| e.into_inner());
+        social
+            .state
+            .parties
+            .get(&party_id)
+            .map(|p| p.members.clone())
+            .unwrap_or_default()
+    };
+    if let Some(fields) = build_party_state_fields_inner(lobby, party_id, wall_time) {
+        let msg = (
+            orpheus_lobby::lobby_party::PARTY,
+            20700,
+            Fields::from([(0x78, orpheus_wire::jam_codec::Value::Struct(fields))]),
+        );
+        for member_lo in members {
+            let _ = push_to_peer(lobby, member_lo, msg.clone());
+        }
+    }
+}
+
+pub(super) fn build_party_state_fields(
+    lobby: &Lobby,
+    party_id: [u64; 2],
+    wall_time: u64,
+) -> Option<Fields> {
+    build_party_state_fields_inner(lobby, party_id, wall_time)
+}
+
+pub(super) fn build_player_record(
+    lobby: &Lobby,
+    account_lo: u32,
+    wall_time: u64,
+) -> Option<Fields> {
+    let acc = lobby.accounts.by_id(account_lo).ok().flatten()?;
+    let profile = acc.profile();
+    let frame = lobby.collection.portrait_frame(&profile);
+    Some(lobby_player_messages::record(
+        &profile,
+        Identity::for_account(account_lo),
+        frame,
+        wall_time,
+    ))
+}
+
+fn build_party_state_fields_inner(
+    lobby: &Lobby,
+    party_id: [u64; 2],
+    wall_time: u64,
+) -> Option<Fields> {
+    let party = {
         let social = lobby.social.lock().unwrap_or_else(|e| e.into_inner());
         social.state.parties.get(&party_id).cloned()
-    };
-    let Some(party) = snapshot else {
-        return;
-    };
+    }?;
 
     struct LoadedMember {
         profile: Profile,
@@ -267,7 +314,7 @@ pub(super) fn broadcast_party_state(lobby: &Lobby, party_id: [u64; 2], wall_time
         searching: party.searching,
     };
 
-    if let Ok(msg) = lobby_party::state_with_extras(
+    lobby_party::party_state_fields(
         &lobby.collection,
         party.party_id,
         party.entity,
@@ -275,11 +322,8 @@ pub(super) fn broadcast_party_state(lobby: &Lobby, party_id: [u64; 2], wall_time
         party.members_may_invite,
         &extras,
         wall_time,
-    ) {
-        for &member_lo in &party.members {
-            let _ = push_to_peer(lobby, member_lo, msg.clone());
-        }
-    }
+    )
+    .ok()
 }
 
 pub(super) fn poll_social_tick(
@@ -376,16 +420,37 @@ pub(super) fn poll_social_tick(
     Ok(())
 }
 
-pub(super) fn resolve_account_lo_by_name(accounts: &Accounts, name: &str) -> Option<u32> {
-    let wanted = name.trim().to_ascii_lowercase();
+pub(super) fn resolve_account_by_tag_or_name(
+    accounts: &Accounts,
+    query: &str,
+) -> Option<Arc<Account>> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
     let names = accounts.all_saved().ok()?;
-    for saved in names {
-        if saved.eq_ignore_ascii_case(&wanted) {
+    if trimmed.contains('#') {
+        for saved in names {
             let id = account_id_for(&saved);
             if let Ok(Some(acc)) = accounts.by_id(id) {
-                return Some(acc.account_lo);
+                if acc.battle_tag().eq_ignore_ascii_case(trimmed) {
+                    return Some(acc);
+                }
+            }
+        }
+        return None;
+    }
+    for saved in names {
+        if saved.eq_ignore_ascii_case(trimmed) {
+            let id = account_id_for(&saved);
+            if let Ok(Some(acc)) = accounts.by_id(id) {
+                return Some(acc);
             }
         }
     }
     None
+}
+
+pub(super) fn resolve_account_lo_by_name(accounts: &Accounts, name: &str) -> Option<u32> {
+    resolve_account_by_tag_or_name(accounts, name).map(|acc| acc.account_lo)
 }

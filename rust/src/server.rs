@@ -1098,9 +1098,10 @@ impl Lobby {
         };
         login.account.save()?;
         let mut lease = LoginLease::new(self, &login, wall_time, reached_ip, peer_ip);
+        let me_profile = { login.account.profile().clone() };
         let leaderboard_places = login_flow::compute_leaderboard_places(
             &self.accounts,
-            &login.account.profile(),
+            &me_profile,
             login.identity.account_lo,
         )?;
         let messages = login.available_messages(

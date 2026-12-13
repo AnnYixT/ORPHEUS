@@ -10,7 +10,7 @@ use crate::{
         id16,
     },
     lobby_login::Identity,
-    lobby_party::PartyExtras,
+    lobby_party::{PARTY, PartyExtras},
     lobby_player_messages::friend_card,
     lobby_presence::{FRIENDS, Presence, STATUS_OFFLINE, UPDATE as PRESENCE_UPDATE, View},
     lobby_transport::LobbyMessage,
@@ -64,7 +64,7 @@ pub const REQ_GROUP_SLOTS: u32 = 52203;
 pub const REQ_GROUP_WATCH: u32 = 52204;
 pub const REQ_GROUP_UNWATCH: u32 = 52205;
 
-pub const GROUPS: u32 = 0xbddf_f58a;
+pub const GROUPS: u32 = 0xbddb_f58a;
 pub const GROUPS_SEARCH_RESULTS: u32 = 52300;
 pub const GROUPS_UPDATED: u32 = 52301;
 pub const GROUPS_REMOVED: u32 = 52302;
@@ -221,6 +221,41 @@ pub fn friend_request_clear_27108(inviter: [u64; 2]) -> LobbyMessage {
         FRIENDS,
         FRIEND_REQUEST_CLEAR,
         Fields::from([(0x78, Struct(id16(inviter[0], inviter[1])))]),
+    )
+}
+
+pub fn party_invite_20704(inviter_account: Fields, inviter_record: Fields) -> LobbyMessage {
+    (
+        PARTY,
+        PARTY_INVITE,
+        Fields::from([
+            (0x78, Struct(inviter_account)),
+            (0x88, Struct(inviter_record)),
+        ]),
+    )
+}
+
+pub fn party_invite_cancelled_20705(inviter: [u64; 2]) -> LobbyMessage {
+    (
+        PARTY,
+        PARTY_CANCEL_INVITE,
+        Fields::from([(0x78, Struct(id16(inviter[0], inviter[1])))]),
+    )
+}
+
+pub fn party_suggest_20701(member_record: Fields, target_record: Fields) -> LobbyMessage {
+    (
+        PARTY,
+        PARTY_SUGGEST,
+        Fields::from([(0x78, Struct(member_record)), (0xe0, Struct(target_record))]),
+    )
+}
+
+pub fn party_merge_request_20703(leader_record: Fields, group_state: Fields) -> LobbyMessage {
+    (
+        PARTY,
+        PARTY_MERGE_REQ,
+        Fields::from([(0x78, Struct(leader_record)), (0xe0, Struct(group_state))]),
     )
 }
 

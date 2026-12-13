@@ -4,7 +4,7 @@ use std::{collections::HashSet, io};
 
 use orpheus_lobby::{
     accounts::{Accounts, Profile, account_id_for},
-    collection::{Collection, HERO_CATALOG, PROGRESSION},
+    collection::Collection,
     lobby_leaderboard::leaderboard_places,
     lobby_login::Identity,
     lobby_presence::{STATUS_OFFLINE, View},
@@ -12,17 +12,10 @@ use orpheus_lobby::{
     lobby_session::PreparedLogin,
     lobby_social::{
         account_id_from_lo, friend_cards_20809, friend_entry, friends_state_27100,
-        presence_update_27113,
+        presence_update_27113, request_record,
     },
     lobby_transport::LobbyMessage,
 };
-use orpheus_wire::jam_codec::{
-    Fields,
-    Value::{Array, Unsigned},
-};
-
-const PROGRESSION_GRANTED: u32 = 24301;
-const CATALOG_GRANTED: u32 = 24901;
 
 use super::{
     Lobby,
@@ -39,9 +32,16 @@ pub(super) fn compute_leaderboard_places(
     let mut loaded: Vec<(u32, Profile)> = Vec::new();
     for name in names {
         let id = account_id_for(&name);
+        if id == me_account_lo {
+            loaded.push((me_account_lo, me.clone()));
+            continue;
+        }
         if let Ok(Some(acc)) = accounts.by_id(id) {
             loaded.push((acc.account_lo, acc.profile().clone()));
         }
+    }
+    if !loaded.iter().any(|(lo, _)| *lo == me_account_lo) {
+        loaded.push((me_account_lo, me.clone()));
     }
     let refs: Vec<(u32, &Profile)> = loaded.iter().map(|(lo, p)| (*lo, p)).collect();
     leaderboard_places(me, me_account_lo, &refs)
@@ -60,10 +60,10 @@ pub(super) fn post_login_messages(
     let mut out = Vec::new();
     let me_lo = login.identity.account_lo;
 
-    // 1. Resolve saved friend names and emit 27100 + 20809 + 27113.
-    let friend_names: Vec<String> = {
+    // 1. Resolve saved friend names & incoming requests and emit 27100 + 20809 + 27113.
+    let (friend_names, request_names): (Vec<String>, Vec<String>) = {
         let profile = login.account.profile();
-        profile.friends.clone()
+        (profile.friends.clone(), profile.friend_requests.clone())
     };
     let mut friend_los = Vec::new();
     for fname in &friend_names {
@@ -72,12 +72,29 @@ pub(super) fn post_login_messages(
         }
     }
 
+    let my_btag = login.account.battle_tag();
+    let my_id16 = account_id_from_lo(me_lo);
+    let mut incoming_requests = Vec::new();
+    for req_name in &request_names {
+        if let Some(req_lo) = resolve_account_lo_by_name(&lobby.accounts, req_name) {
+            if let Ok(Some(req_acc)) = lobby.accounts.by_id(req_lo) {
+                incoming_requests.push(request_record(
+                    account_id_from_lo(req_lo),
+                    req_lo,
+                    &req_acc.battle_tag(),
+                    my_id16,
+                    &my_btag,
+                ));
+            }
+        }
+    }
+
     let friend_ids: Vec<[u64; 2]> = friend_los
         .iter()
         .map(|&lo| account_id_from_lo(lo))
         .collect();
     let _ = friend_entry;
-    out.push(friends_state_27100(&friend_ids, &[], &[]));
+    out.push(friends_state_27100(&friend_ids, &incoming_requests, &[]));
 
     let online = online_account_ids(lobby);
     let mut card_inputs: Vec<(Profile, Identity, u64)> = Vec::new();
@@ -158,10 +175,9 @@ pub(super) fn post_login_messages(
         let unique: HashSet<u64> = granted_guids.iter().copied().collect();
         let mut sorted: Vec<u64> = unique.into_iter().collect();
         sorted.sort_unstable();
-        let unlock_fields =
-            Fields::from([(0x78, Array(sorted.into_iter().map(Unsigned).collect()))]);
-        out.push((PROGRESSION, PROGRESSION_GRANTED, unlock_fields.clone()));
-        out.push((HERO_CATALOG, CATALOG_GRANTED, unlock_fields));
+        for guid in sorted {
+            out.push(lobby.collection.unlock_granted(guid));
+        }
     }
     out.extend(greetings);
 
@@ -180,13 +196,29 @@ mod tests {
     fn celebration_order_invariant_is_24302_then_24301_24901_then_38901() {
         let order = [
             (PROGRESSION, 24302),
-            (PROGRESSION, super::PROGRESSION_GRANTED),
-            (HERO_CATALOG, super::CATALOG_GRANTED),
+            (PROGRESSION, 24301),
+            (HERO_CATALOG, 24901),
             (EVENTS, NEW_CELEBRATION),
         ];
         assert_eq!(order[0], (PROGRESSION, 24302));
         assert_eq!(order[1], (PROGRESSION, 24301));
         assert_eq!(order[2], (HERO_CATALOG, 24901));
         assert_eq!(order[3], (EVENTS, 38901));
+    }
+
+    #[test]
+    fn compute_leaderboard_places_does_not_deadlock_on_saved_self_account() {
+        let dir = tempfile::tempdir().unwrap();
+        let accounts = orpheus_lobby::accounts::Accounts::new(
+            dir.path().join("profiles"),
+            dir.path().join("seed.json"),
+        )
+        .unwrap();
+        let acc = accounts.get("SelfPlayer").unwrap();
+        acc.save().unwrap();
+        let me_profile = acc.profile().clone();
+        let places =
+            super::compute_leaderboard_places(&accounts, &me_profile, acc.account_lo).unwrap();
+        assert!(places.is_empty());
     }
 }

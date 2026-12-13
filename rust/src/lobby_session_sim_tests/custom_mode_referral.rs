@@ -96,7 +96,7 @@ impl<'a> LobbyPeer<'a> {
     fn login(address: SocketAddrV4, schemas: &'a Schemas, name: String) -> Self {
         let mut stream = TcpStream::connect(address).unwrap();
         stream
-            .set_read_timeout(Some(Duration::from_secs(8)))
+            .set_read_timeout(Some(Duration::from_secs(30)))
             .unwrap();
         let (mut tx, rx) = handshake(&mut stream);
         let mut announcement = vec![0, 0];
@@ -140,7 +140,7 @@ impl<'a> LobbyPeer<'a> {
     }
 
     fn read_matching(&mut self, prefix: &[u8]) -> Vec<u8> {
-        let deadline = Instant::now() + Duration::from_secs(12);
+        let deadline = Instant::now() + Duration::from_secs(30);
         let mut buffer = [0; 8192];
         loop {
             if let Some(position) = self

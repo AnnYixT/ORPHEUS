@@ -35,6 +35,7 @@ pub enum Crcode {
     PartyOut = 0xb2ff_5a5e,
     GroupFinder = 0x9529_f0ed,
     LeaderboardOut = 0x1f8a_43dd,
+    StoreQuery = 0x5217_e4cd,
 }
 #[repr(u64)]
 #[derive(OpcodeEnum, Eq, Hash, PartialEq, Copy, Clone)]
@@ -96,6 +97,7 @@ pub enum Opcode {
     ReqMatchLobbyAnswer = make_opcode(Crcode::MatchLobbyOut, 52903),
     ReqLeavingGame = make_opcode(Crcode::OutConnect, 21801),
     ReqLeaderboard = make_opcode(Crcode::LeaderboardOut, 39100),
+    ReqStore = make_opcode(Crcode::StoreQuery, 26500),
 
     ReqFriendSend = make_opcode(Crcode::FriendsOut, 27000),
     ReqFriendAnswer = make_opcode(Crcode::FriendsOut, 27001),
