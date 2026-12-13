@@ -43,6 +43,123 @@ This log records tested changes and their acceptance status. Entries are grouped
 - **Synthetic contract:** New Rust-only behavior fixture `venom-mine-ecs-presentation-v1` pins one-producer-per-deploy, the frozen baseline, pre-acknowledgement collapse, per-viewer re-key, replacement, retirement and graceful degradation to plain gameplay for a definition without an entity record. A definition's records remain the only mine-specific data; no hero, graph, node or topic constants in production code.
 - **Review follow-ups:** The entity-definition literal separates an authored null (zero asset) from malformed authoring (explicit evaluator error); the hero-definition lookup refuses to pick one answer when several body records declare the same hero; a refused startup relay is reported once through the structured logger instead of vanishing; and the observer clean-frame fast path returns with an explicit actor-identity invalidation, so a change in the viewer's acknowledged actor table forces a reprojection even when the snapshot revision has not moved. Focused evaluator, hero-lookup and observer-lifecycle tests cover each.
 
+- First assembly now resets scripted spawn doors to their placed pose and collision state in Assault, Escort and Hybrid rooms.
+
+- Control movement and slow-motion presentation now share the mounted mode state and its authored scale. The mode’s scripted waits now schedule slow-motion release, round number changes and the next setup.
+
+- The overtime HUD now shows the current fuse value for active players and late joiners without rounding up to the next quarter second.
+
+- Directed room messages now reach the bound scripts of live rigid entities. Retiring a target invalidates pending deliveries.
+
+- Room scripts can now find preplaced and newly created rigid entities by their current tags and retire them without leaving stale targets.
+
+- Preserve mode scope and orientation for tagged map placements. Room scripts can query static anchors by a single target tag.
+
+- Add room support for creating and retiring scripted rigid spheres and querying their pose. Keep corpse retirement on its existing path.
+
+- Mount passive map effect receivers for the selected mode and deliver its broadcasts on the next room frame.
+
+- Resolve recipient groups for placed effects using the sampled player bodies and authored target predicates.
+
+- Derive model sphere metadata, placed area trackers and reachable broadcast effects from the installed game data.
+
+- Keep the running Control overtime fuse when the authored ownership and score checks remain active across a recapture.
+
+- Pass custom Control stage settings to the authored selector at room startup. Read the selected point from the same mode instance.
+
+- Honor explicit case values in indexed StateScript switches. Preserve named attachment positions for area checks, both scripted physics effect scalars, and the evaluated heading on definition creation requests.
+
+- Keep the custom objective assembly indicator in sync with the mode message when players close the picker or change teams.
+
+- Clear a prior controller selection on the first assembly broadcast in custom objective rooms.
+
+- Use the active submap’s scripted team placement when a player respawns during a Control battle.
+
+- Prevent a second respawn voice line when the body script receives the reset event.
+
+- Derive movement profiles for additional character bodies from their authored components. Their model hit volumes enter the same combat catalog as other bodies.
+
+- Publish Archives to all accounts from the opt-in local GM page. The Arcade rotation updates on the next login.
+
+- Restore seasonal custom-game presets by advertising their 104319 celebration requirement on login.
+- Prepare Junkenstein's Revenge and Endless from their authored custom presets and saved difficulty. Each room advances one encounter for all connected defenders.
+
+- Include the subtitle visibility switch in newly derived 104319 lobby templates.
+
+- Initialize timed objective lists from the mode's authored placement registration in Escort, Hybrid, and Assault.
+- Deliver the authored timed-mode body phase registration to both teams and synchronize the active provider in the mode stream.
+- Play the Escort, Hybrid, and Assault battle-opening announcement through the original mode announcer.
+- Deliver the battle-opening message to current player bodies so their authored voice lines can play after the original delay.
+- Deliver the authored timed-mode final result registration from the same mode VM to both teams and late arrivals.
+- Initialize Assault and Hybrid capture points through the mode's authored preparation reset before evaluating the first objective HUD.
+- Read the Assault and Hybrid preparation outline lock from the authored mode, point, and outline scripts.
+- Publish standard Escort, Hybrid, and Assault live scores through the authored mode stack.
+- Publish the current Escort, Hybrid, and Assault objective from the mode's authored selection stack.
+- Publish each timed objective's two-team respawn candidates from the authored selector after the viewer acknowledges the referenced placements.
+- Use the authored timed objective selector's spawn position and facing for ordinary deaths during active play. Prepared Playtest is pending.
+- Publish timed objective HUD state and the active cart from the mode graph. In Hybrid, the cart becomes current when the round leaves the capture point.
+- Publish the standard timed objective HUD goal from the authored battle case. The goal follows the selected point or cart and stays independent of live progress.
+- Deliver the authored cart HUD refresh when Hybrid switches to the payload, with reliable retry for existing viewers and current state for late joins.
+- Play Hybrid's point A capture effect and announcer from the authored mode wait while battle is active.
+- Route Assault and Hybrid point completion credit to the bodies selected by the authored mode action.
+- Run opening point guidance through the authored mode announcer in Hybrid and Assault. Prepared Playtest and original-client playback are pending.
+- Run Hybrid spawn-room restriction signs from their placed graphs and synchronize them after placement acknowledgement.
+- Drive the payload settlement animation with the authored cart exit message. A standard defending timeout leaves the settlement clip inactive.
+- Start attached payload unlock effects from the cart's authored wait and sync the current effect to late viewers.
+- Send route gate effects from their authored map placements, with reliable retry and current effects for late viewers.
+- Run ordinary payload route doors from their authored placement scripts, using the resulting pose for room collision and the door VM for reliable presentation. Playtest is pending.
+- Start the cart's attached progress mappings on activation and drive them with full-route progress.
+- Run the cart's unattended wait and retreat speed in the authored graph, including placement overrides and attacker return.
+- Deliver payload completion credit to tracked attackers through the authored cart and player-body scripts.
+- Deliver the authored cart activation callout in Escort and Hybrid so the client selects its team's line.
+- Deliver payload checkpoint effects and callouts from the cart's authored waypoint response in Escort and Hybrid.
+- Run the cart's authored near-goal music and delayed callout in Escort and Hybrid. Leaving range before four seconds cancels the wait.
+- Publish the final 30-second music signal from the authored battle clock in Escort, Hybrid, and Assault.
+- Run the authored Control HUD bindings for the owning team's whole-percent progress and a fixed goal of one.
+- Publish Control wins and capture percentages in fixed team order from the original mode stacks.
+- Publish viewer-relative Control wins for both teams and spectators through the authored mode expressions.
+- Have Control point placements register with the authored mode runner before the current point is published.
+- Publish the current Control point from the mode's authored selection stack.
+- Publish Control submap names, labels, and lock context from their authored mode expressions.
+- Publish Control respawn markers from the mode's authored submap selector once each connection confirms the referenced placements.
+- Advance the Control HUD round number through the authored intermission wait.
+- Carry the authored Control scoreboard permission through the current phase's mode state.
+- Publish Control point ownership and its capture effect from the original point and mode scripts.
+- Publish Control phase HUD flags from the original mode subscriptions, including the ordinary round result and the final winning team.
+- Deliver the authored Control body phase registration to players during waiting, point lock and battle.
+- Publish the authored Control round-ended registration at ordinary and final results and withdraw it during the next submap's setup.
+- Initialize Escort and Hybrid checkpoint baselines from authored placement scripts so the first frame uses the objective's configured time.
+- Drive player-pushed payloads at the speed produced by their authored StateScript and the room ruleset.
+- Publish forward payload animation and direction from the authored player and automatic rail branches.
+- Keep overtime active during the first automatic payload segment using the cart's authored hold. The fuse begins burning when the hold ends and no attackers are present. Prepared Playtest is pending.
+- Carry the authored Hybrid overtime hold across the cart's unlock delay and animation wait. Prepared Playtest is pending.
+- Drive the cart's locked and unlocking animations from its placed StateScript and synchronize the authored start time for late viewers.
+- Publish whole-route rail progress from the authored cart stack in Escort and Hybrid.
+- Publish Assault and Hybrid point progress through the authored mode HUD stack. The mode uses the cart's rail sample after a Hybrid handoff.
+- Use authored cart visibility and player eligibility for Escort and Hybrid payload occupancy and player-driven movement.
+- Heal nearby attackers through the cart's authored target lists and continuous healing state.
+- Activate the Escort and Hybrid cart through its authored mode subscription, including placement section limits and tracking teardown when the mode withdraws the publication. Prepared Playtest is pending.
+- Use the authored cart wait before resuming player-driven movement after defenders leave.
+- Hold the cart at player-driven waypoints for the duration produced by the authored cart VM and publish the active hold to viewers.
+- Use the cart graph's speed command for automatic payload travel in prepared rooms.
+- Deliver automatic cart arrivals through the placed waypoint graph and apply its authored wait before travel resumes.
+
+- Share map prop breakage between weapons and movement, including ground support. Send authored fracture masks to players already in the match and to late joiners.
+- Use the selected mesh face for ground height and let a supported capsule settle gradually after a drop.
+- Keep grounded payload riders on the cart through deck pitch changes, including at the deck edge.
+- Include static props with ray-query geometry in derived expanded caches, including the breakable placement in Kanezaka Deathmatch.
+
+- Include server-visible map voice placements in the initial world when the selected mode supplies their authored script bindings. Run the placed voice script in Paris Assault using the authored assembly publication and the existing reliable voice queue. Candidate playback checks are pending.
+
+- Bind ordinary health-pack contact and Practice Range script baselines to the authored map placement, including when entering Practice Range directly from the lobby.
+- Run the authored ordinary health-pack receiver for healing, cooldown and reactivation in prepared rooms. Playtest and original-client acceptance are pending.
+
+- Restore spawn-room healing and hero-change eligibility from authored room membership in Practice Range, Control, Assault, Hybrid and Escort.
+
+- Restore movement and weapon collision for fixed scenery spawned by the room, including parked vehicles.
+
+- Restore authored initial positions and facing for ordinary moving map props, including for players joining an in-progress match.
+
 ## v0.1.1 - 2026-12-07
 
 ## v0.1.0 - 2026-12-07

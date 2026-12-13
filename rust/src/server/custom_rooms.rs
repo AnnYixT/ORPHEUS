@@ -495,12 +495,13 @@ impl CustomRooms {
 }
 
 fn prepare(room: &CustomRoom, lobby: &Lobby) -> Option<PreparedRoom> {
-    let candidates = room.enabled_map_candidates()?;
+    let candidates =
+        room.enabled_map_candidates(|mode| lobby.assets.supports_custom_encounter(mode))?;
     for candidate in candidates {
         let Some(mut map) = lobby.maps.game_map(
             candidate.map_guid,
             candidate.mode_guid,
-            candidate.mode_name,
+            &candidate.mode_name,
             candidate.ffa,
             &candidate.team_sizes,
         ) else {
@@ -525,7 +526,7 @@ fn prepare(room: &CustomRoom, lobby: &Lobby) -> Option<PreparedRoom> {
         }
         match lobby
             .assets
-            .prepare_custom(map, candidate.owner_slot, rules.start_mode())
+            .prepare_custom_room(map, candidate.owner_slot, &rules)
         {
             Ok(scene) if scene.movement_ready() => {
                 return Some(PreparedRoom {

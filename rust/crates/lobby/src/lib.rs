@@ -51,5 +51,6 @@ pub mod lobby_ranked;
 pub mod lobby_session;
 pub mod lobby_transport;
 pub mod match_handoff;
+pub mod published_events;
 pub mod queue_catalog;
 pub mod retail_templates;

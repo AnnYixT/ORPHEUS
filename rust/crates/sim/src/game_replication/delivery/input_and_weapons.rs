@@ -295,6 +295,7 @@ impl WorldDelivery {
             && self.controller.latest_data() != 0
             && self.created.contains(&self.owner)
             && !self.team_updates.contains_key(&self.owner)
+            && self.team_controller_refresh.is_none()
     }
 
     pub(in crate::game_replication) fn defer_hero_pick(
@@ -389,6 +390,7 @@ impl WorldDelivery {
                 {
                     return Ok(());
                 }
+                self.assembly_selection_reset = false;
                 let assembling = scene.selected_phase() == Some(MatchPhase::Assemble);
                 if scene.holds_assembly_spawn(viewer.team) {
                     self.assembly_choice = Some(hero.guid);
@@ -468,8 +470,7 @@ impl WorldDelivery {
                     } else {
                         wanted.unwrap_or(!self.select_open)
                     };
-                let hero = self.assembly_choice.or(self.body.map(|body| body.hero));
-                self.queue_controller(scene, tick, open, hero)?;
+                self.queue_controller(scene, tick, open, self.assembly_controller_hero())?;
             }
             Some(HeroSelectAction::OpenTargetHero) if self.near_practice_console(scene) => {
                 self.practice_target_picker_open = true;

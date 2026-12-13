@@ -15,7 +15,91 @@ pub(crate) fn hardpoint_position_fallback(
     .then_some(position)
 }
 
+impl RoomSpatialQueries {
+    pub(super) fn capture_sight_breakables(
+        &self,
+    ) -> Option<Arc<crate::collision_scene::BreakableState>> {
+        let broken = self.breakables.as_ref()?.broken_placements();
+        if broken.is_empty() {
+            return None;
+        }
+        let snapshot = crate::collision_scene::BreakableState::new();
+        for placement in broken {
+            snapshot.mark_broken(placement);
+        }
+        Some(Arc::new(snapshot))
+    }
+}
+
 impl RoomSpatialFrame {
+    pub(crate) fn script_sample_time_ms(&self) -> u64 {
+        u64::from(self.captured_tick) * crate::script_runtime::FRAME_MS
+    }
+
+    pub(crate) fn profiled_radius_targets(
+        &self,
+        graphs: &crate::script_graph::GraphStore,
+        source: u32,
+        center: Vec3,
+        radius: f64,
+        profile: u64,
+    ) -> Option<Vec<crate::script_init::TrackedTarget>> {
+        let mask = graphs.static_sight_mask(profile)?;
+        let mut targets = Vec::new();
+        for candidate in &self.candidates {
+            if candidate.entity == source {
+                continue;
+            }
+            let delta = std::array::from_fn(|axis| candidate.position[axis] - center[axis]);
+            let distance = crate::static_ray::norm(delta);
+            if distance > radius {
+                continue;
+            }
+            let pose = self.actor_target_pose(candidate.entity, candidate.position);
+            let surface = HurtPose::from(pose).nearest_surface(center, center)?;
+            let visible = surface
+                .visible(|direction, reach| {
+                    let terrain = self
+                        .ground
+                        .checked_cast_ray_with_breakables(
+                            center,
+                            direction,
+                            reach,
+                            mask,
+                            self.sight_breakables.as_deref(),
+                        )
+                        .ok_or(())?;
+                    let receiver = RoomSimulation::probe_barrier_ray_entries_matching(
+                        &self.sight_receivers,
+                        center,
+                        direction,
+                        reach,
+                        |entry| {
+                            entry.wire != source
+                                && entry.wire != candidate.entity
+                                && graphs
+                                    .ray_receiver_flags(entry.definition, profile)
+                                    // A neutral placement uses the external-source result.
+                                    .is_some_and(|flags| flags[1] & 1 != 0)
+                        },
+                    );
+                    Ok::<_, ()>(
+                        terrain
+                            .map(|hit| hit.distance)
+                            .into_iter()
+                            .chain(receiver.map(|(_, _, distance, _)| distance))
+                            .reduce(f64::min),
+                    )
+                })
+                .ok()?;
+            if visible {
+                targets.push(crate::script_init::TrackedTarget::from(candidate.entity));
+            }
+        }
+        targets.sort_unstable_by_key(|target| target.entity);
+        Some(targets)
+    }
+
     pub(crate) fn is_retired(&self, wire: u32) -> bool {
         self.retired.contains(&wire)
     }
@@ -183,6 +267,10 @@ impl RoomSpatialFrame {
     }
 
     pub(crate) fn aim_point_visible(&self, origin: Vec3, target: TargetPose) -> bool {
+        self.aim_point_visible_from(origin, target, 0.0)
+    }
+
+    fn aim_point_visible_from(&self, origin: Vec3, target: TargetPose, clearance: f64) -> bool {
         let [bottom, top] = target.segment();
         let delta = [
             target.feet[0] - origin[0],
@@ -204,17 +292,50 @@ impl RoomSpatialFrame {
         ) else {
             return false;
         };
+        let reach = reach - clearance;
         reach <= 1e-9
             || self
                 .ground
                 .checked_cast_ray_with_breakables(
-                    origin,
+                    std::array::from_fn(|axis| origin[axis] + direction[axis] * clearance),
                     direction,
                     reach,
                     self.terrain_category(),
                     self.breakables.as_deref(),
                 )
                 .is_some_and(|hit| hit.is_none_or(|hit| hit.distance + 1e-9 >= reach))
+    }
+
+    pub(crate) fn placed_radius_targets(
+        &self,
+        center: Vec3,
+        radius: f64,
+        visible: bool,
+    ) -> Vec<crate::script_init::TrackedTarget> {
+        // A placed pivot can sit inside its supporting geometry. Clear the
+        // visibility ray's origin while keeping the authored query centered there.
+        const PLACEMENT_ORIGIN_CLEARANCE: f64 = 0.20;
+        let mut targets: Vec<_> = self
+            .candidates()
+            .iter()
+            .filter(|candidate| self.actor_filter_flags(candidate.entity).is_some())
+            .filter_map(|candidate| {
+                let pose = self.actor_target_pose(candidate.entity, candidate.position);
+                let distance = pose.surface_distance(center, None);
+                (distance <= radius
+                    && (!visible
+                        || self.aim_point_visible_from(center, pose, PLACEMENT_ORIGIN_CLEARANCE)))
+                .then_some((distance, candidate.entity))
+            })
+            .collect();
+        targets.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        targets
+            .into_iter()
+            .map(|(distance, entity)| crate::script_init::TrackedTarget {
+                entity,
+                surface_distance: Some(distance),
+            })
+            .collect()
     }
 
     pub(crate) fn target_aim_direction(&self, origin: Vec3, entity: u32) -> Option<Vec3> {
@@ -353,7 +474,8 @@ impl RoomSpatialFrame {
     }
 
     pub(crate) fn controller_body(&self, controller: u32) -> Option<u32> {
-        self.player_wires.get(&controller).copied()
+        let &body = self.player_wires.get(&controller)?;
+        (self.actor_controller(body) == Some(controller)).then_some(body)
     }
 
     pub(crate) fn actor_filter_flags(&self, entity: u32) -> Option<u64> {

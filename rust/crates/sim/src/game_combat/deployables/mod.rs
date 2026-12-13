@@ -33,7 +33,7 @@ use crate::{
     world::{Create, EntityUpdate, Movement, Operation},
 };
 
-const FIRST_PET_WIRE: u32 = 0xc008_0000;
+pub(super) const FIRST_PET_WIRE: u32 = 0xc008_0000;
 const PET_WIRE_SPAN: u32 = 0x0008_0000;
 const FIRST_DEPLOYABLE_WIRE: u32 = 0xc010_0000;
 const DEPLOYABLE_WIRE_SPAN: u32 = 0x0008_0000;
@@ -90,6 +90,7 @@ pub fn extract_play_script_stun_ticks(graphs: &GraphStore, request: &PlayScript)
 #[derive(Clone)]
 pub struct BarrierProbeEntry {
     pub(super) wire: u32,
+    pub(super) definition: u64,
     pub(super) is_pet: bool,
     pub(super) team: u8,
     pub(super) solid_wall: bool,

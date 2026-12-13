@@ -736,6 +736,17 @@ pub fn frame(
     unreliable: &[EncodedMessage],
     entities: &[&EntityUpdate],
 ) -> Result<Vec<u8>, WorldError> {
+    frame_with_fractures(tick, ack, reliable, unreliable, entities, &[])
+}
+
+fn frame_with_fractures(
+    tick: u32,
+    ack: u32,
+    reliable: &[(u32, EncodedMessage)],
+    unreliable: &[EncodedMessage],
+    entities: &[&EntityUpdate],
+    fractures: &[(u8, u8)],
+) -> Result<Vec<u8>, WorldError> {
     if entities.len() > MAX_ENTITY_RECORDS {
         return Err(WorldError::TooManyEntities);
     }
@@ -746,7 +757,13 @@ pub fn frame(
     out.bits(0, 4)?;
     out.bit(false); // No ping time.
     out.bit(true); // Keep channel 4.
-    out.bit(false); // Empty channel 5.
+    // Channel 5 sends absolute masks, with one bit per intact fracture zone.
+    for &(index, intact) in fractures {
+        out.bit(true);
+        out.bits(u64::from(index), 8)?;
+        out.bits(u64::from(intact), 8)?;
+    }
+    out.bit(false);
     out.bits(entities.len() as u64, 7)?;
     for entity in entities {
         write_entity(&mut out, entity, tick)?;
@@ -771,6 +788,7 @@ pub struct SelectedFrame<'a> {
     pub reliable_count: usize,
     pub unreliable_count: usize,
     pub entities: Vec<&'a EntityUpdate>,
+    pub(crate) fracture_count: usize,
 }
 
 /// Fit candidates in channel priority order. This only selects a payload.
@@ -779,6 +797,14 @@ pub struct SelectedFrame<'a> {
 pub fn select_frame<'a, Queued: Borrow<EntityUpdate>>(
     candidates: FrameCandidates<'a, Queued>,
     ack_for_records: impl Fn(&[&EntityUpdate]) -> u32,
+) -> Result<SelectedFrame<'a>, WorldError> {
+    select_frame_with_fractures(candidates, ack_for_records, &[])
+}
+
+pub(crate) fn select_frame_with_fractures<'a, Queued: Borrow<EntityUpdate>>(
+    candidates: FrameCandidates<'a, Queued>,
+    ack_for_records: impl Fn(&[&EntityUpdate]) -> u32,
+    fractures: &[(u8, u8)],
 ) -> Result<SelectedFrame<'a>, WorldError> {
     let FrameCandidates {
         tick,
@@ -906,11 +932,35 @@ pub fn select_frame<'a, Queued: Borrow<EntityUpdate>>(
     {
         return Err(WorldError::QueuedDataDoesNotFit);
     }
+    let mut fracture_count = if reliable_only || fractures.is_empty() {
+        0
+    } else {
+        // The size in bytes has up to seven unused bits in the last byte.
+        fractures
+            .len()
+            .min(((MAX_PAYLOAD - payload.len()) * 8 + 7) / 17)
+    };
+    while fracture_count != 0 {
+        let attempt = frame_with_fractures(
+            tick,
+            ack_for_records(&entities),
+            reliable,
+            unreliable,
+            &entities,
+            &fractures[..fracture_count],
+        )?;
+        if attempt.len() <= MAX_PAYLOAD {
+            payload = attempt;
+            break;
+        }
+        fracture_count -= 1;
+    }
     Ok(SelectedFrame {
         payload,
         reliable_count: reliable.len(),
         unreliable_count: unreliable.len(),
         entities,
+        fracture_count,
     })
 }
 

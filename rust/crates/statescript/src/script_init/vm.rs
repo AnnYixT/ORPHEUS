@@ -47,6 +47,7 @@ mod messaging;
 mod nodes;
 mod observation;
 mod retail_catalog;
+mod room_subscriptions;
 mod static_trace;
 mod switches_lifecycle;
 mod target_tracking;
@@ -120,8 +121,11 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             } else {
                 Startup::Passive
             };
+            if let Some(nodes) = root.nodes {
+                self.machine.node_scopes.insert(id, nodes);
+            }
             if self.create(id, root.graph, None, root.variables, startup, scope)? {
-                if let Some(raw) = root.initial_state {
+                for raw in root.initial_states {
                     self.post(id, Event::Begin(raw))?;
                 }
             }
@@ -179,6 +183,11 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         let apply_schema =
             self.machine.public_schemas && !matches!(startup, Startup::Played { .. });
         self.machine.claim_instance_id(id, scope.is_isolated())?;
+        if parent.is_some() {
+            if let Some(nodes) = self.world.nested_graph_scope(graph) {
+                self.machine.node_scopes.insert(id, nodes);
+            }
+        }
         self.machine.snapshot_dirty = true;
         self.machine.snapshot.instances.insert(
             id,
@@ -264,10 +273,15 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         }
         if !matches!(startup, Startup::Passive | Startup::Played { .. }) {
             for position in definition.entries.iter().flatten() {
-                if definition
-                    .node(*position)
-                    .is_some_and(|node| node.runs_on_server() && is_entry(node))
-                {
+                if definition.node(*position).is_some_and(|node| {
+                    node.runs_on_server()
+                        && is_entry(node)
+                        && self
+                            .machine
+                            .node_scopes
+                            .get(&id)
+                            .is_none_or(|nodes| nodes.contains(position))
+                }) {
                     self.post(id, Event::Entry(*position))?;
                 }
             }
@@ -302,6 +316,10 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             self.queue_buttons(command)?;
         }
         let end = self.machine.now_ms + FRAME_MS - 1;
+        self.advance_to(end)
+    }
+
+    pub(in crate::script_init) fn advance_to(&mut self, end: u64) -> Result<(), InitFault> {
         loop {
             let due = self
                 .machine
@@ -310,6 +328,7 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                 .filter(|&due| due <= end)
                 .unwrap_or(end);
             self.machine.now_ms = self.machine.now_ms.max(due);
+            self.machine.frame = (self.machine.now_ms / FRAME_MS).min(u64::from(u32::MAX)) as u32;
             self.update()?;
             self.notify_code(1)?;
             if self.machine.now_ms == end
@@ -1426,6 +1445,17 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         )
     )]
     pub(in crate::script_init) fn observed_server_path(&mut self, id: u16, node: &Node) -> bool {
+        if self
+            .machine
+            .node_scopes
+            .get(&id)
+            .is_some_and(|nodes| !nodes.contains(&node.pos))
+        {
+            return false;
+        }
+        if !self.world.admits_graph_node(self.site(id, node), node) {
+            return false;
+        }
         let runs_on_server = node.runs_on_server();
         #[cfg(feature = "node-observations")]
         {

@@ -736,6 +736,12 @@ impl RoomScriptWorld<'_> {
                 Some(0)
             }
             EntityRelation::AiControlEntity
+                if entity == sub.controller
+                    || (entity == sub.entity && !sub.in_transfer_startup) =>
+            {
+                Some(sub.controller)
+            }
+            EntityRelation::AiControlEntity
                 if entity == sub.entity || self.spatial_frame().is_some() =>
             {
                 Some(0)
@@ -748,6 +754,16 @@ impl RoomScriptWorld<'_> {
         let sub = self.subject_comp()?;
         let pose = self.pose()?;
         let is_owner = self.is_owner_site(site);
+        // Before the first room sample this body has no registered deployments.
+        // The evaluator has already validated the definition and owner operands.
+        if is_owner
+            && self.spatial_frame().is_none()
+            && config["$"] == "STU_967463AB"
+            && native_shape(&config["m_92D12BE6"], "STU_DB742151", Some("m_entity"))
+            && native_shape(&config["m_92D12BE6"]["m_entity"], "STU_B5A0CAF0", None)
+        {
+            return Some(Value::Integer(0));
+        }
         if is_owner
             && config.get("m_hardPoint").is_none_or(Json::is_null)
             && config

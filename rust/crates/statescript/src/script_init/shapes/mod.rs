@@ -74,6 +74,21 @@ pub(super) fn placement_collection_tag(node: &Node) -> Option<u64> {
     script_expr::target_tag_config(static_target_operand(node)?).filter(|&tag| tag != 0)
 }
 
+pub(super) fn dynamic_placement_collection(node: &Node) -> Option<&Json> {
+    let operand = static_target_operand(node)?;
+    (field(&node.fields, "m_B486603E").is_null()
+        && field(operand, "$").as_str() == Some("STU_919FD47C"))
+    .then_some(operand)
+}
+
+pub(super) fn scene_placement_collection(node: &Node) -> Option<&Json> {
+    let operand = static_target_operand(node)?;
+    (field(&node.fields, "m_B486603E").is_null()
+        && (script_expr::dynamic(operand).is_ok_and(|variable| variable.is_some())
+            || script_expr::target_tag_config(operand).is_some_and(|tag| tag != 0)))
+    .then_some(operand)
+}
+
 pub(super) fn excluded_target_tags(node: &Node) -> Option<(u64, u64)> {
     if !field(&node.fields, "m_filter").is_null() || !field(&node.fields, "m_B486603E").is_null() {
         return None;
@@ -83,6 +98,17 @@ pub(super) fn excluded_target_tags(node: &Node) -> Option<(u64, u64)> {
     let excluded = script_expr::target_tag_config(field(&node.fields, "m_8B2A4DF3"))
         .filter(|&tag| tag != 0)?;
     Some((tag, excluded))
+}
+
+pub(super) fn required_target_operands(node: &Node) -> Option<(&Json, &Json)> {
+    let fields = &node.fields;
+    let primary = field(fields, "m_9C7BD8B8");
+    let required = field(fields, "m_B486603E");
+    (!primary.is_null()
+        && !required.is_null()
+        && field(fields, "m_filter").is_null()
+        && field(fields, "m_8B2A4DF3").is_null())
+    .then_some((primary, required))
 }
 
 pub(super) fn static_target_operand(node: &Node) -> Option<&Json> {
@@ -103,6 +129,14 @@ pub(super) fn is_entry(node: &Node) -> bool {
 }
 
 pub(super) fn registered_state(graph: &Graph, node: &Node) -> Option<RegisteredState> {
+    registered_state_for_subject(graph, node, false)
+}
+
+pub(super) fn registered_state_for_subject(
+    graph: &Graph,
+    node: &Node,
+    rigid: bool,
+) -> Option<RegisteredState> {
     let linked_state = node.class == "STU_9028E035";
     if !node.runs_on_server() || (!node.is_networked() && !linked_state) {
         return None;
@@ -158,6 +192,26 @@ pub(super) fn registered_state(graph: &Graph, node: &Node) -> Option<RegisteredS
             resource_free_linked_class(node)?
         }
         "STU_33A46033" if suppresses_model => RegisteredClass::EntityControl,
+        "STU_33A46033" if has_remote_state_slot() && is_projected_model_control(node) => {
+            RegisteredClass::EntityControl
+        }
+        // The rigid variant registers a replicated control state. Its begin
+        // plug supplies the motion action. It has no encounter-model claim.
+        "STU_33A46033"
+            if rigid
+                && !node.server_only
+                && has_remote_state_slot()
+                && flag("m_381879C1", true)
+                && flag("m_7E42F868", true)
+                && flag("m_DFD8E2EA", false)
+                && flag("m_6771D268", true)
+                && registered_state_fields_with(
+                    node,
+                    &["m_381879C1", "m_7E42F868", "m_DFD8E2EA", "m_6771D268"],
+                ) =>
+        {
+            RegisteredClass::EntityControl
+        }
         "STU_33A46033" if has_remote_state_slot() => {
             if !flag("m_7E42F868", false)
                 || !flag("m_D82DB14B", false)
@@ -201,10 +255,14 @@ fn resource_free_linked_class(node: &Node) -> Option<RegisteredClass> {
 }
 
 fn registered_state_fields(node: &Node, operand: &str) -> bool {
+    registered_state_fields_with(node, &[operand])
+}
+
+fn registered_state_fields_with(node: &Node, operands: &[&str]) -> bool {
     node.fields.as_object().is_some_and(|fields| {
         fields.iter().all(|(name, value)| {
             value.is_null()
-                || name == operand
+                || operands.contains(&name.as_str())
                 || match name.as_str() {
                     "m_beginPlug" | "m_F198FD3A" | "m_onBeginPlug" | "m_onEndPlug"
                     | "m_subgraphPlug" => true,
@@ -216,6 +274,46 @@ fn registered_state_fields(node: &Node, operand: &str) -> bool {
                 }
         })
     })
+}
+
+fn is_projected_model_control(node: &Node) -> bool {
+    let fields = &node.fields;
+    let first = field(fields, "m_381879C1");
+    let second = field(fields, "m_7E42F868");
+    let literal = |name, value| {
+        let config = field(fields, name);
+        script_expr::native_shape(config, "STUConfigVarBool", Some("m_value"))
+            && field(config, "m_value").as_u64() == Some(value)
+    };
+    if node.server_only || first != second {
+        return false;
+    }
+    // The synchronized scene-model states carry their viewer condition in the
+    // client graph and declare the instance variables needed to evaluate it.
+    (literal("m_381879C1", 1)
+        && literal("m_D82DB14B", 1)
+        && literal("m_DFD8E2EA", 0)
+        && registered_state_fields_with(
+            node,
+            &["m_381879C1", "m_7E42F868", "m_D82DB14B", "m_DFD8E2EA"],
+        ))
+        || (field(first, "$").as_str() == Some("STU_919FD47C")
+            && first
+                .get("m_configVars")
+                .and_then(serde_json::Value::as_array)
+                .is_some_and(|configs| {
+                    configs
+                        .iter()
+                        .any(|config| script_expr::native_shape(config, "STU_4E59CD2E", None))
+                })
+            && field(fields, "m_BF5B22B7")
+                .as_array()
+                .is_some_and(|vars| !vars.is_empty())
+            && field(fields, "m_8BF03679") == field(fields, "m_BF5B22B7")
+            && registered_state_fields_with(
+                node,
+                &["m_381879C1", "m_7E42F868", "m_BF5B22B7", "m_8BF03679"],
+            ))
 }
 
 pub(super) fn captured_aim_lock_shape(node: &Node) -> bool {

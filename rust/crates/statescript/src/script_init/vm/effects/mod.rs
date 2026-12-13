@@ -33,6 +33,7 @@ use crate::script_init::{
 mod kinematics_status;
 mod motion_waves;
 mod placement_cast;
+mod target_effects;
 mod tracking_ai;
 mod weapons_stacks;
 
@@ -912,6 +913,9 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             }
             let mut amount = self
                 .evaluate(id, node, field(effect, "m_amount"), None)
+                .as_ref()
+                .and_then(script_expr::first_scalar)
+                .cloned()
                 .and_then(pool_number)
                 .filter(|amount| amount.is_finite() && *amount > 0.0)
                 .unwrap_or(0.0);
@@ -980,6 +984,73 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         let site = self.site(id, node);
         if self.machine.owner_dead {
             return self.publish_tracked_targets(key, node, Vec::new());
+        }
+        if let Some((tag, limit)) = node.tagged_placement_radius() {
+            self.register_tick(key, self.machine.now_ms);
+            let radius = self
+                .evaluate(id, node, field(&node.fields, "m_radius"), None)
+                .and_then(pool_number)
+                .filter(|radius| radius.is_finite() && *radius >= 0.0);
+            let center = self
+                .world
+                .position(site.entity)
+                .filter(|center| center.iter().all(|coordinate| coordinate.is_finite()));
+            let Some((center, radius)) = center.zip(radius) else {
+                self.report(
+                    site,
+                    Issue::UnsupportedField("placed target search geometry"),
+                );
+                return Ok(());
+            };
+            let Some(mut targets) = self
+                .world
+                .tagged_placement_targets(site, tag, center, radius)
+            else {
+                self.report(site, Issue::UnsupportedField("tagged placement search"));
+                return Ok(());
+            };
+            targets.truncate(limit);
+            return self.publish_tracked_targets(key, node, targets);
+        }
+        if node.tracks_placed_actor_radius()
+            && self.world.placed_radius_sample(site, self.machine.now_ms) == Some(false)
+        {
+            // A timer may run between room frames. Keep the last measured list
+            // until the host has a sample for this simulation time.
+            self.register_tick(key, self.machine.now_ms);
+            return Ok(());
+        }
+        if let Some(profile) = node
+            .radius_sight_profile()
+            .filter(|_| self.world.admits_profiled_radius_targets(site))
+        {
+            self.register_tick(key, self.machine.now_ms);
+            let center = self.evaluate(id, node, field(&node.fields, "m_D59188D5"), None);
+            let radius = self
+                .evaluate(id, node, field(&node.fields, "m_radius"), None)
+                .and_then(pool_number)
+                .filter(|radius| radius.is_finite() && *radius >= 0.0);
+            let (Some(Value::Vector(center)), Some(radius)) = (center, radius) else {
+                return Ok(());
+            };
+            if center.iter().any(|coordinate| !coordinate.is_finite()) {
+                return Ok(());
+            }
+            let Some(candidates) = self.world.profiled_radius_targets(
+                site,
+                self.machine.now_ms,
+                center,
+                radius,
+                profile,
+            ) else {
+                return Ok(());
+            };
+            return self.filter_tracked_samples(
+                key,
+                node,
+                candidates,
+                field(&node.fields, "m_filter"),
+            );
         }
         let origin_field = field(&node.fields, "m_8DCA77B6");
         let offset_field = field(&node.fields, "m_05BE62DD");
@@ -1091,6 +1162,18 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             };
             candidates
         };
+        self.filter_tracked_samples(key, node, candidates, filter)
+    }
+
+    fn filter_tracked_samples(
+        &mut self,
+        key: StateKey,
+        node: &Node,
+        candidates: Vec<crate::script_init::TrackedTarget>,
+        filter: &Json,
+    ) -> Result<(), InitFault> {
+        let id = key.instance;
+        let site = self.site(id, node);
         // The host supplies ranked spatial candidates. Apply the authored
         // count only after masks, relationship, tags and the target predicate.
         let limit_config = field(&node.fields, "m_C39691D9");

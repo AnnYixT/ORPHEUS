@@ -1,7 +1,7 @@
 //! Pose, kinematics, velocity, scripted motion, recall, and aim-lock operations
 //! for [`super::ecs_host::RoomScriptWorld`].
 
-use super::RoomScriptWorld;
+use super::{RoomScriptWorld, components::RoomPlacementIdentities};
 use crate::{
     entity_script_host::EntityScriptHost,
     game_combat::eye_height,
@@ -482,6 +482,19 @@ impl RoomScriptWorld<'_> {
     }
 
     pub(super) fn ecs_entity_exists(&self, entity: u32) -> Option<bool> {
+        if let Some(exists) = super::dynamic_definitions::exists(self.world, entity) {
+            return Some(exists);
+        }
+        if let Some(subject) = self.publication_subject() {
+            if entity == subject.wire
+                || self
+                    .world
+                    .get_resource::<RoomPlacementIdentities>()
+                    .is_some_and(|placements| placements.0.contains(&entity))
+            {
+                return Some(true);
+            }
+        }
         if self.npc_pair().is_some() {
             return self.npc_entity_exists(entity);
         }
@@ -509,6 +522,17 @@ impl RoomScriptWorld<'_> {
     }
 
     pub(super) fn ecs_known_position(&self, entity: u32) -> Option<[f64; 3]> {
+        if let Some(body) = super::dynamic_definitions::get(self.world, entity) {
+            return Some(body.position);
+        }
+        if let Some(subject) = self.publication_subject() {
+            if subject.wire == entity && subject.position.is_some() {
+                return subject.position;
+            }
+            if let Some(anchor) = self.tagged_pose(entity) {
+                return Some(anchor.position);
+            }
+        }
         if self.npc_pair().is_some() {
             return self.npc_known_position(entity);
         }
@@ -549,7 +573,21 @@ impl RoomScriptWorld<'_> {
         None
     }
 
+    fn tagged_pose(&self, entity: u32) -> Option<&super::components::TaggedPose> {
+        self.publication_subject()?;
+        self.world
+            .get_resource::<super::components::RoomTaggedPlacements>()?
+            .poses
+            .get(&entity)
+    }
+
     pub(super) fn ecs_forward(&self, entity: u32) -> Option<[f64; 3]> {
+        if let Some(body) = super::dynamic_definitions::get(self.world, entity) {
+            return Some(body.forward());
+        }
+        if let Some(anchor) = self.tagged_pose(entity) {
+            return anchor.forward;
+        }
         if self.npc_pair().is_some() {
             return self.npc_forward(entity);
         }
@@ -709,6 +747,9 @@ impl RoomScriptWorld<'_> {
         entity: u32,
         hardpoint: u64,
     ) -> Option<[f64; 3]> {
+        if let Some(body) = super::dynamic_definitions::get(self.world, entity) {
+            return body.hardpoint(hardpoint);
+        }
         let sub = self.subject_comp()?;
         if entity != sub.entity {
             return self.spatial_frame()?.actor_hardpoint_position(

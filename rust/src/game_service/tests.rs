@@ -1,13 +1,16 @@
 use super::*;
 
+mod assembly_controller;
 mod benchmark;
 mod bot_replacement;
 mod combat_audio;
 mod death_notice;
+mod encounter_room;
 pub(crate) mod harness;
 mod isolation;
 mod junkenstein_validation;
 mod npc_fire;
+mod placed_voice;
 mod playtest_audit;
 mod same_schedule;
 mod world_harness;

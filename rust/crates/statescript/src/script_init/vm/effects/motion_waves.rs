@@ -1,6 +1,84 @@
 use super::*;
+use crate::script_init::RailArrival;
 
 impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
+    pub(in crate::script_init) fn rail_arrival(
+        &mut self,
+        command: Site,
+        arrival: RailArrival,
+    ) -> Result<bool, InitFault> {
+        let snapshot = &self.machine.snapshot;
+        if snapshot.entity != command.entity
+            || snapshot
+                .instances
+                .get(&command.instance)
+                .map(|root| root.graph)
+                != Some(command.graph)
+            || !script_expr::valid_entity(arrival.target)
+            || !(0.0..=1.0).contains(&arrival.progress)
+        {
+            return Ok(false);
+        }
+        let id = command.instance;
+        let Some(node) = command.node.and_then(|pos| self.graph(id).node(pos)) else {
+            return Ok(false);
+        };
+        let Some(raw) = node.state else {
+            return Ok(false);
+        };
+        let key = StateKey { instance: id, raw };
+        if !self.state(key).is_some_and(|state| {
+            state.active && !state.ending && state.kind == StateKind::RailDrive
+        }) {
+            return Ok(false);
+        }
+
+        for (binding, value) in [
+            ("m_A3D27CCA", Value::Float(arrival.progress)),
+            ("m_330800D9", Value::Entity(arrival.target)),
+        ] {
+            if let Ok(Some(output)) = script_expr::lvalue(field(&node.fields, binding)) {
+                self.write(source_key(id, output), value)?;
+            }
+        }
+        self.follow(id, node, "m_625C2727", Some(key), 0)?;
+        if arrival.finished {
+            self.end(key, true, 0)?;
+        }
+        Ok(true)
+    }
+
+    pub(in crate::script_init) fn refresh_rail_speed(&mut self, key: StateKey, node: &Node) {
+        let speed = self
+            .evaluate(
+                key.instance,
+                node,
+                field(&node.fields, "m_speed"),
+                Some(key),
+            )
+            .and_then(pool_number)
+            .filter(|speed| speed.is_finite());
+        if speed.is_none() {
+            self.report(
+                self.site(key.instance, node),
+                Issue::UnsupportedField("rail speed"),
+            );
+        }
+        self.publish_rail_speed(key, node, speed);
+    }
+
+    pub(in crate::script_init) fn publish_rail_speed(
+        &mut self,
+        key: StateKey,
+        node: &Node,
+        speed: Option<f64>,
+    ) {
+        let site = self.site(key.instance, node);
+        if !self.world.set_rail_speed(site, self.machine.now_ms, speed) {
+            self.report(site, Issue::UnsupportedField("rail speed command"));
+        }
+    }
+
     pub(in crate::script_init) fn refresh_movement_modifier(
         &mut self,
         key: StateKey,
@@ -936,12 +1014,47 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
     ) -> Result<(), InitFault> {
         let id = key.instance;
         let site = self.site(id, node);
+        let entity_sample = self.world.entity_array_sample(site, self.machine.now_ms);
+        if entity_sample == Some(false) {
+            return Ok(());
+        }
         let Ok(Some(output)) = script_expr::lvalue(field(&node.fields, "m_F2805C84")) else {
             return Ok(());
         };
-        let source = self
-            .evaluate(id, node, field(&node.fields, "m_814F8EC3"), Some(key))
-            .unwrap_or(Value::Null);
+        let input = field(&node.fields, "m_814F8EC3");
+        let placement_collection = self.world.samples_room_publications()
+            && script_expr::native_fields(
+                input,
+                &["m_filter", "m_9C7BD8B8", "m_B486603E", "m_8B2A4DF3"],
+            )
+            && field(input, "$").as_str() == Some("STU_EB216A0B")
+            && ["m_filter", "m_B486603E", "m_8B2A4DF3"]
+                .iter()
+                .all(|name| field(input, name).is_null());
+        let source = if placement_collection {
+            let operand = field(input, "m_9C7BD8B8");
+            let mut entities = Vec::new();
+            if let Some(Value::Array(tags)) = self.evaluate(id, node, operand, Some(key)) {
+                let mut seen = std::collections::BTreeSet::new();
+                for tag in tags {
+                    if let Value::Asset(tag) = tag {
+                        if let Some(targets) = self.world.tagged_placements(site, tag) {
+                            entities.extend(
+                                targets
+                                    .iter()
+                                    .copied()
+                                    .filter(|entity| seen.insert(*entity))
+                                    .map(Value::Entity),
+                            );
+                        }
+                    }
+                }
+            }
+            Value::Array(entities)
+        } else {
+            self.evaluate(id, node, input, Some(key))
+                .unwrap_or(Value::Null)
+        };
         let items = match source {
             Value::Array(items) => items,
             Value::Null => Vec::new(),
@@ -957,12 +1070,49 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         };
         let team_mode = filter.get("m_66747E7D").and_then(Json::as_u64).unwrap_or(0);
         let hostile_flag = filter.get("m_89831602").and_then(Json::as_u64).unwrap_or(0);
+        let required = field(filter, "m_9C7BD8B8");
+        let placement_filter = self.world.samples_room_publications() && !required.is_null();
+        let tag = if placement_filter {
+            match self.evaluate(id, node, required, Some(key)) {
+                Some(Value::Asset(tag)) if tag >> 48 == 0x0d60 => Some(tag),
+                _ => None,
+            }
+        } else {
+            None
+        };
         let own_team = self.world.entity_team(site, site.entity);
+        let masks = script_expr::entity_masks(filter);
+        let condition = field(filter, "m_condition");
         let mut filtered = Vec::with_capacity(items.len());
         for item in items {
             let keep = match item {
                 Value::Entity(entity) if script_expr::valid_entity(entity) => {
-                    if !self.world.entity_alive(site, entity) {
+                    if placement_collection {
+                        true
+                    } else if placement_filter {
+                        tag.is_some_and(|tag| {
+                            self.world.has_target_tag(site, entity, tag) == Some(true)
+                        })
+                    } else if entity_sample == Some(true) {
+                        self.spend("entity array candidate")?;
+                        let matches_masks = self
+                            .world
+                            .entity_filter_flags(site, entity)
+                            .is_some_and(|flags| {
+                                masks.is_some_and(|masks| {
+                                    script_expr::matches_entity_masks(masks, flags)
+                                })
+                            });
+                        matches_masks
+                            && (condition.is_null() || {
+                                let previous = self.parameters.replace(Arc::new(Variables::from(
+                                    [(8, Value::Entity(entity))],
+                                )));
+                                let result = self.evaluate(id, node, condition, Some(key));
+                                self.parameters = previous;
+                                result.is_some_and(|value| truthy(&value))
+                            })
+                    } else if !self.world.entity_alive(site, entity) {
                         false
                     } else {
                         let target_team = self.world.entity_team(site, entity);
@@ -1114,119 +1264,6 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                 if let Some(pt) = contact.point {
                     self.write(source_key(id, pt_var), Value::Vector(pt))?;
                 }
-            }
-        }
-        Ok(())
-    }
-
-    #[inline(never)]
-    pub(in crate::script_init) fn refresh_target_aura(
-        &mut self,
-        key: StateKey,
-        node: &Node,
-        elapsed_ms: u64,
-    ) -> Result<(), InitFault> {
-        let id = key.instance;
-        let site = self.site(id, node);
-        // a target subscript is a lifetime-bound recipient graph, not a child
-        // running on the caster. keep its typed graph identity through the host.
-        let effect = if node.class == "STU_CB4905E9" {
-            asset_guid(field(field(&node.fields, "m_script"), "m_graph")).or_else(|| {
-                asset_guid(field(
-                    field(field(&node.fields, "m_69F4B52C"), "m_6525E98B"),
-                    "m_graph",
-                ))
-            })
-        } else {
-            asset_guid(field(field(&node.fields, "m_A76A8CF6"), "m_A76A8CF6"))
-        }
-        .unwrap_or(0);
-        if let Some(state) = self.state_mut(key) {
-            state.kind = StateKind::TargetAura { effect };
-        }
-        let target_field = field(&node.fields, "m_targets");
-        let target_val = if target_field.is_null() {
-            Value::Entity(site.entity)
-        } else {
-            self.evaluate(id, node, target_field, None)
-                .unwrap_or(Value::Null)
-        };
-        let mut targets = Vec::new();
-        match target_val {
-            Value::Entity(e) if script_expr::valid_entity(e) => targets.push(e),
-            Value::Array(items) => {
-                for item in items {
-                    if let Value::Entity(e) = item {
-                        if script_expr::valid_entity(e) {
-                            targets.push(e);
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
-        let mut parameters = Variables::new();
-        let mut param = None;
-        for (index, row) in array_field(&node.fields, "m_params").iter().enumerate() {
-            let Some(value) = self.evaluate(id, node, field(row, "m_value"), None) else {
-                continue;
-            };
-            if index == 0 {
-                param = pool_number(value.clone()).filter(|v| v.is_finite());
-            }
-            if let Some(identifier) = asset_guid(field(row, "m_B5051BCE")) {
-                parameters.insert(u32::from(identifier as u16), value);
-            }
-        }
-        let _ = self
-            .world
-            .set_target_aura(site, &targets, effect, param, &parameters, elapsed_ms);
-        Ok(())
-    }
-
-    #[inline(never)]
-    pub(in crate::script_init) fn begin_target_subscript(
-        &mut self,
-        key: StateKey,
-        node: &Node,
-    ) -> Result<(), InitFault> {
-        let id = key.instance;
-        if !field(&node.fields, "m_targets").is_null() {
-            self.refresh_target_aura(key, node, 0)?;
-            self.register_tick(key, self.machine.now_ms);
-            return Ok(());
-        }
-        let graph_guid =
-            asset_guid(field(field(&node.fields, "m_script"), "m_graph")).or_else(|| {
-                asset_guid(field(
-                    field(field(&node.fields, "m_69F4B52C"), "m_6525E98B"),
-                    "m_graph",
-                ))
-            });
-        let Some(guid) = graph_guid else {
-            return Ok(());
-        };
-        let graph = u32::from(guid as u16);
-        if self.graphs.graph(graph).is_none() {
-            return Ok(());
-        }
-        let scope = self.instance_scope(id);
-        let Ok(child) = self.machine.next_instance_id(scope.is_isolated()) else {
-            return Ok(());
-        };
-        if self
-            .create(
-                child,
-                graph,
-                Some((id, key.raw)),
-                Variables::new(),
-                crate::script_init::Startup::Ordinary,
-                scope,
-            )
-            .is_ok()
-        {
-            if let Some(state) = self.state_mut(key) {
-                state.kind = StateKind::TargetSubScript { child: Some(child) };
             }
         }
         Ok(())

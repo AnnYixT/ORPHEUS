@@ -18,6 +18,19 @@ pub struct ProjectileDefinition {
     pub raycast_receiver: Option<RaycastReceiver>,
 }
 
+/// Authored configuration for a model with a single root-attached rigid sphere.
+#[derive(Debug, Deserialize)]
+pub struct RigidSphere {
+    pub model: u64,
+    pub contact_set: Option<u64>,
+    pub collision_mask: u16,
+    pub center: [f64; 3],
+    pub radius: f64,
+    /// Raw holder values keyed by their STU field hash.
+    pub holder: BTreeMap<String, f64>,
+    pub root_hardpoints: BTreeMap<u64, [f64; 3]>,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct Body {
     pub hero: Option<String>,
@@ -55,6 +68,8 @@ pub struct Body {
     /// Native model receiver geometry, independent of health and script roots.
     #[serde(default)]
     pub raycast_receiver: Option<RaycastReceiver>,
+    #[serde(default)]
+    pub rigid_sphere: Option<RigidSphere>,
     #[serde(default, deserialize_with = "body_model_hardpoints")]
     model_hardpoints: ModelHardpointsBySkin,
 }
@@ -82,6 +97,7 @@ impl Body {
 pub enum ModeValue {
     Bool(bool),
     Integer(i64),
+    Float(u32),
     Asset(u64),
 }
 
@@ -537,6 +553,8 @@ pub(super) struct Bundle {
     #[serde(default)]
     mode_variables: BTreeMap<String, BTreeMap<u32, Value>>,
     #[serde(default)]
+    preset_mode_variables: BTreeMap<String, BTreeMap<String, BTreeMap<u32, Value>>>,
+    #[serde(default)]
     mode_scripts: BTreeMap<String, ModeScripts>,
     #[serde(default)]
     mode_rulesets: ModeRulesets,
@@ -544,6 +562,10 @@ pub(super) struct Bundle {
     hero_ruleset_defaults: HeroRulesetDefaults,
     #[serde(default)]
     static_ray_profiles: BTreeMap<String, u16>,
+    #[serde(default)]
+    static_sight_masks: BTreeMap<String, u16>,
+    #[serde(default)]
+    ray_receiver_catalog: ray_receivers::RawRayReceiverCatalog,
     #[serde(default)]
     junkenstein: EnemyCatalog,
     missing: Vec<u32>,
@@ -757,13 +779,17 @@ pub struct GraphStoreInner {
     pub(super) entity_mirror_components: BTreeMap<u64, (bool, bool)>,
     pub(super) entity_component_flags: BTreeMap<u64, EntityCreateComponents>,
     pub(super) mode_variables: BTreeMap<u64, BTreeMap<u32, ModeValue>>,
+    pub(super) preset_mode_variables: BTreeMap<u64, BTreeMap<u64, BTreeMap<u32, ModeValue>>>,
     pub(super) mode_scripts: BTreeMap<u64, ModeScripts>,
     pub(super) mode_rulesets: ModeRulesets,
     pub(super) hero_ruleset_defaults: HeroRulesetDefaults,
     pub(super) static_ray_profiles: BTreeMap<u64, u16>,
+    pub(super) static_sight_masks: BTreeMap<u64, u16>,
+    ray_receiver_catalog: ray_receivers::RayReceiverCatalog,
     pub(super) enemies: EnemyCatalog,
     pub(super) missing: Vec<u32>,
 }
 
 mod catalog;
+mod ray_receivers;
 pub use catalog::*;

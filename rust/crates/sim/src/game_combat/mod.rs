@@ -84,6 +84,10 @@ pub enum CombatError {
     Collision(#[from] IndexError),
     #[error("objective contact layer: {0}")]
     ObjectiveContacts(#[source] io::Error),
+    #[error("timed objective script: {0}")]
+    TimedObjectiveScript(#[source] io::Error),
+    #[error("Control HUD script: {0}")]
+    ControlHudScript(#[source] io::Error),
     #[error("gate {wire:08X} references missing ECS component {entity:?}")]
     MissingGate { wire: u32, entity: Entity },
     #[error("gate index {wire:08X} references gate with wire ID {actual:08X}")]
@@ -96,6 +100,12 @@ pub enum CombatError {
     EncounterAlreadyRegistered,
     #[error("encounter requires a registered Junkenstein gate")]
     MissingEncounterGate,
+    #[error("room membership StateScript: {0}")]
+    RoomMembership(#[source] crate::script_init::InitFault),
+    #[error("rigid entity StateScript: {0}")]
+    DefinitionScript(String),
+    #[error("placed entity StateScript: {0}")]
+    PlacementScript(#[source] crate::script_init::InitFault),
     #[error("invalid Junkenstein gate definition: {0}")]
     InvalidGate(&'static str),
     #[error("invalid Junkenstein encounter state: {0}")]
@@ -249,16 +259,6 @@ pub(crate) use ecs_components::*;
 pub(crate) use ecs_resources::*;
 pub(crate) use ecs_world_ops::*;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct HealthPackVisual {
-    pub mega: bool,
-    pub ready: bool,
-    pub picker: u32,
-    pub generation: u8,
-    pub cooldown_secs: f64,
-    pub remaining_ms: u32,
-}
-
 #[derive(Clone, Copy)]
 pub struct ShotContext {
     pub team: u8,
@@ -299,7 +299,9 @@ pub struct SeatedBotInfo {
     pub name: String,
 }
 
+pub(crate) mod definition_messages;
 mod deployables;
+pub(crate) mod dynamic_definitions;
 pub(crate) use deployables::{extract_play_script_stun_ticks, next_pet_wire_id};
 mod encounter;
 mod enemy;
@@ -312,6 +314,9 @@ pub mod mine_room;
 #[cfg(feature = "lua-mods")]
 mod mod_bridge;
 mod movement;
+pub(crate) mod placed_messages;
+mod placed_pickups;
+mod placed_voice;
 mod workshop_bridge;
 pub(crate) use movement::MovementContactFrame;
 mod observed_projectiles;
@@ -368,7 +373,7 @@ pub enum FlightOutcome {
     Handoff(ProjectileToken, u32),
 }
 
-/// One room frame's living candidates, optional body facts and static collision view.
+/// One room frame's living candidates, optional body facts and collision views.
 #[derive(Clone)]
 pub struct RoomSpatialFrame {
     candidates: Vec<SpatialCandidate>,
@@ -381,10 +386,12 @@ pub struct RoomSpatialFrame {
     persistent_messages: Vec<crate::script_init::PersistentMessageSender>,
     ground: Arc<CollisionScene>,
     breakables: Option<Arc<crate::collision_scene::BreakableState>>,
+    // Sight queries stay on the captured state. Combat may mutate the live breakables.
+    sight_breakables: Option<Arc<crate::collision_scene::BreakableState>>,
+    sight_receivers: Vec<deployables::BarrierProbeEntry>,
     actor_voice: Option<Arc<ActorVoiceCatalog>>,
     map_guid: Option<u64>,
     retired: Arc<std::collections::BTreeSet<u32>>,
-    #[cfg(any(test, feature = "inspector", feature = "test-support"))]
     captured_tick: u32,
     #[cfg(any(test, feature = "inspector", feature = "test-support"))]
     debug_rays: Arc<crate::game_debug::DebugRayHistory>,

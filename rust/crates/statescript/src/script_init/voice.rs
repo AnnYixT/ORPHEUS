@@ -432,6 +432,11 @@ impl InstanceContext<'_> {
 }
 
 impl Context for InstanceContext<'_> {
+    fn viewer_team(&mut self) -> Option<i8> {
+        self.read_native = true;
+        self.world.viewer_team(self.site)
+    }
+
     fn strict(&self) -> bool {
         self.machine.strict
     }
@@ -514,6 +519,18 @@ impl Context for InstanceContext<'_> {
         }
     }
 
+    fn ruleset_present(&mut self, id: u32) -> Option<bool> {
+        if !matches!(self.read(VarKey::Entity(id)), Value::Null) {
+            return Some(true);
+        }
+        self.read_native = true;
+        self.world.ruleset_present(id)
+    }
+
+    fn entity_ruleset(&mut self, entity: u32, id: u32) -> Option<Value> {
+        self.world.entity_ruleset(entity, id)
+    }
+
     fn position(&mut self, entity: u32) -> Option<[f64; 3]> {
         self.world.position(entity)
     }
@@ -547,6 +564,16 @@ impl Context for InstanceContext<'_> {
     fn authored_position(&mut self, entity: u32) -> Option<[f64; 3]> {
         self.read_native = true;
         self.world.authored_position(entity)
+    }
+
+    fn body_hardpoint_position(&mut self, entity: u32, hardpoint: u64) -> Option<[f64; 3]> {
+        self.read_native = true;
+        self.world.placement_hardpoint_position(entity, hardpoint)
+    }
+
+    fn point_in_placement_area(&mut self, area: u32, point: [f64; 3]) -> Option<bool> {
+        self.read_native = true;
+        self.world.point_in_placement_area(area, point)
     }
 
     fn authored_forward(&mut self, entity: u32) -> Option<[f64; 3]> {
@@ -646,12 +673,28 @@ impl Context for InstanceContext<'_> {
         self.read_native = true;
         self.world.combat_targets(self.site, config)
     }
+    fn live_tag_targets(&mut self, tag: u64) -> Option<Vec<u32>> {
+        let targets = self.world.live_tag_targets(self.site, tag)?;
+        self.read_native = true;
+        Some(targets)
+    }
+
     fn static_target(&mut self, tag: u64) -> Option<u32> {
         self.world.static_target(tag)
     }
 
     fn random_u64(&mut self) -> Option<u64> {
         Some(self.machine.random_u64())
+    }
+
+    fn fixed_random_index(&mut self) -> Option<i64> {
+        self.read_native = true;
+        self.world.fixed_random_index(self.site)
+    }
+
+    fn fixed_random(&mut self, index: i64, low: i32, high: i32) -> Option<i32> {
+        self.read_native = true;
+        self.world.fixed_random(self.site, index, low, high)
     }
 
     fn body_scale(&mut self, entity: u32) -> Option<f64> {
@@ -802,6 +845,16 @@ impl Context for InstanceContext<'_> {
     fn body_on_fire(&mut self, entity: u32) -> Option<OnFire> {
         self.read_native = true;
         self.world.body_on_fire(self.site, entity)
+    }
+
+    fn has_loaded_players(&mut self) -> Option<bool> {
+        self.read_native = true;
+        self.world.has_loaded_players()
+    }
+
+    fn team_slots(&mut self, team: u8) -> Option<(usize, usize)> {
+        self.read_native = true;
+        self.world.team_slots(team)
     }
 
     fn team_members(&mut self, team: u8) -> Option<u32> {

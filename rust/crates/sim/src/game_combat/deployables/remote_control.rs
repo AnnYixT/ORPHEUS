@@ -129,10 +129,7 @@ impl RoomSimulation {
                     p.velocity = pose.velocity;
                 }
                 if fault.is_none() {
-                    let mut world = RoomScriptWorld {
-                        world: &mut self.world,
-                        subject: ecs_entity,
-                    };
+                    let mut world = RoomScriptWorld::new(&mut self.world, ecs_entity);
                     fault = component.advance_command(command, &mut world).err();
                 }
             },

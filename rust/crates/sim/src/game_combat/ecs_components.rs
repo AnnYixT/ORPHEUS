@@ -113,19 +113,6 @@ pub(crate) struct SoulAnchorComponent {
     pub(crate) expires_tick: u32,
 }
 
-/// Map health pack entity spawned from `MapEnvironment::health_packs()`.
-#[derive(Component, Clone, Copy, Debug)]
-pub(crate) struct HealthPackComponent {
-    pub(crate) index: usize,
-    pub(crate) position: Vec3,
-    pub(crate) ready_at_tick: u32,
-    pub(crate) hacked_by: Option<(u8, u32)>,
-    pub(crate) last_picker: u32,
-    pub(crate) generation: u8,
-    pub(crate) was_cooling_down: bool,
-    pub(crate) cooldown_ticks: u32,
-}
-
 impl super::RoomSimulation {
     pub(crate) fn spawn_soul_anchor(
         &mut self,

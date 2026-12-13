@@ -300,7 +300,10 @@ impl RoomScriptWorld<'_> {
                 filter,
             );
         }
-        None
+        if angle < 359.999 {
+            return None;
+        }
+        self.placed_radius_targets(site, origin, offset, radius, visible)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -327,11 +330,39 @@ impl RoomScriptWorld<'_> {
                 filter,
             );
         }
+        if self.publication_subject().is_some() {
+            // A static placement supplies a pivot but has no sweep pose.
+            if end_offset.is_some() || (local_space && start_offset != [0.0; 3]) {
+                return None;
+            }
+            return self.placed_radius_targets(site, origin, start_offset, radius, visible);
+        }
         Some(
             self.ecs_tracked_targets(site, origin, start_offset, radius, filter)?
                 .into_iter()
                 .map(TrackedTarget::from)
                 .collect(),
+        )
+    }
+
+    fn placed_radius_targets(
+        &self,
+        site: Site,
+        origin: u32,
+        offset: [f64; 3],
+        radius: f64,
+        visible: bool,
+    ) -> Option<Vec<TrackedTarget>> {
+        let subject = self.publication_subject()?;
+        if site.entity != subject.wire || origin != subject.wire {
+            return None;
+        }
+        let pivot = subject.position?;
+        let center = std::array::from_fn(|axis| pivot[axis] + offset[axis]);
+        // The VM applies its own entity masks and condition to these samples.
+        Some(
+            self.spatial_frame()?
+                .placed_radius_targets(center, radius, visible),
         )
     }
 

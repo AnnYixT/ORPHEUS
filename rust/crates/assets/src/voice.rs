@@ -31,6 +31,13 @@ const STU_CRITERIA_STATESCRIPT: u32 = 0xD036_4821;
 const STU_CRITERIA_ON_MAP: u32 = 0xE9DB_72FF;
 const STU_CRITERIA_WRAPPER: u32 = 0x32A1_9631;
 
+pub(crate) fn entity_voice_set(asset: &Asset) -> Option<u64> {
+    let set = asset
+        .instance(STU_VOICE_SET_COMPONENT)?
+        .guid("m_voiceDefinition");
+    (guid_type(set) == VOICE_SET_TYPE).then_some(set)
+}
+
 const CHUNKED_MAGIC: u32 = 0xF123_456F;
 const CHUNK_SERIALIZATION_TAG: u16 = 0xC65C;
 /// `"ECVS"` reversed in little-endian (`teChunkedData` reverses chunk ID bytes).
@@ -122,9 +129,7 @@ pub fn derive(install: &Install, _out: &Path) -> Result<Vec<Output>> {
         .into_iter()
         .filter_map(|(entity, result)| {
             let asset = result.ok()?;
-            let comp = asset.instance(STU_VOICE_SET_COMPONENT)?;
-            let set = comp.guid("m_voiceDefinition");
-            (set != 0).then_some((entity, set))
+            Some((entity, entity_voice_set(&asset)?))
         })
         .collect();
     let mut heroes: BTreeMap<String, String> = BTreeMap::new();

@@ -21,7 +21,7 @@ use crate::{
         Fields,
         Value::{self, Array, Float64, Signed, Struct, Unsigned},
     },
-    lobby_clock::{DAY, stu_datetime},
+    lobby_clock::{DAY, FIRST_STU_SECOND, stu_datetime},
     lobby_transport::LobbyMessage,
     retail_templates::{IN_CONNECT, RetailTemplates},
 };
@@ -37,6 +37,7 @@ const RESOURCE_KEY_BASE: u64 = 0x0f10_0000_0000_0000;
 const MAP_BASE: u64 = 0x0800_0000_0000_0000;
 const CHALLENGE_WINS_STAT: u64 = 0x0860_0000_0000_073f;
 const CHALLENGE_TIER_WINS: u64 = 9;
+const ANNIVERSARY: u16 = 0x118;
 const KEY_LENGTH: usize = 16;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -95,7 +96,7 @@ fn preset(name: &str) -> Option<Event> {
         "lunar" => Event::seasonal(0x105, 0x188, 0x237c, 4, &[0x0d5a, 0x4f50]),
         "halloween" => Event::seasonal(0xfb, 0x181, 0x212e, 2, &[0x0c23]),
         "winter" => Event::seasonal(0xff, 0x185, 0x2168, 3, &[0x0d0b]),
-        "anniversary" => Event::seasonal(0x118, 0x198, 0x2428, 6, &[0x0ec3]),
+        "anniversary" => Event::seasonal(ANNIVERSARY, 0x198, 0x2428, 6, &[0x0ec3]),
         "anniversary_remix_1" => Event::seasonal(0x10e, 0x196, 0x2428, 6, &[0x0ec3]),
         "anniversary_remix_2" => Event::seasonal(0x112, 0x197, 0x2428, 6, &[0x0ec3]),
         "summer" => Event::seasonal(0xeb, 0x178, 0x212f, 1, &[0x0b2f]),
@@ -248,16 +249,26 @@ impl Celebrations {
         items: &ItemDb,
         now: u64,
     ) -> io::Result<[LobbyMessage; 3]> {
-        let events = active_events(&profile.events)?;
+        self.login_messages_for_events(profile, &profile.events, items, now)
+    }
+
+    pub(crate) fn login_messages_for_events(
+        &self,
+        profile: &Profile,
+        events: &[String],
+        items: &ItemDb,
+        now: u64,
+    ) -> io::Result<[LobbyMessage; 3]> {
+        let events = active_events(events)?;
         let challenge = challenge(&profile.challenge, items);
         let keys = self.content_keys(&events, challenge.as_ref());
         let mut records = events
             .iter()
-            .map(|&event| self.record_fields(event, now).map(Struct))
+            .map(|&event| self.dated_record(event, now).map(Struct))
             .collect::<io::Result<Vec<_>>>()?;
         let mut progress = Vec::new();
         if let Some(challenge) = challenge {
-            let mut record = self.record_fields(challenge.event, now)?;
+            let mut record = self.dated_record(challenge.event, now)?;
             let tiers = challenge
                 .rewards
                 .into_iter()
@@ -276,6 +287,15 @@ impl Celebrations {
                 (0, Unsigned(challenge.event.guid())),
                 (8, Float64(profile.challenge_wins as f64)),
             ])));
+        }
+        // The 104319 custom-mode catalog checks this celebration by GUID.
+        // Send its availability in the login records independently of Arcade scheduling.
+        if !events.iter().any(|event| event.celebration == ANNIVERSARY) {
+            records.push(Struct(self.record_fields(
+                Event::new(ANNIVERSARY),
+                FIRST_STU_SECOND,
+                u64::from(u32::MAX),
+            )?));
         }
         Ok([
             (IN_CONNECT, CONTENT_KEYS, keys),
@@ -318,7 +338,17 @@ impl Celebrations {
         ])
     }
 
-    fn record_fields(&self, event: Event, now: u64) -> io::Result<Fields> {
+    fn dated_record(&self, event: Event, now: u64) -> io::Result<Fields> {
+        let start = now
+            .checked_sub(2 * DAY)
+            .ok_or_else(|| invalid("invalid celebration start date"))?;
+        let stop = now
+            .checked_add(365 * DAY)
+            .ok_or_else(|| invalid("invalid celebration end date"))?;
+        self.record_fields(event, start, stop)
+    }
+
+    fn record_fields(&self, event: Event, start: u64, stop: u64) -> io::Result<Fields> {
         let key = u64::from(event.key);
         let (key_name, key_guid) = if key == 0 {
             (0, 0)
@@ -337,6 +367,7 @@ impl Celebrations {
         let swaps = self
             .map_swaps
             .get(&kind)
+            .filter(|_| kind != 0)
             .into_iter()
             .flatten()
             .map(|&(base, variant)| {
@@ -348,12 +379,6 @@ impl Celebrations {
             .iter()
             .map(|&guid| Unsigned(UNLOCK_BASE | u64::from(guid)))
             .collect();
-        let start = now
-            .checked_sub(2 * DAY)
-            .ok_or_else(|| invalid("invalid celebration start date"))?;
-        let stop = now
-            .checked_add(365 * DAY)
-            .ok_or_else(|| invalid("invalid celebration end date"))?;
         Ok(Fields::from([
             (0, Array(swaps)),
             (0x18, Array(Vec::new())),
@@ -626,8 +651,8 @@ mod tests {
                 .iter()
                 .map(|record| as_struct(record)[&0x40].clone())
                 .collect::<Vec<_>>(),
-            [0x105, 0x105, 0x125, 0x123, 0x123, 0xfb, 0x119]
-                .map(|id| Unsigned(CELEBRATION_BASE | id))
+            [0x105, 0x105, 0x125, 0x123, 0x123, 0xfb, 0x119, ANNIVERSARY]
+                .map(|id| Unsigned(Event::new(id).guid()))
         );
         let lunar = as_struct(&records[0]);
         assert_eq!(lunar[&0x30], Unsigned(0xa1));
@@ -678,8 +703,75 @@ mod tests {
         items.unlocks.swap_remove(&TRACER_REWARDS[2]);
         let [_, (_, _, records), (_, _, progress)] =
             celebrations.login_messages(&profile, &items, now).unwrap();
-        assert_eq!(as_array(&records[&0x78]).len(), 6);
+        assert_eq!(as_array(&records[&0x78]).len(), 7);
         assert!(as_array(&progress[&0x78]).is_empty());
+    }
+
+    #[test]
+    fn seasonal_custom_presets_have_an_anniversary_record_on_login() {
+        #[derive(Deserialize)]
+        struct Case {
+            date: String,
+            events: Vec<String>,
+            anniversary_source: AnniversarySource,
+        }
+        #[derive(Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        enum AnniversarySource {
+            Availability,
+            Seasonal,
+            Raw,
+        }
+        #[derive(Deserialize)]
+        struct Contract {
+            cases: Vec<Case>,
+        }
+
+        let contract: Contract = serde_json::from_str(include_str!(
+            "../../../../fixtures/behavior/custom-preset-availability-v1.json"
+        ))
+        .unwrap();
+        let celebrations = fixture();
+        let items = ItemDb::default();
+        for case in contract.cases {
+            let now = server_time(&case.date, 0).unwrap();
+            let profile = Profile {
+                events: case.events,
+                ..Profile::default()
+            };
+            let [_, (_, _, records), (_, _, progress)] =
+                celebrations.login_messages(&profile, &items, now).unwrap();
+            let records = as_array(&records[&0x78]);
+            let passive = matches!(case.anniversary_source, AnniversarySource::Availability);
+            assert_eq!(records.len(), profile.events.len() + usize::from(passive));
+            let mut anniversary = records
+                .iter()
+                .map(as_struct)
+                .filter(|record| record[&0x40] == Unsigned(Event::new(ANNIVERSARY).guid()));
+            let record = anniversary.next().unwrap();
+            assert!(anniversary.next().is_none());
+            let dates = if passive {
+                (FIRST_STU_SECOND, u64::from(u32::MAX))
+            } else {
+                (now - 2 * DAY, now + 365 * DAY)
+            };
+            assert_eq!(record[&0x48], date(dates.0).unwrap());
+            assert_eq!(record[&0x50], date(dates.1).unwrap());
+            if matches!(case.anniversary_source, AnniversarySource::Seasonal) {
+                assert_eq!(record[&0x70], Unsigned(CELEBRATION_TYPE_BASE | 0x2428));
+                assert_eq!(record[&0xb0], Signed(6));
+                assert_eq!(record[&0x58], Array(vec![Unsigned(UNLOCK_BASE | 0x0ec3)]));
+            } else {
+                for field in [0, 0x18, 0x58, 0x80, 0x98] {
+                    assert!(as_array(&record[&field]).is_empty());
+                }
+                for field in [0x30, 0x38, 0x70, 0x78] {
+                    assert_eq!(record[&field], Unsigned(0));
+                }
+                assert_eq!(record[&0xb0], Signed(-1));
+            }
+            assert!(as_array(&progress[&0x78]).is_empty());
+        }
     }
 
     #[test]
@@ -760,12 +852,28 @@ mod tests {
         ] {
             let now = server_time(&profile.server_date, 0).unwrap();
             let mut digest = Sha256::new();
-            for ((crc, id, fields), length) in celebrations
+            let has_anniversary = active_events(&profile.events)
+                .unwrap()
+                .iter()
+                .any(|event| event.celebration == ANNIVERSARY);
+            for ((crc, id, mut fields), length) in celebrations
                 .login_messages(&profile, &items, now)
                 .unwrap()
                 .into_iter()
                 .zip(lengths)
             {
+                if id == CELEBRATIONS && !has_anniversary {
+                    schemas.encode(crc, id, &fields).unwrap();
+                    // The pinned Python response predates custom preset availability.
+                    let Some(Array(records)) = fields.get_mut(&0x78) else {
+                        panic!("expected celebration records");
+                    };
+                    let record = records.pop().unwrap();
+                    assert_eq!(
+                        as_struct(&record)[&0x40],
+                        Unsigned(Event::new(ANNIVERSARY).guid())
+                    );
+                }
                 let body = schemas.encode(crc, id, &fields).unwrap();
                 if templates.messages().len() == 70 {
                     assert_eq!(body.len(), length);

@@ -109,7 +109,7 @@ fn handle_career_profile(ctx: &mut LobbyCtx<'_, '_>, m: &LobbyMessage) -> Result
             let profile = ctx.login.account.profile();
             ctx.lobby
                 .arcade
-                .state(&profile, ctx.lobby.ranked.season(&profile), now_secs)?
+                .state_for_events(ctx.events, ctx.lobby.ranked.season(&profile), now_secs)?
                 .competitive_cards
         };
         for message in career.reply(
@@ -236,6 +236,7 @@ fn handle_matchmake_queue(ctx: &mut LobbyCtx<'_, '_>, m: &LobbyMessage) -> Resul
             card,
             key,
             wall_time: ctx.wall_time,
+            events: ctx.events,
         },
         |message| ctx.session.send(message),
     )?;

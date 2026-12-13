@@ -163,6 +163,55 @@ impl RoomSimulation {
         }
     }
 
+    /// Settle effects from a room script, using the sampled target generation.
+    pub(crate) fn settle_placement_requests(
+        &mut self,
+        source: u32,
+        requests: Vec<RoomScriptRequest>,
+        tick: u32,
+        now: Duration,
+    ) -> Result<bool, CombatError> {
+        let mut healed = false;
+        for request in requests {
+            if !self.room_body_generation_current(request.wire, request.entity) {
+                continue;
+            }
+            match request.effect {
+                ScriptEffect::Health(effect @ HealthEffect::Heal(_), ..) => {
+                    let death = Death {
+                        time: now.as_secs_f64(),
+                        frame: tick,
+                        killer: 0,
+                    };
+                    healed |= self
+                        .apply_health(request.wire, effect, death, now, None)?
+                        .is_some_and(|outcome| outcome.delta > 0.0);
+                }
+                ScriptEffect::Message(message) => {
+                    if let Some(mut player) = self.world.get_mut::<PlayerBodyState>(request.entity)
+                    {
+                        if player.alive() {
+                            if let Some(runtime) = &mut player.runtime {
+                                let _ =
+                                    runtime.receive_authored_room_message(source, message, None);
+                            }
+                        }
+                    } else {
+                        self.route_room_message(
+                            request.wire,
+                            request.entity,
+                            source,
+                            message,
+                            false,
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(healed)
+    }
+
     #[cfg(test)]
     pub(crate) fn settle_test_script_requests(
         &mut self,
@@ -216,7 +265,11 @@ impl RoomSimulation {
                         .clear(token);
                 }
             }
-            ScriptEffect::Health(effect, tags) => {
+            ScriptEffect::Health(effect, tags, scene_source) => {
+                let death = Death {
+                    killer: scene_source.unwrap_or(source.wire),
+                    ..death
+                };
                 let is_heal = matches!(effect, HealthEffect::Heal(_));
                 let impact = match effect {
                     HealthEffect::Damage(damage) | HealthEffect::Heal(damage)
@@ -240,7 +293,7 @@ impl RoomSimulation {
                     self.apply_health(request.wire, effect, death, now, impact.as_ref())?
                 {
                     if is_heal && outcome.delta > 0.0 {
-                        self.deliver_applied_heal(source.wire, request.wire, outcome.delta);
+                        self.deliver_applied_heal(death.killer, request.wire, outcome.delta);
                     }
                 }
             }
@@ -498,7 +551,7 @@ impl RoomSimulation {
             }
             ScriptEffect::HackHealthPack { position } => {
                 if let Some(team) = self.actor_team(source.wire) {
-                    let _ = self.hack_health_pack(position, team, tick);
+                    let _ = self.hack_health_pack(position, source.wire, team, tick);
                 }
             }
             ScriptEffect::AttachAuraStatus {

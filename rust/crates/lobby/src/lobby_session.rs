@@ -61,6 +61,7 @@ pub struct LoginContent<'a> {
     pub wall_time: u64,
     pub arcade: &'a Arcade,
     pub celebrations: Option<&'a Celebrations>,
+    pub events: &'a [String],
     pub leaderboard_places: &'a LeaderboardPlaces,
     /// A confirmed single-member party; the caller sends other party rosters.
     pub solo_party: Option<SoloLoginParty>,
@@ -263,8 +264,12 @@ impl PreparedLogin {
         ];
         let preload = (IN_CONNECT, 20505, templates.preload(content.extra_skins)?);
         if let Some(celebrations) = content.celebrations {
-            let [keys, records, progress] =
-                celebrations.login_messages(&profile, collection.items(), now)?;
+            let [keys, records, progress] = celebrations.login_messages_for_events(
+                &profile,
+                content.events,
+                collection.items(),
+                now,
+            )?;
             messages.extend([keys, preload, records, progress]);
         } else {
             messages.push(preload);
@@ -287,7 +292,9 @@ impl PreparedLogin {
                 season,
             )?,
         ));
-        let arcade = content.arcade.state(&profile, season, now)?;
+        let arcade = content
+            .arcade
+            .state_for_events(content.events, season, now)?;
         let mut built = BTreeMap::from([((LOBBY, 20812), player::ux_states(&profile)?)]);
         for (crc, id, fields) in arcade
             .messages
@@ -632,12 +639,14 @@ mod tests {
                         .insert("+0x10D".into(), json!({"+0x0": false, "+0x5": 1}));
                 }
             }
+            let events = prepared.account.profile().events.clone();
             let inputs = LoginContent {
                 menu_hero,
                 extra_skins: &[],
                 wall_time: 1_700_000_000,
                 arcade: &arcade,
                 celebrations: None,
+                events: &events,
                 leaderboard_places: &places,
                 solo_party: None,
             };

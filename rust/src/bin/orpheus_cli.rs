@@ -30,7 +30,7 @@ use crate::{
 pub(crate) const HOST_USAGE: &str =
     "Usage: orpheus host [--game <ow1-dir-or-exe>] [--runtime <dir>] [--data-dir <dir>]
        [--locale <tag>] [--host <ipv4>] [--lobby-port <port>] [--game-port <port>]
-       [--stall-port <port>] [--rpc-port <port>] [--debug-port <port>] [--debug-control]
+       [--stall-port <port>] [--rpc-port <port>] [--debug-port <port>] [--debug-control] [--gm-events]
        [--log-level <level>] [--workshop-script <ow-file>] [--mod-script <lua-file>] [--dry-run]
 
 Dedicated LAN/host server launcher. Defaults --host to 0.0.0.0 so LAN players can
@@ -77,6 +77,10 @@ pub(crate) fn cmd_host(mut args: impl Iterator<Item = OsString>) -> io::Result<(
         }
         if arg == "--debug-control" {
             config.debug_control = true;
+            continue;
+        }
+        if arg == "--gm-events" {
+            config.gm_events = true;
             continue;
         }
         if arg == "--dry-run" {
@@ -161,11 +165,17 @@ pub(crate) fn cmd_host(mut args: impl Iterator<Item = OsString>) -> io::Result<(
     let ai_script_configured = config.ai_script.is_some();
     let mod_script_configured = config.mod_script.is_some();
     let debug_control_enabled = config.debug_control;
+    let gm_events_enabled = config.gm_events;
     let stall_port = config.stall_port;
     let rpc_port = config.rpc_port;
     init_server_log_file();
     let mut server = Server::start(config)?;
-    print_server_banner(&server, debug_control_enabled, ai_script_configured)?;
+    print_server_banner(
+        &server,
+        debug_control_enabled,
+        gm_events_enabled,
+        ai_script_configured,
+    )?;
     println!("LAN join command: orpheus join <your-lan-ip>:{stall_port} --rpc-port {rpc_port}");
     run_interactive_loop(&server, ai_script_configured, mod_script_configured)?;
     server.stop()

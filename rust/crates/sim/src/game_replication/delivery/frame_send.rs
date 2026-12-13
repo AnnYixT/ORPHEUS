@@ -102,6 +102,14 @@ impl WorldDelivery {
         let pending = egress.oldest_pending_reliable();
         self.entity_notice_ordinals
             .retain(|_, ordinal| u64::from(*ordinal) >= pending);
+        if let Some(update) = self.team_updates.get_mut(&self.owner) {
+            if update
+                .roster
+                .is_some_and(|ordinal| u64::from(ordinal) < pending)
+            {
+                update.roster = None;
+            }
+        }
         if !reliable_only {
             if let Some(simulation) = simulation {
                 self.prepare_body_updates(simulation);

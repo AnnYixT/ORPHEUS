@@ -12,11 +12,11 @@ use crate::{
 };
 
 const ALLOW_SELECT: u32 = 8419;
-const ASSEMBLING: u32 = 25377;
+pub(crate) const ASSEMBLING: u32 = 25377;
 const HIDE_ASSEMBLE: u32 = 8535;
 const OPEN_SELECT: u32 = 2438;
 const SELECT_SHOWN: u32 = 31435;
-const CURRENT_HERO: u32 = 940;
+pub(crate) const CURRENT_HERO: u32 = 940;
 const PICKED: u32 = 2114;
 const PICKED_HERO: u32 = 13161;
 const OBJECTIVE_TEXT: u32 = 8975;
@@ -297,6 +297,39 @@ impl Controller {
 
     pub(crate) fn has_select_lock(&self) -> bool {
         self.select_lock.is_some()
+    }
+
+    pub(crate) fn assembly_screen<'a>(
+        &self,
+        graphs: &'a GraphStore,
+        mode: u64,
+        team: u8,
+    ) -> Option<(u16, &'a Graph)> {
+        let controller = graphs.mode_scripts(mode)?.teams.get(&team)?.controller?;
+        let mut root = graphs.graph(controller)?;
+        if let Some((parent, state)) = self.parent {
+            if controller != u32::from(parent.graph) {
+                return None;
+            }
+            root = graphs.graph(graph_asset_index(
+                root.state(usize::from(state.index))?
+                    .subscript_graph_asset()?,
+            )?)?;
+        }
+        let host = graph_asset_index(
+            root.state(usize::from(self.start_host.index))?
+                .subscript_graph_asset()?,
+        )?;
+        let screen = graph_asset_index(
+            graphs
+                .graph(host)?
+                .state(usize::from(self.start_screen.index))?
+                .subscript_graph_asset()?,
+        )?;
+        (root.index == u32::from(self.root.graph)
+            && host == u32::from(self.host.graph)
+            && screen == u32::from(self.screen.graph))
+        .then_some((self.screen_id(), graphs.graph(screen)?))
     }
 
     fn screen_id(&self) -> u16 {

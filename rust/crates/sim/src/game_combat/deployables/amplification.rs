@@ -137,10 +137,7 @@ fn extract_modifiers(
         let source = if source_config.is_null() {
             None
         } else {
-            let mut world = RoomScriptWorld {
-                world: ecs,
-                subject: ecs_entity,
-            };
+            let mut world = RoomScriptWorld::new(ecs, ecs_entity);
             component
                 .evaluate_state_config(site.instance, raw, &source_config, &mut world)
                 .ok()

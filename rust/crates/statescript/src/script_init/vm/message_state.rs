@@ -105,6 +105,9 @@ impl Vm<'_, '_, '_> {
     }
 
     fn persistent_topic(&mut self, key: StateKey, node: &Node) -> Option<u32> {
+        if let Some(topic) = node.literal_game_message_id() {
+            return Some(topic as u32);
+        }
         match self.evaluate(
             key.instance,
             node,
@@ -516,12 +519,22 @@ impl Vm<'_, '_, '_> {
                 }
             }
         }
+        // An idle actor receiver may already be driven by a room publication.
+        // Leave its outputs intact until a live actor actually takes over.
+        let replacing_room = self.machine.room_subscriptions.contains_key(&key);
+        if replacing_room {
+            if sender == 0 {
+                return Ok(());
+            }
+            self.exit_subgraph(key.instance, node, "m_452862E6", depth + 1)?;
+            self.restore_room_subscription(key)?;
+        }
         for (target, value) in resolved {
             self.write(target, value)?;
         }
         self.state_mut(key).expect("active receiver").kind =
             StateKind::PersistentReceive { sender };
-        if begin {
+        if begin || replacing_room {
             self.follow(
                 key.instance,
                 node,
