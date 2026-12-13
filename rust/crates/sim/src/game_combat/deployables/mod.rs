@@ -117,6 +117,7 @@ pub(super) struct RoomPet {
     pub(super) yaw: i32,
     pub(super) vitals: Option<Vitals>,
     pub(super) create_components: (bool, bool),
+    pub(super) with_create_movement: bool,
     pub(super) published_movement: bool,
     pub(super) hidden_by_script: bool,
     /// Solid world obstacle (e.g. Mei Ice Wall pillar) that blocks movement & shots for both teams.
@@ -561,33 +562,13 @@ fn resolve_entity_mirror_components(
         .unwrap_or((false, false))
 }
 
-#[allow(clippy::too_many_arguments)]
-fn entity_create_update(
-    wire: u32,
-    team: u8,
-    actor_flags: u64,
+fn resolve_entity_create_components(
+    graphs: Option<&GraphStore>,
     definition: u64,
-    attach: Option<u32>,
-    position: Vec3,
-    yaw: i32,
-    local_offset: Option<Vec3>,
-    vitals: Option<&Vitals>,
-    supported: (bool, bool),
-) -> Option<EntityUpdate> {
-    entity_create_update_ext(
-        wire,
-        team,
-        actor_flags,
-        definition,
-        attach,
-        position,
-        yaw,
-        local_offset,
-        vitals,
-        supported,
-        None,
-        false,
-    )
+) -> crate::script_graph::EntityCreateComponents {
+    graphs
+        .map(|g| g.entity_create_components(definition))
+        .unwrap_or_default()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -625,7 +606,6 @@ fn entity_create_update_ext(
         });
     }
     let mut create = Create::new(definition, components);
-    let mut update_movement = None;
     if let Some(parent) = attach {
         create.movement_parent = Some(parent);
         let offset = local_offset
@@ -633,7 +613,7 @@ fn entity_create_update_ext(
             .unwrap_or([0.0; 3]);
         // Attached pets (e.g. Reinhardt/Brigitte barriers) use local transforms
         // relative to `movement_parent`: setting world `yaw` here double-rotates
-        // the shield (180掳 backwards when facing South).
+        // the shield (180° backwards when facing South).
         create.position = offset.map(|v| v as f32);
         create.rotation = [0.0, 0.0, 0.0, 1.0];
         create.movement = Some(Movement {
@@ -642,24 +622,40 @@ fn entity_create_update_ext(
             yaw: 0,
             ..Movement::default()
         });
+        create.frame_lead = Some(0);
     } else {
         create.position = position.map(|v| v as f32);
         create.rotation = yaw_rotation(f64::from(yaw));
         if with_movement {
-            update_movement = Some(Movement {
-                flags: 0,
+            // Entities carrying `STU_50BA775C` or `STUCharacterMoverComponent`
+            // require `OP_CREATE` `WITH_MOVEMENT` anchored to `current_tick`
+            // (`frame_lead = Some(0)`) so the retail client initializes their
+            // mover timeline at the spawn transform rather than `(0, 0, 0)`.
+            create.movement = Some(Movement {
+                flags: crate::world::KEEP_MOVEMENT_ROTATION,
                 position,
                 yaw,
                 ..Movement::default()
             });
+            create.frame_lead = Some(0);
         }
     }
     Some(EntityUpdate {
         entity: wire,
         operation: Some(Operation::Create(Box::new(create))),
-        movement: update_movement,
         ..EntityUpdate::default()
     })
+}
+
+fn pet_owner_component_update(wire: u32, pet_owner: u32) -> EntityUpdate {
+    EntityUpdate {
+        entity: wire,
+        operation: Some(Operation::Update(vec![crate::world::Component {
+            index: 72,
+            fields: vec![Some(crate::world::ComponentValue::Entity(pet_owner))],
+        }])),
+        ..EntityUpdate::default()
+    }
 }
 
 fn take_entity_health(wire: u32, vitals: &mut Vitals, wire_vitals: bool) -> Option<EntityUpdate> {
@@ -686,7 +682,7 @@ pub(super) struct RoomDeployable {
     pub(super) vitals: Option<Vitals>,
     create_components: (bool, bool),
     pub(super) has_pet_owner: bool,
-    has_projectile_visual: bool,
+    with_create_movement: bool,
     proximity: Option<proximity::Proximity>,
     spawned_tick: u32,
     max_ticks: u32,
@@ -785,7 +781,7 @@ impl RoomSimulation {
                 vitals: None,
                 create_components: (false, false),
                 has_pet_owner: false,
-                has_projectile_visual: false,
+                with_create_movement: false,
                 proximity: None,
                 spawned_tick: tick,
                 max_ticks,
@@ -800,6 +796,145 @@ impl RoomSimulation {
             },
         );
         Some(wire)
+    }
+
+    pub(in crate::game_combat) fn despawn_room_pet(&mut self, pet_id: u32) {
+        let mut stack = vec![pet_id];
+        let mut seen = std::collections::HashSet::new();
+        while let Some(current) = stack.pop() {
+            if !seen.insert(current) {
+                continue;
+            }
+            let children: Vec<u32> = self
+                .iter_pets()
+                .filter(|(_, p)| p.parent_pet == Some(current) || p.owner == current)
+                .map(|(id, _)| id)
+                .collect();
+            stack.extend(children);
+            let child_deployables: Vec<u32> = self
+                .iter_deployables()
+                .filter(|(_, d)| d.owner == current)
+                .map(|(id, _)| id)
+                .collect();
+            for dep_id in child_deployables {
+                if self.remove_deployable_entity(dep_id).is_some() {
+                    Arc::make_mut(&mut self.actors_index_mut().retired_entity_ids).insert(dep_id);
+                    self.events_mut().retired_enemies.push(dep_id);
+                }
+            }
+            if self.remove_pet_entity(current).is_some() {
+                Arc::make_mut(&mut self.actors_index_mut().retired_entity_ids).insert(current);
+                self.events_mut().retired_enemies.push(current);
+            }
+        }
+    }
+
+    pub(in crate::game_combat) fn retire_owner_pets_and_deployables(&mut self, owner: u32) {
+        let dead_pets: Vec<u32> = self
+            .iter_pets()
+            .filter(|(_, p)| p.owner == owner || p.authored_owner == Some(owner))
+            .map(|(id, _)| id)
+            .collect();
+        for id in dead_pets {
+            self.despawn_room_pet(id);
+        }
+        let dead_deps: Vec<u32> = self
+            .iter_deployables()
+            .filter(|(_, d)| d.owner == owner)
+            .map(|(id, _)| id)
+            .collect();
+        for id in dead_deps {
+            if self.remove_deployable_entity(id).is_some() {
+                Arc::make_mut(&mut self.actors_index_mut().retired_entity_ids).insert(id);
+                self.events_mut().retired_enemies.push(id);
+            }
+        }
+    }
+
+    pub(in crate::game_combat) fn transfer_owner_pets_and_deployables(
+        &mut self,
+        old_owner: u32,
+        new_owner: u32,
+    ) {
+        let pet_pairs: Vec<(u32, Entity)> = self
+            .actors_index()
+            .pet_entities
+            .iter()
+            .map(|(&wire, &entity)| (wire, entity))
+            .collect();
+        for (wire, entity) in pet_pairs {
+            let mut updated_owner = false;
+            let mut effective_pet_owner = None;
+            let mut previous_pet_owner = None;
+            if let Some(mut pet) = self.world.get_mut::<RoomPet>(entity) {
+                previous_pet_owner = pet.pet_owner();
+                if pet.owner == old_owner {
+                    pet.owner = new_owner;
+                    updated_owner = true;
+                    effective_pet_owner = pet.pet_owner();
+                }
+                if pet.attach == Some(old_owner) {
+                    pet.attach = Some(new_owner);
+                }
+            }
+            if updated_owner {
+                if let Some(pet_owner) = effective_pet_owner {
+                    if let Some(mut component) =
+                        self.world
+                            .get_mut::<crate::room_script_world::components::AuthoredPetOwner>(
+                                entity,
+                            )
+                    {
+                        component.0 = pet_owner;
+                    }
+                    if previous_pet_owner != Some(pet_owner)
+                        && (pet_owner == 0 || valid_entity(pet_owner))
+                    {
+                        self.events_mut()
+                            .scripted_health
+                            .push(pet_owner_component_update(wire, pet_owner));
+                    }
+                }
+                if let Some(mut sub) = self
+                    .world
+                    .get_mut::<crate::room_script_world::components::ScriptSubjectComponent>(
+                    entity,
+                ) {
+                    sub.owner = new_owner;
+                }
+            }
+        }
+        let dep_pairs: Vec<(u32, Entity)> = self
+            .actors_index()
+            .deployable_entities
+            .iter()
+            .map(|(&wire, &entity)| (wire, entity))
+            .collect();
+        for (wire, entity) in dep_pairs {
+            let mut updated_owner = false;
+            let mut emit_pet_owner = false;
+            if let Some(mut dep) = self.world.get_mut::<RoomDeployable>(entity) {
+                if dep.owner == old_owner {
+                    dep.owner = new_owner;
+                    updated_owner = true;
+                    emit_pet_owner = dep.has_pet_owner;
+                }
+            }
+            if updated_owner {
+                if emit_pet_owner && (new_owner == 0 || valid_entity(new_owner)) {
+                    self.events_mut()
+                        .scripted_health
+                        .push(pet_owner_component_update(wire, new_owner));
+                }
+                if let Some(mut sub) = self
+                    .world
+                    .get_mut::<crate::room_script_world::components::ScriptSubjectComponent>(
+                    entity,
+                ) {
+                    sub.owner = new_owner;
+                }
+            }
+        }
     }
 }
 

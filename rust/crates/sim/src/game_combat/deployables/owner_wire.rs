@@ -141,3 +141,292 @@ fn authored_owner_survives_late_join_and_creator_transfer() {
         assert_eq!(frame.actor_creator(*id), Some(replacement));
     }
 }
+
+#[test]
+fn casc_component_flags_drive_create_movement_and_solid_attachment_policy() {
+    use crate::world::KEEP_MOVEMENT_ROTATION;
+    const CREATOR: u32 = 0xa000_0101;
+    const MOVER_WORLD_DEF: u64 = 0x0400_0000_0000_0bb1; // STU_50BA775C + STUPetComponent
+    const STATIC_NO_MOVER_DEF: u64 = 0x0400_0000_0000_0bb2; // STUProjectileVisualComponent only (no mover)
+    const SOLID_MOVER_PET_DEF: u64 = 0x0400_0000_0000_0bb3; // STUCharacterMoverComponent + STUContactSetComponent + STUPetComponent
+    const HELD_SHIELD_DEF: u64 = 0x0400_0000_0000_0bb4; // STUContactSetComponent + STUPetComponent (no mover)
+    let bundle = serde_json::json!({
+        "version": 1,
+        "missing": [],
+        "bodies": {},
+        "graphs": [],
+        "entity_component_flags": {
+            format!("0x{MOVER_WORLD_DEF:016X}"): 0x01 | 0x08,
+            format!("0x{SOLID_MOVER_PET_DEF:016X}"): 0x02 | 0x04 | 0x08,
+            format!("0x{HELD_SHIELD_DEF:016X}"): 0x04 | 0x08
+        },
+        "persistent_projectiles": {
+            format!("0x{STATIC_NO_MOVER_DEF:016X}"): {
+                "name": "Static projectile visual",
+                "graphs": [],
+                "components": ["STUModelComponent", "STUProjectileVisualComponent"]
+            }
+        }
+    });
+    let graphs = Arc::new(GraphStore::from_json(&serde_json::to_vec(&bundle).unwrap()).unwrap());
+    let mut sim = RoomSimulation::new(Vec::new()).unwrap();
+    sim.set_script_graphs(graphs, 1);
+
+    let mover_id = next_pet_wire_id();
+    sim.spawn_room_pet_with_owner(
+        CREATOR,
+        0,
+        mover_id,
+        MOVER_WORLD_DEF,
+        None,
+        [4.0, 1.0, -2.0],
+        1024,
+        None,
+        None,
+        50,
+        None,
+    );
+    let solid_id = next_pet_wire_id();
+    sim.spawn_room_pet_with_owner(
+        CREATOR,
+        0,
+        solid_id,
+        SOLID_MOVER_PET_DEF,
+        Some(CREATOR), // must be stripped because solid + mover + pet
+        [6.0, 2.0, 3.0],
+        2048,
+        None,
+        Some([0.0, 1.0, 0.0]),
+        50,
+        None,
+    );
+    let shield_id = next_pet_wire_id();
+    sim.spawn_room_pet_with_owner(
+        CREATOR,
+        0,
+        shield_id,
+        HELD_SHIELD_DEF,
+        Some(CREATOR), // must remain attached because no mover/50BA775C
+        [6.0, 2.0, 3.0],
+        2048,
+        None,
+        Some([0.0, 1.15, 1.35]),
+        50,
+        None,
+    );
+    sim.spawn_impact_deployable(
+        CREATOR,
+        0,
+        ImpactSpawn {
+            definition: STATIC_NO_MOVER_DEF,
+            on_spawn_graph: None,
+        },
+        [8.0, 0.5, -1.0],
+        512,
+        50,
+    );
+
+    let created = sim.take_created();
+    let create_of = |wire: u32| -> &crate::world::Create {
+        let update = created.iter().find(|u| u.entity == wire).unwrap();
+        assert!(
+            update.movement.is_none(),
+            "movement must live inside OP_CREATE WITH_MOVEMENT, not Channel 3"
+        );
+        let Some(Operation::Create(create)) = &update.operation else {
+            panic!("expected OP_CREATE");
+        };
+        create
+    };
+
+    // 1. STU_50BA775C pet: WITH_MOVEMENT + frame_lead=Some(0) + KEEP_MOVEMENT_ROTATION + Component 72
+    let mover_create = create_of(mover_id);
+    assert_eq!(mover_create.movement_parent, None);
+    assert_eq!(mover_create.frame_lead, Some(0));
+    let mv = mover_create
+        .movement
+        .as_ref()
+        .expect("requires WITH_MOVEMENT");
+    assert_eq!(mv.flags, KEEP_MOVEMENT_ROTATION);
+    assert_eq!(mv.position, [4.0, 1.0, -2.0]);
+    assert_eq!(owner(mover_create), Some(CREATOR));
+
+    // 2. Solid mover deployable (STUContactSetComponent + STUCharacterMoverComponent + STUPetComponent):
+    //    parent stripped -> world space + WITH_MOVEMENT + frame_lead=Some(0) + Component 72
+    let solid_create = create_of(solid_id);
+    assert_eq!(solid_create.movement_parent, None);
+    assert_eq!(solid_create.frame_lead, Some(0));
+    assert_eq!(
+        solid_create.movement.as_ref().map(|m| m.position),
+        Some([6.0, 2.0, 3.0])
+    );
+    assert_eq!(owner(solid_create), Some(CREATOR));
+
+    // 3. Held barrier (STUContactSetComponent + STUPetComponent without mover):
+    //    keeps movement_parent=Some(CREATOR) + frame_lead=Some(0) + Component 72
+    let shield_create = create_of(shield_id);
+    assert_eq!(shield_create.movement_parent, Some(CREATOR));
+    assert_eq!(shield_create.frame_lead, Some(0));
+    assert!(shield_create.movement.is_some());
+    assert_eq!(owner(shield_create), Some(CREATOR));
+
+    // 4. Static projectile visual without STU_50BA775C / STUCharacterMoverComponent:
+    //    MUST NOT carry WITH_MOVEMENT (prevents model disappearing on landing)
+    let static_update = created
+        .iter()
+        .find(|u| matches!(&u.operation, Some(Operation::Create(c)) if c.definition == STATIC_NO_MOVER_DEF))
+        .unwrap();
+    let Some(Operation::Create(static_create)) = &static_update.operation else {
+        panic!("expected OP_CREATE");
+    };
+    assert!(static_create.movement.is_none());
+    assert_eq!(static_create.frame_lead, None);
+    assert!(static_update.movement.is_none());
+}
+
+#[test]
+fn camera_orbit_state_evaluates_ground_lift_and_vertical_clearance() {
+    use orpheus_statescript::script_init::{
+        CameraOrbitSettings, Component, EmptyWorld, MAX_INIT_WORK, Root,
+    };
+    use orpheus_statescript::script_wire::Variables;
+
+    let bundle = serde_json::json!({
+        "version": 1,
+        "missing": [],
+        "bodies": {},
+        "graphs": [{
+            "index": 42,
+            "header": {
+                "m_nodesBitCount": 2,
+                "m_statesBitCount": 1,
+                "m_remoteSyncNodesBitCount": 1,
+                "m_syncVarsBitCount": 1
+            },
+            "fields": {},
+            "containers": {},
+            "items": 2,
+            "unknown_nodes": [],
+            "states": [1],
+            "entries": [0],
+            "remote": [null],
+            "sync_vars": [],
+            "nodes": [
+                {
+                    "pos": 0, "uid": 0, "rid": 0, "remote": -1, "state": null,
+                    "client_only": 0, "server_only": 0,
+                    "class": "STUStatescriptEntry",
+                    "fields": { "m_outPlug": { "$": "Plug", "links": [[1, "m_beginPlug"]] } }
+                },
+                {
+                    "pos": 1, "uid": 1, "rid": 1, "remote": -1, "state": 0,
+                    "client_only": 0, "server_only": 0,
+                    "class": "STU_582E0D5F",
+                    "fields": {
+                        "m_2BBEEAB8": true,
+                        "m_F4669F53": { "$": "STUConfigVarBool", "m_value": true },
+                        "m_1A76C130": { "$": "STUConfigVarFloat", "m_value": 0.5 }
+                    }
+                }
+            ]
+        }]
+    });
+    let graphs = Arc::new(GraphStore::from_json(&serde_json::to_vec(&bundle).unwrap()).unwrap());
+    let mut world = EmptyWorld;
+    let component = Component::start(
+        graphs,
+        0xa000_0101,
+        Variables::new(),
+        vec![Root::new(1, 42)],
+        10,
+        &mut world,
+        MAX_INIT_WORK,
+    )
+    .unwrap();
+    assert_eq!(
+        component.active_camera_orbit(),
+        Some(CameraOrbitSettings {
+            ground_collision_lift: true,
+            vertical_clearance: 0.5,
+        })
+    );
+}
+
+#[test]
+fn owner_transfer_emits_component_72_wire_update_and_retire_cascades_nested_pets() {
+    const CREATOR: u32 = 0xa000_0101;
+    const REPLACEMENT: u32 = 0xa000_0201;
+    const MARKED: u64 = 0x0400_0000_0000_0cc1;
+    let bundle = serde_json::json!({
+        "version": 1,
+        "missing": [],
+        "bodies": {},
+        "graphs": [],
+        "entities": {
+            format!("0x{MARKED:016X}"): {
+                "name": "Synthetic pet",
+                "weapons": [],
+                "graphs": [],
+                "components": ["STUPetComponent"]
+            }
+        }
+    });
+    let mut sim = RoomSimulation::new(Vec::new()).unwrap();
+    sim.set_script_graphs(
+        Arc::new(GraphStore::from_json(&serde_json::to_vec(&bundle).unwrap()).unwrap()),
+        1,
+    );
+    let parent_pet = next_pet_wire_id();
+    let child_pet = next_pet_wire_id();
+    sim.spawn_room_pet_with_owner(
+        CREATOR,
+        0,
+        parent_pet,
+        MARKED,
+        None,
+        [1.0, 0.0, 0.0],
+        0,
+        None,
+        None,
+        10,
+        None,
+    );
+    // Child pet spawned by `parent_pet`'s own VM (chained ownership).
+    sim.spawn_room_pet_with_owner(
+        parent_pet,
+        0,
+        child_pet,
+        MARKED,
+        None,
+        [2.0, 0.0, 0.0],
+        0,
+        None,
+        None,
+        11,
+        None,
+    );
+    let _ = sim.take_created();
+    let _ = sim.take_scripted_health();
+
+    sim.transfer_owner_pets_and_deployables(CREATOR, REPLACEMENT);
+    let updates = sim.take_scripted_health();
+    let comp72 = updates
+        .iter()
+        .find(|u| u.entity == parent_pet)
+        .and_then(|u| match &u.operation {
+            Some(Operation::Update(parts)) => parts.iter().find(|p| p.index == 72),
+            _ => None,
+        })
+        .expect(
+            "transfer must emit Component 72 wire update for pet whose effective owner changed",
+        );
+    assert_eq!(
+        comp72.fields,
+        vec![Some(ComponentValue::Entity(REPLACEMENT))]
+    );
+
+    // Retiring REPLACEMENT must transitively despawn both parent_pet and its nested child_pet.
+    sim.retire_owner_pets_and_deployables(REPLACEMENT);
+    assert!(sim.pet(parent_pet).is_none());
+    assert!(sim.pet(child_pet).is_none());
+}

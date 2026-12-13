@@ -18,6 +18,7 @@ pub(super) struct ActiveField {
     source: BodyId,
     team: u8,
     site: Site,
+    native_projectile_token: Option<crate::game_projectiles::ProjectileToken>,
     origin: Vec3,
     direction: Vec3,
     attached: Option<(u32, u64, Vec3)>,
@@ -78,6 +79,7 @@ impl RoomSimulation {
         source: BodyId,
         team: u8,
         definition: u64,
+        token: Option<crate::game_projectiles::ProjectileToken>,
         profile: ProjectileField,
         end: &FlightEnd,
         velocity: Vec3,
@@ -176,6 +178,7 @@ impl RoomSimulation {
             source,
             team,
             site,
+            native_projectile_token: token,
             origin: end.point,
             direction,
             attached,
@@ -184,6 +187,41 @@ impl RoomSimulation {
             born: tick,
             last_tick: tick,
         });
+    }
+
+    /// Expose live recon/reveal projectile fields that retain a native
+    /// predicted projectile token so the shooter's client-side reveal/attach
+    /// scripts can rebind directly to their confirmed predicted primary
+    /// projectile ID.
+    pub fn projectile_field_bindings(
+        &self,
+    ) -> impl Iterator<Item = (u32, u32, crate::game_projectiles::ProjectileToken)> + '_ {
+        self.services()
+            .projectile_fields
+            .iter()
+            .filter_map(|field| {
+                matches!(field.profile, ProjectileField::Reveal { .. }).then_some(())?;
+                let token = field.native_projectile_token?;
+                Some((field.site.entity, field.source.entity, token))
+            })
+    }
+
+    pub(super) fn retire_owner_projectile_fields(&mut self, owner_wire: u32) {
+        let mut active = std::mem::take(&mut self.services_mut().projectile_fields);
+        let mut retained = Vec::with_capacity(active.len());
+        for field in active.drain(..) {
+            if field.source.entity == owner_wire {
+                if let ProjectileField::Reveal { effect, .. } = field.profile {
+                    for &target in &field.targets {
+                        self.detach_aura_status_script(owner_wire, field.site, target, effect);
+                    }
+                    self.despawn_room_pet(field.site.entity);
+                }
+            } else {
+                retained.push(field);
+            }
+        }
+        self.services_mut().projectile_fields = retained;
     }
 
     pub(super) fn advance_projectile_fields(
@@ -343,6 +381,7 @@ mod tests {
                 instance: 0,
                 node: None,
             },
+            native_projectile_token: None,
             origin: [0.0; 3],
             direction: [0., 0., 1.],
             attached: None,

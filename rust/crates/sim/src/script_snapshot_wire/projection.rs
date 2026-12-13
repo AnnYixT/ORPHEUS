@@ -802,6 +802,7 @@ fn state_payload(state: &State, codec: &Codec, now_ms: u64) -> Option<StatePaylo
             | StateKind::EntityAttach { .. }
             | StateKind::ModifierControl { .. }
             | StateKind::KinematicsControl { .. }
+            | StateKind::CameraOrbit(_)
             | StateKind::PlacementCast { .. }
             | StateKind::TeleportEffect
             | StateKind::ProximityTrigger { .. }

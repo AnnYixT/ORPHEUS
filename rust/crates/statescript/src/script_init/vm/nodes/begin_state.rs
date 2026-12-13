@@ -190,6 +190,11 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                 next_frame: self.machine.frame.checked_add(period_frames.get()),
             });
         }
+        if node.class == "STU_582E0D5F" {
+            return Some(StateKind::CameraOrbit(
+                crate::script_init::CameraOrbitSettings::default(),
+            ));
+        }
         if let Some(kind) = self.classify_state_stage_d(key, node, generic_player) {
             return Some(kind);
         }
@@ -945,7 +950,6 @@ fn classify_generic_player_state(node: &Node) -> Option<StateKind> {
             }
         }
         "STU_C1BA7545" => StateKind::KinematicsControl { mode: 1 },
-        "STU_582E0D5F" => StateKind::KinematicsControl { mode: 2 },
         "STU_FBFF5DE7" => StateKind::KinematicsControl { mode: 3 },
         "STU_4773DA56" => StateKind::KinematicsControl { mode: 4 },
         "STU_C168636D" => StateKind::KinematicsControl { mode: 5 },

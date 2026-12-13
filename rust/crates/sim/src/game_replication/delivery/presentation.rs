@@ -190,9 +190,11 @@ impl WorldDelivery {
             .junkenstein_gate()
             .map(|gate| gate.entity);
         let mut attached = Vec::new();
-        for update in records {
+        for mut update in records {
             if scene.simulation().tracks_scene_entity(update.entity) {
+                self.projectile_references.remap_create_update(&mut update);
                 self.bots.insert(update.entity, BotLifetime::Live);
+                self.initial_baseline_entities.insert(update.entity);
                 let has_parent = matches!(
                     update.operation.as_ref(),
                     Some(Operation::Create(create)) if create.movement_parent.is_some()
@@ -213,6 +215,7 @@ impl WorldDelivery {
         for (id, update) in scene.simulation().observer_player_creates(self.owner) {
             self.remote_players
                 .insert(id.entity, (id, BotLifetime::Live));
+            self.initial_baseline_entities.insert(id.entity);
             self.push(Record {
                 update,
                 delivery: Delivery::RemotePlayerCreate(id),
@@ -1187,7 +1190,15 @@ impl WorldDelivery {
         for projection in scene.simulation().player_projections(self.owner) {
             self.present_scene_script(projection)?;
         }
+        let active_temp_target = self
+            .temporary_control
+            .as_ref()
+            .filter(|control| control.active)
+            .map(|control| control.lease.target);
         for (projection, selected) in scene.simulation().summoned_character_projections() {
+            if active_temp_target == Some(projection.snapshot.entity) {
+                continue;
+            }
             self.present_scene_script_with_dead(projection, false, selected.as_deref())?;
         }
         for baseline in scene.simulation().deployable_baselines() {

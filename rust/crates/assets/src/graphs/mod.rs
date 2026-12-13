@@ -368,11 +368,16 @@ fn collect_entity_guids_in_json(value: &Json, out: &mut BTreeSet<u64>) {
 }
 
 /// Inspect `.003` CASC entity definitions referenced anywhere in the graph bundle
-/// and record `(has STUTargetTagComponent #26, has STUHealthComponent #51)`.
+/// and record:
+/// - `entity_mirror_components`: `(has STUTargetTagComponent #26, has STUHealthComponent #51)`
+/// - `entity_component_flags`: 4-bit bitmask `(STU_50BA775C=0x01, STUCharacterMoverComponent=0x02,
+///   STUContactSetComponent=0x04, STUPetComponent=0x08)` driving generic `OP_CREATE` movement
+///   and attachment policy.
 fn attach_entity_mirror_components(assets: &Assets<'_>, bundle: &mut Json) {
     let mut entity_guids = BTreeSet::new();
     collect_entity_guids_in_json(bundle, &mut entity_guids);
     let mut mirror_map = Map::new();
+    let mut flags_map = Map::new();
     for guid in entity_guids {
         let Ok(asset) = assets.entity(guid & INDEX) else {
             continue;
@@ -380,19 +385,28 @@ fn attach_entity_mirror_components(assets: &Assets<'_>, bundle: &mut Json) {
         let doc = Document::new(&asset);
         let mut has_target_tag = false;
         let mut has_health = false;
+        let mut flags: u8 = 0;
         for (obj, _) in &doc.objects {
             match class_name(obj) {
                 "STUTargetTagComponent" => has_target_tag = true,
                 "STUHealthComponent" => has_health = true,
+                "STU_50BA775C" => flags |= 1 << 0,
+                "STUCharacterMoverComponent" => flags |= 1 << 1,
+                "STUContactSetComponent" => flags |= 1 << 2,
+                "STUPetComponent" => flags |= 1 << 3,
                 _ => {}
             }
         }
         if has_target_tag || has_health {
             mirror_map.insert(guid_hex(guid), json!([has_target_tag, has_health]));
         }
+        if flags != 0 {
+            flags_map.insert(guid_hex(guid), json!(flags));
+        }
     }
     if let Some(obj) = bundle.as_object_mut() {
         obj.insert("entity_mirror_components".into(), Json::Object(mirror_map));
+        obj.insert("entity_component_flags".into(), Json::Object(flags_map));
     }
 }
 

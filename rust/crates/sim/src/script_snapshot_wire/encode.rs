@@ -458,10 +458,36 @@ impl<'a> SnapshotEncoder<'a> {
 
     /// Prepare the baseline for this body's delivery stream. The body create
     /// acknowledgement still controls when the resulting chunk may be sent.
+    ///
+    /// For late-joining observers, actions that fired before the baseline was
+    /// taken are marked acknowledged so historical bursts are not replayed.
     pub fn queue_full(
         &self,
         stream: &mut BodyStream<ProjectedSnapshot>,
         snapshot: &ProjectedSnapshot,
+    ) -> Result<ScriptChunk, SnapshotError> {
+        self.queue_full_with_callout_policy(stream, snapshot, false)
+    }
+
+    /// Prepare the baseline for a live-created entity without advancing
+    /// `baseline.callout` over actions emitted at creation or before `OP_CREATE`
+    /// is acknowledged. Because `full()` emits zero frame events on the wire,
+    /// leaving `baseline.callout = 0` ensures first-frame actions (such as
+    /// airborne detonation fireballs or shockwaves) are delivered in the next
+    /// delta instead of being swallowed.
+    pub fn queue_full_replaying_callouts(
+        &self,
+        stream: &mut BodyStream<ProjectedSnapshot>,
+        snapshot: &ProjectedSnapshot,
+    ) -> Result<ScriptChunk, SnapshotError> {
+        self.queue_full_with_callout_policy(stream, snapshot, true)
+    }
+
+    fn queue_full_with_callout_policy(
+        &self,
+        stream: &mut BodyStream<ProjectedSnapshot>,
+        snapshot: &ProjectedSnapshot,
+        replay_initial_callouts: bool,
     ) -> Result<ScriptChunk, SnapshotError> {
         let payload = self.full(snapshot)?;
         let mut baseline = snapshot.clone();
@@ -475,7 +501,9 @@ impl<'a> SnapshotEncoder<'a> {
                 inst.revision = 0;
             }
         }
-        if let Some(action) = baseline.callouts.last() {
+        if replay_initial_callouts {
+            baseline.callout = 0;
+        } else if let Some(action) = baseline.callouts.last() {
             baseline.callout = baseline.callout.max(action.callout.serial);
         }
         baseline.callouts.clear();

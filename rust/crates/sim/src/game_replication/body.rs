@@ -401,7 +401,7 @@ impl BodyScript {
             snapshot.resolve_entity_values(resolve);
             (
                 encoder
-                    .queue_full(&mut self.stream, &snapshot)
+                    .queue_full_replaying_callouts(&mut self.stream, &snapshot)
                     .map_err(invalid)?,
                 None,
             )
@@ -529,6 +529,18 @@ impl BodyScript {
         if self.unsent_delta.is_some_and(|(queued, _)| queued == last) {
             self.unsent_delta = None;
         }
+    }
+
+    /// Open a smooth 62.5 Hz server reconciliation window on the owner body
+    /// (e.g. immediately upon returning possession from temporary remote control).
+    pub(super) fn open_return_smoothing_window(&mut self, frame_us: u32) {
+        let frame = self.frame;
+        let history = self.corrections.get_or_insert_with(|| {
+            CorrectionHistory::new(self.id.entity, self.id.generation)
+                .with_processed_at_spawn(self.processed_at_spawn)
+        });
+        history.server_motion(frame, frame_us.max(16_000));
+        self.server_camera_window = true;
     }
 }
 

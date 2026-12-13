@@ -55,6 +55,31 @@ impl Possession {
             ),
         ]
     }
+
+    /// Temporary remote-control possession (e.g. RIP-Tire) keeps field 2 on the
+    /// original owner body while handing control & camera (fields 0..=1) to the
+    /// controlled pet entity (`{44: [controlled, controlled, owner_body]}`).
+    pub fn temporary_control(controlled: u32, owner_body: u32, hero: u64) -> [Component; 2] {
+        [
+            fields(
+                44,
+                vec![
+                    Some(ComponentValue::Entity(controlled)),
+                    Some(ComponentValue::Entity(controlled)),
+                    Some(ComponentValue::Entity(owner_body)),
+                ],
+            ),
+            fields(
+                75,
+                vec![
+                    Some(ComponentValue::Id(hero)),
+                    None,
+                    None,
+                    Some(ComponentValue::Id(hero)),
+                ],
+            ),
+        ]
+    }
 }
 
 pub struct PlayerAppearance<'a> {

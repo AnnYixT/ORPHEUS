@@ -10,23 +10,30 @@ impl WorldDelivery {
         let Some(body) = self.body.filter(|b| b.id == control.source) else {
             return;
         };
-        let target = if control.active {
-            control.lease.target
+        let (target, components) = if control.active {
+            (
+                control.lease.target,
+                Possession::temporary_control(
+                    control.lease.target,
+                    control.source.entity,
+                    body.hero,
+                ),
+            )
         } else {
-            control.source.entity
+            (
+                control.source.entity,
+                Possession {
+                    body: control.source.entity,
+                    hero: body.hero,
+                    skin: None,
+                }
+                .components(),
+            )
         };
         self.push(Record {
             update: EntityUpdate {
                 entity: self.owner,
-                operation: Some(Operation::Update(
-                    Possession {
-                        body: target,
-                        hero: body.hero,
-                        skin: None,
-                    }
-                    .components()
-                    .to_vec(),
-                )),
+                operation: Some(Operation::Update(components.to_vec())),
                 ..Default::default()
             },
             delivery: Delivery::TemporaryPossession {
@@ -39,6 +46,7 @@ impl WorldDelivery {
     pub(super) fn refresh_temporary_control(
         &mut self,
         scene: &mut PreparedScene,
+        frame_us: u32,
     ) -> io::Result<()> {
         let Some(source) = self.body.map(|b| b.id) else {
             return Ok(());
@@ -60,12 +68,25 @@ impl WorldDelivery {
         if current == requested {
             return Ok(());
         }
+        let mut returning_to_owner = false;
         if let Some(control) = &mut self.temporary_control {
             scene
                 .simulation_mut()
                 .stop_temporary_control(control.source, control.lease.target);
+            if control.active && requested.is_none() {
+                returning_to_owner = true;
+            }
             control.active = false;
             control.possession_acked = false;
+        }
+        if returning_to_owner {
+            if let Some(body_script) = self
+                .body_script
+                .as_mut()
+                .filter(|script| script.id == source)
+            {
+                body_script.open_return_smoothing_window(frame_us);
+            }
         }
         if let Some(lease) = requested {
             let Some((definition, position, yaw, team)) =
@@ -78,6 +99,10 @@ impl WorldDelivery {
                 .simulation_mut()
                 .start_temporary_control(source, lease.target, mover)
             {
+                // Drop any observer stream for this pet so only the owner
+                // `TemporaryControlDelivery::stream` drives it while possessed.
+                self.scene_views.remove(&lease.target);
+                self.observer_clean_identities.remove(&lease.target);
                 self.temporary_control = Some(TemporaryControlDelivery {
                     source,
                     lease,
@@ -99,7 +124,7 @@ impl WorldDelivery {
         frame_us: u32,
         budget: usize,
     ) -> io::Result<Command> {
-        self.refresh_temporary_control(scene)?;
+        self.refresh_temporary_control(scene, frame_us)?;
         let Some((source, lease)) = self
             .temporary_control
             .as_ref()
@@ -194,7 +219,7 @@ impl WorldDelivery {
             snapshot.map_entity_references(|id| references.resolve(id));
             Some(
                 encoder
-                    .queue_full(&mut control.stream, &snapshot)
+                    .queue_full_replaying_callouts(&mut control.stream, &snapshot)
                     .map_err(invalid)?,
             )
         };

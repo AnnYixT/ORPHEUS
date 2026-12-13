@@ -480,6 +480,32 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         Ok(())
     }
 
+    pub(in crate::script_init) fn begin_camera_orbit(
+        &mut self,
+        key: StateKey,
+        node: &Node,
+    ) -> Result<(), InitFault> {
+        // `STU_582E0D5F`: 3rd-person camera orbit/framing state. Evaluates
+        // `m_F4669F53` (ground-collision camera lift) and `m_1A76C130`
+        // (vertical clearance in meters) without altering movement speed.
+        let id = key.instance;
+        let ground_collision_lift = self
+            .evaluate(id, node, field(&node.fields, "m_F4669F53"), None)
+            .is_some_and(|v| truthy(&v));
+        let vertical_clearance = self
+            .evaluate(id, node, field(&node.fields, "m_1A76C130"), None)
+            .and_then(pool_number)
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .unwrap_or(0.0);
+        if let Some(state) = self.state_mut(key) {
+            state.kind = StateKind::CameraOrbit(crate::script_init::CameraOrbitSettings {
+                ground_collision_lift,
+                vertical_clearance,
+            });
+        }
+        Ok(())
+    }
+
     #[inline(never)]
     pub(in crate::script_init) fn begin_kinematics_control(
         &mut self,

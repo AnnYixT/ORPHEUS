@@ -648,6 +648,7 @@ fn state_kind_summary(kind: StateKind) -> (&'static str, Option<u8>) {
         StateKind::EntityAttach { .. } => ("EntityAttach", None),
         StateKind::ModifierControl { .. } => ("ModifierControl", None),
         StateKind::KinematicsControl { .. } => ("KinematicsControl", None),
+        StateKind::CameraOrbit(_) => ("CameraOrbit", None),
         StateKind::PlacementCast { .. } => ("PlacementCast", None),
         StateKind::TeleportEffect => ("TeleportEffect", None),
         StateKind::ProximityTrigger { .. } => ("ProximityTrigger", None),

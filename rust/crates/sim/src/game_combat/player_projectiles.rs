@@ -471,13 +471,12 @@ impl RoomSimulation {
                         end.expired,
                         context.tick,
                     );
-                    if let Some((definition, profile)) = self
-                        .world
-                        .get::<AdmittedFlight>(entity)
-                        .and_then(|active| active.flight.definition())
-                        .and_then(|d| {
+                    if let Some((definition, flight_token, profile)) =
+                        self.world.get::<AdmittedFlight>(entity).and_then(|active| {
+                            let d = active.flight.definition()?;
                             Some((
                                 d,
+                                active.token,
                                 self.config()
                                     .script_graphs
                                     .as_ref()?
@@ -499,6 +498,7 @@ impl RoomSimulation {
                                 owner,
                                 context.team,
                                 definition,
+                                Some(flight_token),
                                 profile,
                                 &end,
                                 proj_dir,

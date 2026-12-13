@@ -190,6 +190,35 @@ fn assert_authored_action_retry(class: &str, mut fields: Json) {
                     .unwrap()
                     .is_none()
             );
+
+            // Live-created entity whose actions fired before OP_CREATE / full ACK
+            // must NOT have its baseline callout sequence pre-seeded to 2, so both
+            // actions are delivered sequentially once the full frame is ACKed.
+            let mut live_created = BodyStream::new(ENTITY);
+            let full = encoder
+                .queue_full_replaying_callouts(&mut live_created, &second)
+                .unwrap();
+            live_created.create_arrived();
+            assert!(live_created.arrived(full.last).advanced);
+            assert_eq!(live_created.base().unwrap().1.acknowledged_callout(), 0);
+            let d1 = encoder
+                .queue_delta(&mut live_created, &second, kind, 16)
+                .unwrap()
+                .expect("first pre-ACK action must not be swallowed");
+            assert!(live_created.arrived(d1.last).advanced);
+            assert_eq!(live_created.base().unwrap().1.acknowledged_callout(), 1);
+            let d2 = encoder
+                .queue_delta(&mut live_created, &second, kind, 16)
+                .unwrap()
+                .expect("second pre-ACK action must not be swallowed");
+            assert!(live_created.arrived(d2.last).advanced);
+            assert_eq!(live_created.base().unwrap().1.acknowledged_callout(), 2);
+            assert!(
+                encoder
+                    .queue_delta(&mut live_created, &second, kind, 16)
+                    .unwrap()
+                    .is_none()
+            );
         }
     }
 }

@@ -615,3 +615,89 @@ fn bool_ending_reliable_notice_resumes_world_header_at_exact_bit() {
     assert_eq!(reader.bits(7).unwrap(), 1);
     assert_eq!(reader.entity_id().unwrap(), Some(0xc000_1005));
 }
+
+#[test]
+fn congested_queued_burst_preserves_fifo_and_carries_local_player_pose() {
+    let mut heavy_chunk = BitWriter::new();
+    heavy_chunk.raw(&[0; 180]);
+    // 15 heavy queued records (~2,700 bytes total) overflow MAX_PAYLOAD (1,230 bytes),
+    // simulating a minefield or multi-entity spawn burst.
+    let queued: Vec<_> = (0..15)
+        .map(|i| EntityUpdate {
+            entity: 0xc008_0000 + i,
+            chunk: Some(heavy_chunk.clone()),
+            ..EntityUpdate::default()
+        })
+        .collect();
+    let movements = [
+        EntityUpdate {
+            entity: 0xc000_0001,
+            movement: Some(moving()),
+            ..EntityUpdate::default()
+        },
+        EntityUpdate {
+            entity: 0xa000_0100,
+            movement: Some(moving()),
+            ..EntityUpdate::default()
+        },
+    ];
+    let result = select_frame(
+        FrameCandidates {
+            tick: 5000,
+            reliable: &[],
+            unreliable: &[],
+            queued: &queued,
+            movements: &movements,
+            owner_correction: true,
+            reliable_only: false,
+        },
+        |records| u32::from(records.iter().any(|record| record.entity == 0xa000_0100)),
+    )
+    .unwrap();
+    assert!(result.payload.len() <= MAX_PAYLOAD);
+    let queued_sent = result.entities.len() - 1;
+    assert!(
+        queued_sent >= 1 && queued_sent < queued.len(),
+        "congested burst must drain a strict FIFO queued prefix, got {queued_sent}"
+    );
+    assert!(
+        result.entities[..queued_sent]
+            .iter()
+            .zip(&queued)
+            .all(|(&selected, original)| std::ptr::eq(selected, original)),
+        "queued prefix must preserve FIFO order"
+    );
+    assert!(
+        std::ptr::eq(*result.entities.last().unwrap(), &movements[1]),
+        "local player pose must ride in remaining datagram space during queue congestion"
+    );
+
+    // Verify GameEgress classifies the trailing local pose as Movement(1), NOT Queued(k).
+    let mut egress = crate::game_egress::GameEgress::<crate::game_egress::RecordSource>::default();
+    let sent = egress
+        .send_frame_with_messages(
+            crate::game_egress::FrameRecords {
+                tick: 5000,
+                queued: &queued,
+                movements: &movements,
+                owner_correction: true,
+                reliable_only: false,
+            },
+            false,
+            |records| u32::from(records.iter().any(|record| record.entity == 0xa000_0100)),
+            |source| source,
+            |_| Ok::<_, ()>(1),
+        )
+        .unwrap();
+    assert_eq!(
+        sent.records.last(),
+        Some(&crate::game_egress::RecordSource::Movement(1)),
+        "egress must never misclassify local player pose as a queued record"
+    );
+    assert_eq!(
+        sent.records[..queued_sent],
+        (0..queued_sent)
+            .map(crate::game_egress::RecordSource::Queued)
+            .collect::<Vec<_>>()
+    );
+}

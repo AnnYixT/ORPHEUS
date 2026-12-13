@@ -56,7 +56,52 @@ impl Bot {
     }
 
     /// Consume combat impulses before AI steering, including for stationary actors.
+    /// Catches up across skipped server ticks (`CATCH_UP` bounded) so airborne
+    /// knocked-back actors always integrate gravity smoothly to the ground instead
+    /// of stalling mid-air during scheduling hiccups.
     pub(crate) fn step_combat_motion(
+        &mut self,
+        tick: u32,
+        settings: &MoverSettings,
+        ground: &mut impl FnMut(f64, f64, f64, f64) -> Option<f64>,
+    ) -> bool {
+        if self.dead || !self.has_combat_motion() {
+            return false;
+        }
+        if self.combat_motion_tick == Some(tick) {
+            return true;
+        }
+        let earliest_due = self
+            .velocity_changes
+            .iter()
+            .map(|&(due, _)| due)
+            .filter(|&due| due <= tick)
+            .min();
+        let start_prev = match (self.combat_motion_tick, earliest_due) {
+            (Some(prev), _) => prev,
+            (None, Some(due)) => due.saturating_sub(1),
+            (None, None) => return false,
+        };
+        let ticks = tick.saturating_sub(start_prev).clamp(1, CATCH_UP);
+        let start = tick.saturating_sub(ticks - 1);
+        let mut stepped_any = false;
+        for at in start..=tick {
+            if !self.step_combat_motion_tick(at, settings, ground) {
+                if self.velocity_changes.iter().any(|&(due, _)| due <= tick) {
+                    continue;
+                }
+                if stepped_any && at < tick {
+                    // Landed and settled mid-catch-up; hand remaining ticks to AI steering.
+                    return false;
+                }
+                return stepped_any;
+            }
+            stepped_any = true;
+        }
+        stepped_any
+    }
+
+    fn step_combat_motion_tick(
         &mut self,
         tick: u32,
         settings: &MoverSettings,

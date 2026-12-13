@@ -548,6 +548,38 @@ pub(crate) fn live_mines_ecs(world: &World) -> Vec<DeployedMine> {
     mines.into_iter().map(|(_, mine)| mine).collect()
 }
 
+/// Rebind deployed mines and active poison clouds when a body transfers
+/// ownership without a hero swap (e.g. MEKA eject / recall).
+pub(crate) fn transfer_body_mines_ecs(world: &mut World, old_body: u32, new_body: u32) {
+    let entities: Vec<Entity> = world
+        .iter_entities()
+        .filter_map(|e| {
+            let is_mine = e
+                .get::<DeployedMineComponent>()
+                .is_some_and(|m| m.body == old_body);
+            let is_poison = e
+                .get::<MinePoisonComponent>()
+                .is_some_and(|p| p.body == old_body);
+            (is_mine || is_poison).then_some(e.id())
+        })
+        .collect();
+    for entity in entities {
+        if let Some(mut mine) = world.get_mut::<DeployedMineComponent>(entity) {
+            if mine.body == old_body {
+                mine.body = new_body;
+            }
+            if mine.owner == old_body {
+                mine.owner = new_body;
+            }
+        }
+        if let Some(mut poison) = world.get_mut::<MinePoisonComponent>(entity) {
+            if poison.body == old_body {
+                poison.body = new_body;
+            }
+        }
+    }
+}
+
 /// A replaced or removed body retires the mine and poison entities it deployed.
 pub(crate) fn retire_body_mines_ecs(world: &mut World, body: u32) {
     let to_despawn: Vec<Entity> = world

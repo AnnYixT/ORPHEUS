@@ -50,7 +50,7 @@ impl RoomSimulation {
                 pet.vitals.as_ref(),
                 pet.create_components,
                 pet.pet_owner(),
-                false,
+                pet.with_create_movement,
             )
         });
         let deployables = self.iter_deployables().filter_map(|(wire, deployable)| {
@@ -74,7 +74,7 @@ impl RoomSimulation {
                 deployable.vitals.as_ref(),
                 deployable.create_components,
                 deployable.has_pet_owner.then_some(deployable.owner),
-                deployable.has_projectile_visual,
+                deployable.with_create_movement,
             )
         });
         pets.chain(deployables)
@@ -128,7 +128,7 @@ impl RoomSimulation {
                 dep.vitals.as_ref(),
                 dep.create_components,
                 dep.has_pet_owner.then_some(dep.owner),
-                dep.has_projectile_visual,
+                dep.with_create_movement,
             )
         })
     }
@@ -210,18 +210,25 @@ impl RoomSimulation {
             return;
         }
         let graphs_and_mode = self.deployable_graphs();
+        let create_flags = resolve_entity_create_components(
+            graphs_and_mode.as_ref().map(|(g, _)| g.as_ref()),
+            definition,
+        );
         let entity_body_components = graphs_and_mode.as_ref().and_then(|(g, _)| {
             g.entity_body(definition)
                 .or_else(|| g.bodies().get(&definition))
                 .map(|b| b.components.clone())
         });
-        let owner_component = entity_body_components
-            .as_ref()
-            .is_some_and(|components| components.contains("STUPetComponent"))
-            || graphs_and_mode
-                .as_ref()
-                .and_then(|(g, _)| g.persistent_projectile(definition))
-                .is_some_and(|p| p.components.contains("STUPetComponent"));
+        // Solid mover-driven deployables (`STUContactSetComponent` + `STUPetComponent`
+        // + mover/physics) must never be parented to the owner body; they spawn in
+        // world space with Component 72 (`pet_owner`) and `WITH_MOVEMENT`.
+        let (attach, local_offset) = if create_flags.forbids_parent_attachment() {
+            (None, None)
+        } else {
+            (attach, local_offset)
+        };
+        let owner_component = create_flags.has_pet;
+        let with_create_movement = create_flags.requires_create_movement();
         let effective_pet_owner = owner_component.then_some(pet_owner.unwrap_or(owner));
         let (mut vitals, authored_body_vitals) = resolve_entity_vitals(
             graphs_and_mode.as_ref().map(|(g, _)| g.as_ref()),
@@ -286,7 +293,7 @@ impl RoomSimulation {
             vitals.as_ref(),
             create_components,
             effective_pet_owner,
-            false,
+            with_create_movement,
         ) else {
             let _ = self.world.despawn(ecs_entity);
             return;
@@ -298,7 +305,7 @@ impl RoomSimulation {
                     && c.contains("STUPetComponent")
                     && !c.contains("STUWeaponComponent")
                     && !c.contains("STUProjectileVisualComponent")
-                    && !c.contains("STUMoverComponent")
+                    && !create_flags.has_character_mover
             });
         let charge_ticks = if attach.is_none() && max_hp >= 800.0 {
             186 // ~3.0s opening charge for B.O.B. companions
@@ -321,6 +328,7 @@ impl RoomSimulation {
                 yaw,
                 vitals,
                 create_components,
+                with_create_movement,
                 published_movement: false,
                 hidden_by_script: false,
                 solid_wall,
@@ -355,6 +363,13 @@ impl RoomSimulation {
         let pet_id = next_pet_wire_id();
         component.rebind_owner(pet_id);
         let graphs_and_mode = self.deployable_graphs();
+        let create_flags = resolve_entity_create_components(
+            graphs_and_mode.as_ref().map(|(g, _)| g.as_ref()),
+            definition,
+        );
+        let owner_component = create_flags.has_pet;
+        let with_create_movement = create_flags.requires_create_movement();
+        let effective_pet_owner = owner_component.then_some(owner);
         let (vitals, authored_body_vitals) = resolve_entity_vitals(
             graphs_and_mode.as_ref().map(|(g, _)| g.as_ref()),
             definition,
@@ -365,7 +380,7 @@ impl RoomSimulation {
             definition,
             authored_body_vitals,
         );
-        let Some(update) = entity_create_update(
+        let Some(update) = entity_create_update_ext(
             pet_id,
             team,
             HERO_BIT,
@@ -376,6 +391,8 @@ impl RoomSimulation {
             None,
             vitals.as_ref(),
             create_components,
+            effective_pet_owner,
+            with_create_movement,
         ) else {
             return;
         };
@@ -424,6 +441,11 @@ impl RoomSimulation {
             },
             crate::room_script_world::components::ScriptRequestsOutboxComponent::default(),
         ));
+        if let Some(pet_owner) = effective_pet_owner {
+            self.world.entity_mut(ecs_entity).insert(
+                crate::room_script_world::components::AuthoredPetOwner(pet_owner),
+            );
+        }
         let glide_vel = if velocity[0].hypot(velocity[2]) > 0.5 {
             velocity
         } else {
@@ -433,7 +455,7 @@ impl RoomSimulation {
             pet_id,
             RoomPet {
                 authored_owner: None,
-                owner_component: false,
+                owner_component,
                 owner,
                 ecs_entity,
                 team,
@@ -445,6 +467,7 @@ impl RoomSimulation {
                 yaw,
                 vitals,
                 create_components,
+                with_create_movement,
                 published_movement: glide_vel != [0.0; 3],
                 hidden_by_script: false,
                 solid_wall: false,
@@ -481,47 +504,6 @@ impl RoomSimulation {
                 )
             })
             .collect()
-    }
-
-    pub(in crate::game_combat) fn despawn_room_pet(&mut self, pet_id: u32) {
-        if self.remove_pet_entity(pet_id).is_some() {
-            Arc::make_mut(&mut self.actors_index_mut().retired_entity_ids).insert(pet_id);
-            self.events_mut().retired_enemies.push(pet_id);
-        }
-        // Clean up any flanking sub-pillars linked to this parent pet (e.g. Mei Ice Wall).
-        let children: Vec<u32> = self
-            .iter_pets()
-            .filter(|(_, p)| p.parent_pet == Some(pet_id))
-            .map(|(id, _)| id)
-            .collect();
-        for child_id in children {
-            if self.remove_pet_entity(child_id).is_some() {
-                Arc::make_mut(&mut self.actors_index_mut().retired_entity_ids).insert(child_id);
-                self.events_mut().retired_enemies.push(child_id);
-            }
-        }
-    }
-
-    pub(in crate::game_combat) fn retire_owner_pets_and_deployables(&mut self, owner: u32) {
-        let dead_pets: Vec<u32> = self
-            .iter_pets()
-            .filter(|(_, pet)| pet.owner == owner)
-            .map(|(id, _)| id)
-            .collect();
-        for pet_id in dead_pets {
-            self.despawn_room_pet(pet_id);
-        }
-        let dead_deployables: Vec<u32> = self
-            .iter_deployables()
-            .filter(|(_, d)| d.owner == owner)
-            .map(|(id, _)| id)
-            .collect();
-        for id in dead_deployables {
-            if self.remove_deployable_entity(id).is_some() {
-                Arc::make_mut(&mut self.actors_index_mut().retired_entity_ids).insert(id);
-                self.events_mut().retired_enemies.push(id);
-            }
-        }
     }
 
     pub(in crate::game_combat) fn spawn_impact_deployable(
@@ -595,9 +577,12 @@ impl RoomSimulation {
                 )
             },
         );
-        let has_pet_owner = body.is_some_and(|b| b.components.contains("STUPetComponent"));
-        let has_projectile_visual =
-            body.is_some_and(|b| b.components.contains("STUProjectileVisualComponent"));
+        let create_flags = resolve_entity_create_components(
+            graphs_and_mode.as_ref().map(|(g, _)| g.as_ref()),
+            spawn.definition,
+        );
+        let has_pet_owner = create_flags.has_pet;
+        let with_create_movement = create_flags.requires_create_movement();
         let Some(update) = entity_create_update_ext(
             entity,
             team,
@@ -610,7 +595,7 @@ impl RoomSimulation {
             vitals.as_ref(),
             supported,
             has_pet_owner.then_some(owner),
-            has_projectile_visual,
+            with_create_movement,
         ) else {
             return;
         };
@@ -663,7 +648,7 @@ impl RoomSimulation {
                 vitals,
                 create_components: supported,
                 has_pet_owner,
-                has_projectile_visual,
+                with_create_movement,
                 proximity,
                 spawned_tick: tick,
                 max_ticks,
@@ -680,68 +665,6 @@ impl RoomSimulation {
             },
         );
         self.events_mut().created.push(update);
-    }
-
-    pub(in crate::game_combat) fn transfer_owner_pets_and_deployables(
-        &mut self,
-        old_owner: u32,
-        new_owner: u32,
-    ) {
-        let pet_ids: Vec<Entity> = self.actors_index().pet_entities.values().copied().collect();
-        for entity in pet_ids {
-            let mut updated_owner = false;
-            let mut effective_pet_owner = None;
-            if let Some(mut pet) = self.world.get_mut::<RoomPet>(entity) {
-                if pet.owner == old_owner {
-                    pet.owner = new_owner;
-                    updated_owner = true;
-                    effective_pet_owner = pet.pet_owner();
-                }
-                if pet.attach == Some(old_owner) {
-                    pet.attach = Some(new_owner);
-                }
-            }
-            if updated_owner {
-                if let (Some(pet_owner), Some(mut component)) = (
-                    effective_pet_owner,
-                    self.world
-                        .get_mut::<crate::room_script_world::components::AuthoredPetOwner>(entity),
-                ) {
-                    component.0 = pet_owner;
-                }
-                if let Some(mut sub) = self
-                    .world
-                    .get_mut::<crate::room_script_world::components::ScriptSubjectComponent>(
-                    entity,
-                ) {
-                    sub.owner = new_owner;
-                }
-            }
-        }
-        let dep_ids: Vec<Entity> = self
-            .actors_index()
-            .deployable_entities
-            .values()
-            .copied()
-            .collect();
-        for entity in dep_ids {
-            let mut updated_owner = false;
-            if let Some(mut dep) = self.world.get_mut::<RoomDeployable>(entity) {
-                if dep.owner == old_owner {
-                    dep.owner = new_owner;
-                    updated_owner = true;
-                }
-            }
-            if updated_owner {
-                if let Some(mut sub) = self
-                    .world
-                    .get_mut::<crate::room_script_world::components::ScriptSubjectComponent>(
-                    entity,
-                ) {
-                    sub.owner = new_owner;
-                }
-            }
-        }
     }
 
     pub(in crate::game_combat) fn barrier_probe_entries(&self) -> Vec<BarrierProbeEntry> {
@@ -1245,43 +1168,52 @@ impl RoomSimulation {
                     let Some(mut pet) = self.world.get_mut::<RoomPet>(entity) else {
                         continue;
                     };
-                    let speed = pet.velocity[0].hypot(pet.velocity[2]);
-                    if speed > 0.1 {
-                        let dt = crate::game_clock::TICK_PERIOD.as_secs_f64();
-                        let step = [
-                            pet.velocity[0] * dt,
-                            pet.velocity[1] * dt,
-                            pet.velocity[2] * dt,
-                        ];
-                        let step_len = step[0].hypot(step[1]).hypot(step[2]);
-                        let blocked = step_len > 1e-4
-                            && frame.as_deref().is_some_and(|f| {
-                                let origin =
-                                    [pet.position[0], pet.position[1] + 0.9, pet.position[2]];
-                                let dir =
-                                    [step[0] / step_len, step[1] / step_len, step[2] / step_len];
-                                let site = Site {
-                                    entity: id,
-                                    instance: 0,
-                                    graph: 0,
-                                    node: None,
-                                };
-                                f.ray_cast(site, tick, origin, dir, step_len + 0.7)
-                                    .flatten()
-                                    .is_some()
-                            });
-                        if blocked {
-                            pet.velocity = [0.0; 3];
-                        } else {
-                            pet.position[0] += step[0];
-                            pet.position[1] += step[1];
-                            pet.position[2] += step[2];
-                            pet.velocity[0] *= 0.97;
-                            pet.velocity[2] *= 0.97;
-                            pet.published_movement = true;
+                    if pet.control_mover.is_some() {
+                        // Temporarily possessed pets are stepped exclusively by
+                        // `advance_temporary_control` (command-driven mover + VM).
+                        (None, pet.position)
+                    } else {
+                        let speed = pet.velocity[0].hypot(pet.velocity[2]);
+                        if speed > 0.1 {
+                            let dt = crate::game_clock::TICK_PERIOD.as_secs_f64();
+                            let step = [
+                                pet.velocity[0] * dt,
+                                pet.velocity[1] * dt,
+                                pet.velocity[2] * dt,
+                            ];
+                            let step_len = step[0].hypot(step[1]).hypot(step[2]);
+                            let blocked = step_len > 1e-4
+                                && frame.as_deref().is_some_and(|f| {
+                                    let origin =
+                                        [pet.position[0], pet.position[1] + 0.9, pet.position[2]];
+                                    let dir = [
+                                        step[0] / step_len,
+                                        step[1] / step_len,
+                                        step[2] / step_len,
+                                    ];
+                                    let site = Site {
+                                        entity: id,
+                                        instance: 0,
+                                        graph: 0,
+                                        node: None,
+                                    };
+                                    f.ray_cast(site, tick, origin, dir, step_len + 0.7)
+                                        .flatten()
+                                        .is_some()
+                                });
+                            if blocked {
+                                pet.velocity = [0.0; 3];
+                            } else {
+                                pet.position[0] += step[0];
+                                pet.position[1] += step[1];
+                                pet.position[2] += step[2];
+                                pet.velocity[0] *= 0.97;
+                                pet.velocity[2] *= 0.97;
+                                pet.published_movement = true;
+                            }
                         }
+                        (pet.component.take(), pet.position)
                     }
-                    (pet.component.take(), pet.position)
                 };
                 if let Some(mut component) = component_opt.take() {
                     let graphs = self.deployable_graphs().map(|(graphs, _)| graphs);

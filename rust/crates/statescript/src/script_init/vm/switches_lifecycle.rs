@@ -722,6 +722,7 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                     .movement_modifiers
                     .retain(|entry, _| entry.instance != key.instance || entry.state != key.raw);
             }
+            StateKind::CameraOrbit(_) => {}
             StateKind::ModifierControl { blocks_input: true } => {
                 self.machine.control_blocked = false;
             }

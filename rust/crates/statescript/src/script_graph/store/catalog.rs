@@ -469,6 +469,10 @@ impl GraphStore {
                 .into_iter()
                 .map(|(guid, [tag, health])| (guid, (tag, health)))
                 .collect(),
+            entity_component_flags: keyed_by_guid(bundle.entity_component_flags)?
+                .into_iter()
+                .map(|(guid, bits)| (guid, EntityCreateComponents::from_bits(bits)))
+                .collect(),
             persistent_projectiles,
             projectile_fields,
             mode_variables: keyed_by_guid(bundle.mode_variables)?
@@ -676,6 +680,39 @@ impl GraphStore {
     /// CASC-derived `.003` Mirror component presence `(STUTargetTagComponent #26, STUHealthComponent #51)`.
     pub fn entity_mirror_components(&self, definition: u64) -> Option<(bool, bool)> {
         self.entity_mirror_components.get(&definition).copied()
+    }
+
+    /// CASC-derived `.003` component flags governing `OP_CREATE` movement and
+    /// parent attachment (`STU_50BA775C`, `STUCharacterMoverComponent`,
+    /// `STUContactSetComponent`, `STUPetComponent`). Merges top-level
+    /// `entity_component_flags` with any `.components` lists present on the
+    /// bundle's entity/body/projectile records so synthetic fixtures work too.
+    pub fn entity_create_components(&self, definition: u64) -> EntityCreateComponents {
+        let mut flags = self
+            .entity_component_flags
+            .get(&definition)
+            .copied()
+            .unwrap_or_default();
+        if let Some(body) = self
+            .entities
+            .get(&definition)
+            .or_else(|| self.bodies.get(&definition))
+        {
+            flags = flags.merge(EntityCreateComponents::from_component_names(
+                body.components.iter().map(String::as_str),
+            ));
+        }
+        if let Some(proj) = self.persistent_projectiles.get(&definition) {
+            flags = flags.merge(EntityCreateComponents::from_component_names(
+                proj.components.iter().map(String::as_str),
+            ));
+        }
+        if let Some(enemy) = self.enemy_body(definition) {
+            flags = flags.merge(EntityCreateComponents::from_component_names(
+                enemy.components.iter().map(String::as_str),
+            ));
+        }
+        flags
     }
 
     pub(crate) fn is_projected_message_topic(&self, id: u64) -> bool {

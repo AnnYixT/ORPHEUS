@@ -263,10 +263,10 @@ pub use message_state::{
     PersistentMessageSender, PersistentMessageToken,
 };
 pub use types::{
-    AbilityCooldown, ChasePayload, Diagnostic, FrameAction, FrameCallout, InitFault, Instance,
-    Issue, MoveOutcome, MoveToKey, NodeObservations, PendingTimer, RandomCheckpoint, ReportedShot,
-    ShotEvent, Snapshot, SpawnSearch, SpawnSearchKey, StackBinding, State, StateKind,
-    UnknownsPolicy,
+    AbilityCooldown, CameraOrbitSettings, ChasePayload, Diagnostic, FrameAction, FrameCallout,
+    InitFault, Instance, Issue, MoveOutcome, MoveToKey, NodeObservations, PendingTimer,
+    RandomCheckpoint, ReportedShot, ShotEvent, Snapshot, SpawnSearch, SpawnSearchKey, StackBinding,
+    State, StateKind, UnknownsPolicy,
 };
 pub use types::{SprayAttachment, SprayPlacement, TetherConstraint};
 pub use world::{
@@ -540,6 +540,12 @@ impl Component {
             }
         }
         false
+    }
+
+    /// Active `STU_582E0D5F` camera orbit anti-clipping settings (`m_F4669F53`
+    /// ground collision lift and `m_1A76C130` vertical clearance), if any.
+    pub fn active_camera_orbit(&self) -> Option<CameraOrbitSettings> {
+        self.snapshot()?.active_camera_orbit()
     }
 
     /// Inspect the component's random stream without drawing from it.

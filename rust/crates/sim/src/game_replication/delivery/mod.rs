@@ -127,6 +127,7 @@ impl WorldDelivery {
             owner,
             queued: Vec::new(),
             created: HashSet::new(),
+            initial_baseline_entities: HashSet::new(),
             bots: HashMap::new(),
             pending_respawn_presentation: HashSet::new(),
             bot_controllers: HashMap::new(),
@@ -211,6 +212,7 @@ impl WorldDelivery {
     pub fn clear(&mut self) {
         self.queued.clear();
         self.created.clear();
+        self.initial_baseline_entities.clear();
         self.bots.clear();
         self.pending_respawn_presentation.clear();
         self.bot_controllers.clear();
@@ -352,6 +354,11 @@ impl WorldDelivery {
         self.refresh_selection = true;
         self.deferred_hero_pick = None;
         self.input.work.clear();
+        if let Some(control) = self.temporary_control.take() {
+            if control.active {
+                simulation.stop_temporary_control(control.source, control.lease.target);
+            }
+        }
         self.cancel_body_script(Some(simulation));
         if let Some(body) = self.body.take() {
             simulation.retire_player_body(body.id);
@@ -465,6 +472,15 @@ impl WorldDelivery {
         {
             return;
         }
+        let is_pet_owner_update = matches!(
+            &update.operation,
+            Some(Operation::Update(components))
+                if components.iter().any(|component| component.index == 72)
+        );
+        if is_pet_owner_update {
+            self.push(Record::baseline(update));
+            return;
+        }
         self.health_revision = self.health_revision.wrapping_add(1);
         let revision = self.health_revision;
         self.health_updates.insert(entity, revision);
@@ -515,10 +531,11 @@ impl WorldDelivery {
         }
     }
 
-    pub fn create_bot(&mut self, update: EntityUpdate) {
+    pub fn create_bot(&mut self, mut update: EntityUpdate) {
         if !self.world_started() || self.bots.contains_key(&update.entity) {
             return;
         }
+        self.projectile_references.remap_create_update(&mut update);
         self.bots.insert(update.entity, BotLifetime::Live);
         self.push(Record {
             update,

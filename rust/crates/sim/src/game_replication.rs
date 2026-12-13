@@ -503,6 +503,7 @@ pub struct WorldDelivery {
     queued: Vec<Arc<Record>>,
     #[cfg_attr(any(test, feature = "test-support"), doc(hidden))]
     pub created: HashSet<u32>,
+    initial_baseline_entities: HashSet<u32>,
     bots: HashMap<u32, BotLifetime>,
     pending_respawn_presentation: HashSet<u32>,
     bot_controllers: HashMap<u32, BotControllerState>,

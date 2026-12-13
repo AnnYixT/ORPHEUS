@@ -256,6 +256,7 @@ pub enum StateKind {
     KinematicsControl {
         mode: u8,
     },
+    CameraOrbit(CameraOrbitSettings),
     PlacementCast {
         valid: bool,
     },
@@ -721,6 +722,14 @@ pub struct Snapshot {
     pub(super) node_observations: NodeObservations,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CameraOrbitSettings {
+    /// `STU_582E0D5F::m_F4669F53` — lift camera above ground contact to avoid floor clipping.
+    pub ground_collision_lift: bool,
+    /// `STU_582E0D5F::m_1A76C130` — vertical camera clearance offset in meters.
+    pub vertical_clearance: f64,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FrameCallout {
     pub serial: u32,
@@ -757,6 +766,28 @@ impl Snapshot {
                 (effect.entity != self.entity && generation(effect.entity) == Some(captured))
                     .then_some(effect)
             })
+    }
+
+    /// Active `STU_582E0D5F` camera orbit anti-clipping settings (`m_F4669F53`
+    /// ground collision lift and `m_1A76C130` vertical clearance), if any
+    /// camera orbit state is currently running.
+    pub fn active_camera_orbit(&self) -> Option<CameraOrbitSettings> {
+        let mut active = false;
+        let mut combined = CameraOrbitSettings::default();
+        for instance in self.instances.values() {
+            for state in instance.states.values() {
+                if !state.active {
+                    continue;
+                }
+                if let StateKind::CameraOrbit(settings) = state.kind {
+                    active = true;
+                    combined.ground_collision_lift |= settings.ground_collision_lift;
+                    combined.vertical_clearance =
+                        combined.vertical_clearance.max(settings.vertical_clearance);
+                }
+            }
+        }
+        active.then_some(combined)
     }
 
     /// Values read by another body at the boundary of a room frame. Local

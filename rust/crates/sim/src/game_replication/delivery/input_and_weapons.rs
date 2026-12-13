@@ -152,7 +152,13 @@ impl WorldDelivery {
             snapshot.map_entity_references(|id| self.projectile_references.resolve(id));
             snapshot.resolve_entity_values(&resolve);
             self.observer_clean_identities.remove(&entity);
-            Some(encoder.queue_full(stream, &snapshot).map_err(invalid)?)
+            let is_late_join = self.initial_baseline_entities.remove(&entity);
+            let full = if is_late_join {
+                encoder.queue_full(stream, &snapshot)
+            } else {
+                encoder.queue_full_replaying_callouts(stream, &snapshot)
+            };
+            Some(full.map_err(invalid)?)
         };
         if let Some(chunk) = chunk {
             ensure_script_chunk_fits(
@@ -817,6 +823,7 @@ impl WorldDelivery {
                 body_pitch,
                 ..Movement::default()
             });
+            create.frame_lead = Some(0);
             self.push(Record {
                 update: EntityUpdate {
                     entity,
@@ -938,6 +945,7 @@ impl WorldDelivery {
                 flags: KEEP_MOVEMENT_ROTATION,
                 ..Movement::default()
             });
+            create.frame_lead = Some(0);
             self.biotic_views.insert(
                 entity,
                 BioticView {

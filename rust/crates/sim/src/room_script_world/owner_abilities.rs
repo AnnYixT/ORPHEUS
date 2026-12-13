@@ -268,7 +268,13 @@ impl RoomScriptWorld<'_> {
             .map(|p| p.total())
             .filter(|h| *h > 0.0)
             .or_else(|| self.authored_pet_max_health(site.graph));
-        let local_offset = spawn.attach.map(|_| {
+        let create_flags = self.graphs().entity_create_components(spawn.definition);
+        let effective_attach = if create_flags.forbids_parent_attachment() {
+            None
+        } else {
+            spawn.attach
+        };
+        let local_offset = effective_attach.map(|_| {
             if let Some(world_pos) = spawn.position {
                 let dx = world_pos[0] - own_pos[0];
                 let dy = (world_pos[1] - own_pos[1]).clamp(0.0, 2.2);
@@ -307,7 +313,7 @@ impl RoomScriptWorld<'_> {
                 pet_id,
                 spawn.pet_owner,
                 spawn.definition,
-                spawn.attach,
+                effective_attach,
                 pos,
                 yaw,
                 max_health,

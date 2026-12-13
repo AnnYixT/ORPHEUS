@@ -6579,6 +6579,7 @@ fn pet_and_deployable_spatial_targets_expose_absent_instead_of_unavailable_scrip
             yaw: 0,
             vitals: Some(Vitals::new(100.0, 0.0, 0.0)),
             create_components: (false, false),
+            with_create_movement: false,
             published_movement: false,
             solid_wall: false,
             parent_pet: None,

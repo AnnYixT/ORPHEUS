@@ -27,6 +27,7 @@ pub const SKIN_THEME: u8 = 0x40;
 pub const POOLS: usize = 16;
 
 pub use orpheus_core::{Movement, NO_INPUT};
+pub const KEEP_MOVEMENT_ROTATION: u32 = 0x0100_0000;
 pub const CREATE_BASE: u32 = u32::MAX;
 pub const ANGLE_UNITS: f64 = 65536.0 / std::f64::consts::TAU;
 pub(crate) const GMP_STATS_FIELDS: usize = 45;
@@ -852,23 +853,48 @@ pub fn select_frame<'a, Queued: Borrow<EntityUpdate>>(
     };
     if let Some(own) = own {
         let prefix = queued.len();
-        if prefix <= entities.len() && !entities.iter().any(|record| std::ptr::eq(*record, own)) {
-            let mut keep = entities.len().min(MAX_ENTITY_RECORDS - 1);
-            while keep >= prefix {
-                let mut records = entities[..keep].to_vec();
-                records.push(own);
-                let Ok(attempt) = encode(reliable, unreliable, &records) else {
-                    break; // Preserve the already validated packet.
-                };
-                if attempt.len() <= MAX_PAYLOAD {
-                    entities = records;
-                    payload = attempt;
-                    break;
+        if !entities.iter().any(|record| std::ptr::eq(*record, own)) {
+            if prefix <= entities.len() {
+                let mut keep = entities.len().min(MAX_ENTITY_RECORDS - 1);
+                while keep >= prefix {
+                    let mut records = entities[..keep].to_vec();
+                    records.push(own);
+                    let Ok(attempt) = encode(reliable, unreliable, &records) else {
+                        break; // Preserve the already validated packet.
+                    };
+                    if attempt.len() <= MAX_PAYLOAD {
+                        entities = records;
+                        payload = attempt;
+                        break;
+                    }
+                    if keep == prefix {
+                        break;
+                    }
+                    keep = prefix + (keep - prefix) / 2;
                 }
-                if keep == prefix {
-                    break;
+            } else if entities.len() < MAX_ENTITY_RECORDS {
+                // Queued updates already overflowed MAX_PAYLOAD and were trimmed
+                // below `prefix`. Keep the trimmed FIFO prefix in order and use
+                // remaining datagram headroom (deferring at most one already-
+                // overflowing queued record when > 1 fit) so the local player's
+                // movement pose is never starved during minefield / AI bursts.
+                let min_keep = usize::from(entities.len() > 1);
+                let mut keep = entities.len();
+                loop {
+                    let mut records = entities[..keep].to_vec();
+                    records.push(own);
+                    if let Ok(attempt) = encode(reliable, unreliable, &records) {
+                        if attempt.len() <= MAX_PAYLOAD {
+                            entities = records;
+                            payload = attempt;
+                            break;
+                        }
+                    }
+                    if keep <= min_keep {
+                        break;
+                    }
+                    keep -= 1;
                 }
-                keep = prefix + (keep - prefix) / 2;
             }
         }
     }

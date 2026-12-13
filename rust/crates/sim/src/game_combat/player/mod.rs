@@ -690,8 +690,6 @@ impl RoomSimulation {
         }
         let owner = state.owner;
         let id = state.id;
-        // A replaced or removed body retires the mines it deployed.
-        super::mine_room::retire_body_mines_ecs(&mut self.world, id.entity);
         if self.actors_index().players_by_wire.get(&id.entity).copied() == Some(handle.entity) {
             self.actors_index_mut()
                 .players_by_wire
@@ -703,6 +701,7 @@ impl RoomSimulation {
                 .observer_player_health
                 .retain(|(_, update)| update.entity != id.entity);
         }
+        self.actors_index_mut().entity_registry.remove(id.entity);
         if self
             .actors_index()
             .players_by_owner
@@ -721,8 +720,33 @@ impl RoomSimulation {
         }
         Arc::make_mut(&mut self.actors_index_mut().retired_entity_ids).insert(id.entity);
         if let Some(new_owner) = transfer_pets_to {
+            super::mine_room::transfer_body_mines_ecs(&mut self.world, id.entity, new_owner);
             self.transfer_owner_pets_and_deployables(id.entity, new_owner);
         } else {
+            // A replaced or removed body retires mines, projectile fields, in-flight
+            // projectiles, aura/staff links, soul anchors, and transitive pets/deployables.
+            super::mine_room::retire_body_mines_ecs(&mut self.world, id.entity);
+            self.retire_owner_projectile_fields(id.entity);
+            self.retire_body_flights(id);
+            let stale_entities: Vec<bevy_ecs::entity::Entity> = self
+                .world
+                .iter_entities()
+                .filter_map(|e| {
+                    let aura = e
+                        .get::<super::status_scripts::ActiveAuraStatusComponent>()
+                        .is_some_and(|a| a.key.0 == id.entity || a.key.2 == id.entity);
+                    let staff = e
+                        .get::<super::WitchStaffLinkComponent>()
+                        .is_some_and(|l| l.source_wire == id.entity || l.target_wire == id.entity);
+                    let soul = e
+                        .get::<super::SoulAnchorComponent>()
+                        .is_some_and(|s| s.body == id);
+                    (aura || staff || soul).then_some(e.id())
+                })
+                .collect();
+            for stale in stale_entities {
+                let _ = self.world.despawn(stale);
+            }
             self.retire_owner_pets_and_deployables(id.entity);
         }
         self.world.despawn(handle.entity);
@@ -733,6 +757,55 @@ impl RoomSimulation {
         true
     }
 
+    fn retire_body_flights(&mut self, body: BodyId) {
+        let flights: Vec<bevy_ecs::entity::Entity> = self
+            .world
+            .iter_entities()
+            .filter_map(|e| {
+                e.get::<super::FlightOwnerComponent>()
+                    .is_some_and(|owner| owner.owner == body)
+                    .then_some(e.id())
+            })
+            .collect();
+        for entity in flights {
+            if let Some(wire) = self
+                .world
+                .get::<super::AdmittedFlight>(entity)
+                .and_then(|flight| flight.flight.script_entity)
+            {
+                self.retire_projectile_controller(wire);
+            }
+            self.complete_observed_projectile(entity, 0, false, None);
+            if let Some(wire) = self
+                .world
+                .get::<super::ServerProjectileWireComponent>(entity)
+                .map(|w| w.0)
+            {
+                self.events_mut().retired_enemies.push(wire);
+            }
+            let _ = self.world.despawn(entity);
+        }
+    }
+
+    pub fn clear_owner_duplicate_reverts(&mut self, owner: u32) {
+        let stale: Vec<bevy_ecs::entity::Entity> = self
+            .world
+            .iter_entities()
+            .filter_map(|e| {
+                let pending = e
+                    .get::<super::PendingDuplicateRevertComponent>()
+                    .is_some_and(|p| p.owner == owner);
+                let active = e
+                    .get::<super::DuplicateStateComponent>()
+                    .is_some_and(|d| d.owner == owner);
+                (pending || active).then_some(e.id())
+            })
+            .collect();
+        for entity in stale {
+            let _ = self.world.despawn(entity);
+        }
+    }
+
     pub fn retire_player_body(&mut self, id: BodyId) -> bool {
         let Some(&entity) = self.actors_index().players_by_wire.get(&id.entity) else {
             return false;
@@ -741,6 +814,7 @@ impl RoomSimulation {
     }
 
     pub fn retire_player_owner(&mut self, owner: u32) -> Option<BodyId> {
+        self.clear_owner_duplicate_reverts(owner);
         let handle = self
             .actors_index_mut()
             .players_by_owner

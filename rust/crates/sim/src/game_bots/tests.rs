@@ -1062,6 +1062,36 @@ fn idle_bot_combat_impulse_uses_capsule_and_ticks_once() {
 }
 
 #[test]
+fn airborne_knockback_catches_up_across_skipped_ticks_and_lands() {
+    let mut bot = self::walker([0.0, 0.0, 10.0]);
+    Arc::get_mut(&mut bot.spawn).unwrap().route.clear();
+    let settings = MoverSettings::default();
+    let mut floor = |_, _, top: f64, bottom: f64| (bottom <= 0.0 && top >= 0.0).then_some(0.0);
+    bot.attach_collision(
+        &settings,
+        Arc::new(ContactWorld::new(Vec::new()).unwrap()),
+        0x08,
+        floor,
+    );
+    bot.queue_velocity_changes(vec![(12, VelocityChange::Impulse([4.0, 7.0, 0.0]))]);
+    assert!(bot.step_combat_motion(12, &settings, &mut floor));
+    assert!(bot.position[1] > 0.0, "bot must lift off on tick 12");
+
+    // Simulate a server scheduling hiccup jumping 80 ticks ahead in one call.
+    let _ = bot.step_combat_motion(92, &settings, &mut floor);
+    assert!(
+        (bot.position[1] - 0.0).abs() <= 0.03,
+        "airborne bot must catch up and land smoothly on floor, got y={}",
+        bot.position[1]
+    );
+    assert_eq!(
+        bot.movement_flags & IN_AIR,
+        0,
+        "landed bot must clear IN_AIR after catch-up"
+    );
+}
+
+#[test]
 fn grounded_bot_moves_once_per_small_horizontal_impulse() {
     #[derive(Deserialize)]
     struct Contract {

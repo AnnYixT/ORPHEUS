@@ -134,6 +134,7 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             StateKind::KinematicsControl { mode } => {
                 self.begin_kinematics_control(key, node, mode)?
             }
+            StateKind::CameraOrbit(_) => self.begin_camera_orbit(key, node)?,
             StateKind::PlacementCast { .. } => {
                 self.refresh_placement_cast(key, node)?;
                 self.register_tick(key, self.machine.now_ms);

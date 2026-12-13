@@ -37,27 +37,81 @@ impl ProjectileReferences {
             .copied()
             .or_else(|| self.known.contains(&actor).then_some(0))
     }
+    pub(super) fn remap_create_update(&self, update: &mut EntityUpdate) {
+        let Some(Operation::Create(create)) = update.operation.as_mut() else {
+            return;
+        };
+        if let Some(parent) = create.movement_parent {
+            if let Some(mapped) = self.resolve(parent).filter(|&id| id != 0) {
+                create.movement_parent = Some(mapped);
+            }
+        }
+        for component in &mut create.components {
+            if component.index == 72 {
+                if let Some(Some(crate::world::ComponentValue::Entity(owner))) =
+                    component.fields.first_mut()
+                {
+                    if let Some(mapped) = self.resolve(*owner).filter(|&id| id != 0) {
+                        *owner = mapped;
+                    }
+                }
+            }
+        }
+    }
 }
 
 use super::*;
 
 impl WorldDelivery {
+    fn preferred_projectile_alias_for(
+        &self,
+        actor: u32,
+        owner: u32,
+        token: ProjectileToken,
+    ) -> u32 {
+        // For the shooter, prioritize the confirmed client-predicted primary
+        // projectile ID (`original_entity(token)`) over fallback report aliases
+        // so attached/recon effects bind to the full-component predicted entity.
+        if let Some(original) = self
+            .body_script
+            .as_ref()
+            .filter(|script| script.id.entity == owner)
+            .and_then(|script| script.projectiles.as_ref())
+            .and_then(|projectiles| projectiles.original_entity(token))
+        {
+            if self.projectile_scene_ready(original) {
+                return original;
+            }
+        }
+        self.projectile_script_aliases_for(actor, owner, token)
+            .into_iter()
+            .filter(|alias| self.projectile_scene_ready(*alias))
+            .min()
+            .unwrap_or(0)
+    }
+
     pub(super) fn projectile_reference_aliases(
         &mut self,
         simulation: &RoomSimulation,
     ) -> ProjectileReferences {
-        let active: BTreeMap<_, _> = simulation
+        let mut active: BTreeMap<_, _> = simulation
             .scripted_projectile_positions()
             .map(|(actor, owner, token, _)| {
-                let alias = self
-                    .projectile_script_aliases_for(actor, owner, token)
-                    .into_iter()
-                    .filter(|alias| self.projectile_scene_ready(*alias))
-                    .min()
-                    .unwrap_or(0);
-                (actor, alias)
+                (
+                    actor,
+                    self.preferred_projectile_alias_for(actor, owner, token),
+                )
             })
             .collect();
+        for (actor, owner, token) in simulation.projectile_field_bindings() {
+            // Rebind shooter-side recon/attach effects onto the confirmed
+            // predicted primary projectile ID when available; observers keep
+            // the replicated room actor identity unless they hold an observed alias.
+            let alias = self.preferred_projectile_alias_for(actor, owner, token);
+            if alias != 0 {
+                active.entry(actor).or_insert(alias);
+            }
+        }
         if self.projectile_references.refresh(active) {
             // Alias receipt can change a reference without changing the VM's
             // revision, so a previously clean observer projection is now stale.
@@ -76,6 +130,11 @@ impl WorldDelivery {
             return;
         };
         for (_, owner, token, _) in simulation.scripted_projectile_positions() {
+            if owner == script.id.entity {
+                projectiles.retain_scripted_flight(token, tick);
+            }
+        }
+        for (_, owner, token) in simulation.projectile_field_bindings() {
             if owner == script.id.entity {
                 projectiles.retain_scripted_flight(token, tick);
             }
@@ -184,7 +243,7 @@ impl WorldDelivery {
             Some(
                 projection
                     .encoder
-                    .queue_full(stream, &snapshot)
+                    .queue_full_replaying_callouts(stream, &snapshot)
                     .map_err(io::Error::other)?,
             )
         };
@@ -1150,5 +1209,39 @@ mod tests {
         let after_refs = observer.projectile_reference_aliases(&sim);
         assert_eq!(after_refs.resolve(actor_0), Some(0));
         assert_eq!(after_refs.resolve(actor_1), Some(alias_1));
+    }
+
+    #[test]
+    fn remap_create_update_rebinds_movement_parent_and_component_72_to_viewer_alias() {
+        const SERVER_ACTOR: u32 = 0xc010_0042;
+        const PREDICTED_PRIMARY: u32 = 0xa000_0505;
+        let mut refs = ProjectileReferences::default();
+        refs.refresh(BTreeMap::from([(SERVER_ACTOR, PREDICTED_PRIMARY)]));
+
+        let mut create = crate::world::Create::new(
+            0x0400_0000_0000_0100,
+            vec![crate::world::Component {
+                index: 72,
+                fields: vec![Some(crate::world::ComponentValue::Entity(SERVER_ACTOR))],
+            }],
+        );
+        create.movement_parent = Some(SERVER_ACTOR);
+        let mut update = EntityUpdate {
+            entity: 0xc008_0010,
+            operation: Some(Operation::Create(Box::new(create))),
+            ..EntityUpdate::default()
+        };
+
+        refs.remap_create_update(&mut update);
+        let Some(Operation::Create(rebound)) = update.operation else {
+            panic!("expected OP_CREATE");
+        };
+        assert_eq!(rebound.movement_parent, Some(PREDICTED_PRIMARY));
+        assert_eq!(
+            rebound.components[0].fields,
+            vec![Some(crate::world::ComponentValue::Entity(
+                PREDICTED_PRIMARY
+            ))]
+        );
     }
 }

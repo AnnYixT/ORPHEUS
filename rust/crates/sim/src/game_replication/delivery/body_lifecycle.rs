@@ -521,6 +521,18 @@ impl WorldDelivery {
         if transition == BodyTransition::Transfer {
             scene.simulation_mut().swap_player_body(state)?;
         } else {
+            if let Some(control) = self.temporary_control.take() {
+                if control.active {
+                    scene
+                        .simulation_mut()
+                        .stop_temporary_control(control.source, control.lease.target);
+                }
+            }
+            if transition == BodyTransition::Create {
+                scene
+                    .simulation_mut()
+                    .clear_owner_duplicate_reverts(self.owner);
+            }
             let spawn_voice = match transition {
                 BodyTransition::Create => crate::game_combat::PlayerSpawnVoice::HeroSelect,
                 BodyTransition::Respawn => crate::game_combat::PlayerSpawnVoice::Respawn,
@@ -817,12 +829,19 @@ impl WorldDelivery {
                 });
             }
         }
+        let active_temp_target = self
+            .temporary_control
+            .as_ref()
+            .filter(|control| control.active)
+            .map(|control| control.lease.target);
         updates.extend(
             scene
                 .simulation()
                 .published_pet_movements()
                 .filter(|update| {
-                    self.tracks_current_bot(update.entity) && self.created.contains(&update.entity)
+                    active_temp_target != Some(update.entity)
+                        && self.tracks_current_bot(update.entity)
+                        && self.created.contains(&update.entity)
                 }),
         );
         Ok(updates)

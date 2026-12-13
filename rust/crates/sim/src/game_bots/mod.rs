@@ -884,61 +884,78 @@ impl Bot {
         }
         // Apply passive gravity whenever a collision-backed bot is unsupported over empty air
         // (e.g. knocked off a cliff or ledge) instead of letting patrol/anchor logic walk mid-air.
+        // Catch up across skipped server ticks (`CATCH_UP` bounded) until the bot lands cleanly.
         if !self.dead && self.collision.is_some() {
             let [x, y, z] = self.position;
             if ground(x, z, y + ARRIVED, y - STEP_UP).is_none() {
+                let ticks = self
+                    .last_tick
+                    .map_or(1, |last| tick.saturating_sub(last))
+                    .clamp(1, CATCH_UP);
+                let start = tick.saturating_sub(ticks - 1);
                 let dt = TICK_PERIOD.as_secs_f64();
-                let mut velocity = self.velocity;
-                velocity[1] = (velocity[1]
-                    - crate::mover_kinematics::WORLD_GRAVITY * GRAVITY_SCALE * dt)
-                    .max(-30.0);
-                let from = self.position;
-                let intended = [
-                    from[0] + velocity[0] * dt,
-                    from[1] + velocity[1] * dt,
-                    from[2] + velocity[2] * dt,
-                ];
-                let blockers = self.movement_blocker_snapshot(tick);
-                let blocker_slice = blockers.as_deref().unwrap_or(&[]);
-                let mut after = if let Some(collision) = self.collision.as_mut() {
-                    match collision.try_advance(
-                        tick,
-                        from,
-                        intended,
-                        dt,
-                        blocker_slice,
-                        Some(&mut velocity),
+                let mut landed_early = false;
+                for at in start..=tick {
+                    let mut velocity = self.velocity;
+                    velocity[1] = (velocity[1]
+                        - crate::mover_kinematics::WORLD_GRAVITY * GRAVITY_SCALE * dt)
+                        .max(-30.0);
+                    let from = self.position;
+                    let intended = [
+                        from[0] + velocity[0] * dt,
+                        from[1] + velocity[1] * dt,
+                        from[2] + velocity[2] * dt,
+                    ];
+                    let blockers = self.movement_blocker_snapshot(at);
+                    let blocker_slice = blockers.as_deref().unwrap_or(&[]);
+                    let mut after = if let Some(collision) = self.collision.as_mut() {
+                        match collision.try_advance(
+                            at,
+                            from,
+                            intended,
+                            dt,
+                            blocker_slice,
+                            Some(&mut velocity),
+                        ) {
+                            Ok(next) => next,
+                            Err(_) => intended,
+                        }
+                    } else {
+                        intended
+                    };
+                    let mut landed = false;
+                    if let Some(floor_y) = ground(
+                        after[0],
+                        after[2],
+                        from[1] + STEP_UP,
+                        after[1].min(from[1]) - 0.15,
                     ) {
-                        Ok(next) => next,
-                        Err(_) => intended,
-                    }
-                } else {
-                    intended
-                };
-                if let Some(floor_y) = ground(
-                    after[0],
-                    after[2],
-                    from[1] + STEP_UP,
-                    after[1].min(from[1]) - 0.15,
-                ) {
-                    if after[1] <= floor_y + 0.02 && velocity[1] <= 0.0 {
-                        after[1] = floor_y;
-                        velocity[1] = 0.0;
-                        self.movement_flags &= !IN_AIR;
+                        if after[1] <= floor_y + 0.02 && velocity[1] <= 0.0 {
+                            after[1] = floor_y;
+                            velocity[1] = 0.0;
+                            self.movement_flags &= !IN_AIR;
+                            landed = true;
+                        } else {
+                            self.movement_flags |= IN_AIR;
+                        }
                     } else {
                         self.movement_flags |= IN_AIR;
                     }
-                } else {
-                    self.movement_flags |= IN_AIR;
+                    self.position = after;
+                    self.velocity = velocity;
+                    self.target = None;
+                    self.waypoints.clear();
+                    self.held = [0; 2];
+                    self.last_tick = Some(at);
+                    self.moved_tick = Some(at);
+                    if landed {
+                        landed_early = at < tick;
+                        break;
+                    }
                 }
-                self.position = after;
-                self.velocity = velocity;
-                self.target = None;
-                self.waypoints.clear();
-                self.held = [0; 2];
-                self.last_tick = Some(tick);
-                self.moved_tick = Some(tick);
-                return Ok(());
+                if !landed_early {
+                    return Ok(());
+                }
             }
         }
         let sep = std::mem::take(&mut self.ally_separation);
