@@ -207,52 +207,54 @@ fn handle_friend_answer(ctx: &mut LobbyCtx<'_, '_>, m: &LobbyMessage) -> Result<
         ctx.session
             .send(&friend_request_clear_27108(account_id_from_lo(inviter_lo)))?;
     }
-    if accept && let Ok(Some(inviter_acc)) = ctx.lobby.accounts.by_id(inviter_lo) {
-        {
-            let mut my_profile = ctx.login.account.profile();
-            if !my_profile
-                .friends
-                .iter()
-                .any(|f| f.eq_ignore_ascii_case(&inviter_acc.name))
+    if accept {
+        if let Ok(Some(inviter_acc)) = ctx.lobby.accounts.by_id(inviter_lo) {
             {
-                my_profile.friends.push(inviter_acc.name.clone());
+                let mut my_profile = ctx.login.account.profile();
+                if !my_profile
+                    .friends
+                    .iter()
+                    .any(|f| f.eq_ignore_ascii_case(&inviter_acc.name))
+                {
+                    my_profile.friends.push(inviter_acc.name.clone());
+                }
             }
-        }
-        ctx.login.account.save()?;
-        {
-            let mut their_profile = inviter_acc.profile();
-            if !their_profile
-                .friends
-                .iter()
-                .any(|f| f.eq_ignore_ascii_case(&ctx.login.account.name))
+            ctx.login.account.save()?;
             {
-                their_profile.friends.push(ctx.login.account.name.clone());
+                let mut their_profile = inviter_acc.profile();
+                if !their_profile
+                    .friends
+                    .iter()
+                    .any(|f| f.eq_ignore_ascii_case(&ctx.login.account.name))
+                {
+                    their_profile.friends.push(ctx.login.account.name.clone());
+                }
             }
-        }
-        inviter_acc.save()?;
+            inviter_acc.save()?;
 
-        let inv_id = Identity::for_account(inviter_lo);
-        let my_id = Identity::for_account(me_lo);
-        let inv_p = inviter_acc.profile();
-        let my_p = ctx.login.account.profile();
-        ctx.session.send(&friend_added_27105(inv_id.account_id()))?;
-        ctx.session.send(&friend_cards_20809(
-            &[(&inv_p, inv_id, ctx.lobby.collection.portrait_frame(&inv_p))],
-            now,
-        ))?;
-        let _ = push_to_peer(
-            ctx.lobby,
-            inviter_lo,
-            friend_added_27105(my_id.account_id()),
-        );
-        let _ = push_to_peer(
-            ctx.lobby,
-            inviter_lo,
-            friend_cards_20809(
-                &[(&my_p, my_id, ctx.lobby.collection.portrait_frame(&my_p))],
+            let inv_id = Identity::for_account(inviter_lo);
+            let my_id = Identity::for_account(me_lo);
+            let inv_p = inviter_acc.profile();
+            let my_p = ctx.login.account.profile();
+            ctx.session.send(&friend_added_27105(inv_id.account_id()))?;
+            ctx.session.send(&friend_cards_20809(
+                &[(&inv_p, inv_id, ctx.lobby.collection.portrait_frame(&inv_p))],
                 now,
-            ),
-        );
+            ))?;
+            let _ = push_to_peer(
+                ctx.lobby,
+                inviter_lo,
+                friend_added_27105(my_id.account_id()),
+            );
+            let _ = push_to_peer(
+                ctx.lobby,
+                inviter_lo,
+                friend_cards_20809(
+                    &[(&my_p, my_id, ctx.lobby.collection.portrait_frame(&my_p))],
+                    now,
+                ),
+            );
+        }
     }
     Ok(())
 }

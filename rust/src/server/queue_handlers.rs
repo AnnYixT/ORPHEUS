@@ -58,23 +58,25 @@ pub(super) fn handle_queue_request(
             .get(&pid)
             .map(|p| p.members.clone())
             .unwrap_or_else(|| vec![me_lo]);
-        if has_roles && let Some(party) = social.state.parties.get_mut(&pid) {
-            party.queue_key = Some(key.clone());
-            party.queue_state = u64::from(if members.len() > 1 {
-                PICKING
-            } else {
-                SEARCHING
-            });
-            party.role_states.clear();
-            party.role_states.insert(
-                me_lo,
-                PartyRoleState {
-                    picked_roles: Vec::new(),
-                    accepted: true,
-                    ready: members.len() == 1,
-                    pass_role: None,
-                },
-            );
+        if has_roles {
+            if let Some(party) = social.state.parties.get_mut(&pid) {
+                party.queue_key = Some(key.clone());
+                party.queue_state = u64::from(if members.len() > 1 {
+                    PICKING
+                } else {
+                    SEARCHING
+                });
+                party.role_states.clear();
+                party.role_states.insert(
+                    me_lo,
+                    PartyRoleState {
+                        picked_roles: Vec::new(),
+                        accepted: true,
+                        ready: members.len() == 1,
+                        pass_role: None,
+                    },
+                );
+            }
         }
         (members, pid, has_roles)
     };
