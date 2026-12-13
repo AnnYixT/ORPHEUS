@@ -197,24 +197,24 @@ impl GroundProbe {
             return Ok(result);
         }
         // A wide probe can see a higher surface while the capsule is still
-        // underneath it. Landing can recover at most one step of penetration.
+        // underneath it. Landing can recover at most one step of penetration
+        // combining horizontal travel up a walkable slope and downward fall.
         let [vx, vy, vz] = pose.velocity;
-        let speed = vx.hypot(vz).min(top_speed(settings, pose.crouched));
-        let slope_rise = self.slope_tan * speed;
-        let max_landing_y = feet_y + slope_rise.max(-vy) * dt + f64::from(SKIN);
+        let slope_rise = self.slope_tan * vx.hypot(vz);
+        let max_landing_y = feet_y + (slope_rise + (-vy).max(0.0)) * dt + f64::from(SKIN);
         let previous_support = landing
             .as_ref()
             .and_then(|landing| landing.previous_support);
         let approach_support = |hit: GroundHit, limit_rise: bool| {
             let skin = f64::from(SKIN);
-            let continuing =
-                previous_support.is_some_and(|surface| hit.y <= surface.height_at(x, z) + skin);
+            let continuing = previous_support
+                .is_some_and(|surface| hit.y <= surface.height_at(x, z) + slope_rise * dt + skin);
             // The solver can stop the capsule while the feet are still below
             // the floor by the pogo lift. Admit a real support contact without
             // moving the feet and loading the spring by that entire distance.
             if hit.y > feet_y + skin
                 && (continuing
-                    || (pose.airborne
+                    || ((pose.airborne || previous_support.is_some())
                         && hit.y > max_landing_y
                         && landing.as_ref().is_some_and(|landing| {
                             capsule_rests_on(landing.body, [x, hit.y, z], hit.normal)
@@ -230,16 +230,43 @@ impl GroundProbe {
         if let Some(hit) =
             hit.filter(|hit| hit.normal[1] > self.slope_cos && hit.surface & NOT_GROUND == 0)
         {
-            (result.ground, result.landing_recovery) =
-                approach_support(hit, pose.airborne || previous_support.is_some());
+            let limit_rise = pose.airborne || previous_support.is_some();
+            (result.ground, result.landing_recovery) = approach_support(hit, limit_rise);
             if result.ground.is_some() {
                 result.supporting_shape = supporting_shape;
+            } else if limit_rise && hit.y > max_landing_y && max_landing_y >= bottom {
+                // An overhead placement above `max_landing_y` must not mask a
+                // walkable floor directly beneath the feet.
+                let mut lower_hit =
+                    rays.ground_with_breakables(x, z, max_landing_y, bottom, category, breakables);
+                let mut lower_shape = None;
+                let moving =
+                    self.layer_ground(world, [x, z], max_landing_y, bottom, category, breakables)?;
+                if let Some((moving, shape)) = moving.filter(|(moving, _)| {
+                    lower_hit.is_none_or(|lower| {
+                        lower.normal[1] <= self.slope_cos
+                            || lower.surface & NOT_GROUND != 0
+                            || moving.y > lower.y
+                    })
+                }) {
+                    lower_hit = Some(moving);
+                    lower_shape = Some(shape);
+                }
+                if let Some(lower) = lower_hit.filter(|lower| {
+                    lower.normal[1] > self.slope_cos && lower.surface & NOT_GROUND == 0
+                }) {
+                    (result.ground, result.landing_recovery) = approach_support(lower, limit_rise);
+                    if result.ground.is_some() {
+                        result.supporting_shape = lower_shape;
+                    }
+                }
             }
             // A pitched hull can put a lower face under the centre while the
             // disc still reaches the face supporting the feet.
             let check_hull_edge = !pose.airborne
                 && result.ground.is_some_and(|ground| ground.y < feet_y)
-                && supporting_shape
+                && result
+                    .supporting_shape
                     .and_then(|id| world.shape(id))
                     .is_some_and(|shape| matches!(shape.geometry(), StaticGeometry::Hull(_)));
             if !check_hull_edge {
@@ -303,7 +330,7 @@ impl GroundProbe {
             StaticGeometry::Hull(hull) => {
                 let frame = shape.frame().unwrap_or(ContactFrame::IDENTITY);
                 if let Some((face_point, face_normal)) =
-                    hull_support_face(hull, frame, point, cast.hit.normal)
+                    hull_support_face(hull, frame, point, cast.hit.normal, self.slope_cos32)
                 {
                     point = face_point;
                     normal = face_normal.map(f64::from);
@@ -313,12 +340,21 @@ impl GroundProbe {
         }
         result.non_ground_under |= surface & NOT_GROUND != 0;
         if surface & NOT_GROUND == 0 && normal[1] > f64::from(self.slope_cos32) {
-            let y = f64::from(plane_height(
+            let mut y = f64::from(plane_height(
                 start,
                 end,
                 point,
                 normal.map(|lane| lane as f32),
             ));
+            // A downward disc sweep hits the highest reachable point on a mesh
+            // triangle. Extrapolating above that point only happens beyond the
+            // uphill top crest and would otherwise lift the mover into empty air.
+            if matches!(shape.geometry(), StaticGeometry::Mesh(_))
+                && y > f64::from(point[1]) + f64::from(FACE_SLACK)
+            {
+                y = f64::from(point[1]);
+                normal = [0.0, 1.0, 0.0];
+            }
             if result
                 .ground
                 .is_some_and(|ground| y > max_landing_y || (y - feet_y).abs() >= feet_y - ground.y)
@@ -386,13 +422,15 @@ impl GroundProbe {
                 unrotate(frame.rotation, up),
             )
         });
-        let mut limit = (FACE_REACH * FACE_REACH) * 3.0;
+        let max_scale = mesh
+            .scale()
+            .into_iter()
+            .map(f32::abs)
+            .fold(1.0_f32, f32::max);
+        let reach = FACE_REACH.max(max_scale * SKIN + FACE_REACH * 0.5);
+        let mut limit = (reach * reach) * 3.0;
         let mut found = None;
-        for number in mesh.query(
-            sub(local, [FACE_REACH; 3]),
-            add(local, [FACE_REACH; 3]),
-            category,
-        ) {
+        for number in mesh.query(sub(local, [reach; 3]), add(local, [reach; 3]), category) {
             let triangle = mesh.triangle(number).expect("candidate from same mesh");
             if triangle.mask & MOVER == 0 {
                 continue;
@@ -477,23 +515,27 @@ fn hull_support_face(
     frame: ContactFrame,
     point: Vec3,
     normal: Vec3,
+    slope_cos: f32,
 ) -> Option<(Vec3, Vec3)> {
     // The sweep returns a padded hull witness and may blend normals at an
-    // edge. Use the authored face through the witness to measure foot height.
+    // edge. Use the authored face through the witness to measure foot height,
+    // preferring a walkable slope over an adjacent steep side face.
     let witness = sub(point, scale(normal, SKIN));
     let witness = unrotate(frame.rotation, sub(witness, frame.translation));
     let direction = unrotate(frame.rotation, normal);
-    let ([x, y, z, offset], _) = hull
+    let up = unrotate(frame.rotation, [0.0, 1.0, 0.0]);
+    let ([x, y, z, offset], _, _) = hull
         .planes
         .iter()
         .copied()
         .filter_map(|plane @ [x, y, z, offset]| {
             let face_normal = [x, y, z];
             let alignment = dot(face_normal, direction);
+            let walkable = dot(face_normal, up) > slope_cos;
             ((dot(face_normal, witness) - offset).abs() <= FACE_SLACK && alignment > 0.0)
-                .then_some((plane, alignment))
+                .then_some((plane, walkable, alignment))
         })
-        .max_by(|a, b| a.1.total_cmp(&b.1))?;
+        .max_by(|a, b| a.1.cmp(&b.1).then_with(|| a.2.total_cmp(&b.2)))?;
     let normal = [x, y, z];
     let point = add(witness, scale(normal, offset - dot(normal, witness)));
     Some((frame.place(point), rotate(frame.rotation, normal)))
@@ -864,7 +906,8 @@ mod tests {
         for normal in normals {
             let normal = rotate(frame.rotation, normal);
             let padded = add(frame.place(witness), scale(normal, SKIN));
-            let (point, normal) = hull_support_face(&hull, frame, padded, normal).unwrap();
+            let (point, normal) =
+                hull_support_face(&hull, frame, padded, normal, probe.slope_cos32).unwrap();
             let actual = plane_height(
                 add(expected, [0.0, 1.0, 0.0]),
                 sub(expected, [0.0, 1.0, 0.0]),
@@ -1273,10 +1316,173 @@ mod tests {
                 }
             }
         }
-        assert_eq!((hits, under_count), (628, 78));
+        assert_eq!((hits, under_count), (636, 78));
         assert_eq!(
             format!("{:x}", digest.finalize()),
-            "a51eddb226c77811d2bd6938f4271f9eed555fe930462d71f7d745d6fa764f8c"
+            "b7683e7b35ea6d5be262103b34981a5d07c15f181e2b4fce8be230161b5440a4"
+        );
+    }
+
+    #[test]
+    fn slope_probe_handles_combined_approach_overhangs_scaled_meshes_and_hull_edges() {
+        let settings = MoverSettings::default();
+        let probe = GroundProbe::new(&settings).unwrap();
+
+        // 1. Airborne horizontal + vertical approach onto a 40-deg slope (slope=0.8)
+        let ramp = [[0.0, 0.0, -3.0], [0.0, 0.0, 3.0], [4.0, 3.2, -3.0]];
+        let rays = TriangleIndex::new([SceneTriangle {
+            vertices: ramp,
+            mask: MOVER,
+            surface: 0,
+        }])
+        .unwrap();
+        let mesh = ContactMesh::new(
+            Mesh {
+                vertices: ramp.map(|p| p.map(|v| v as f32)).to_vec(),
+                triangles: vec![Triangle {
+                    corners: [0, 1, 2],
+                    wings: [-1; 3],
+                    mask: MOVER,
+                    surface: 0,
+                }],
+            },
+            [1.0; 3],
+            MOVER,
+        )
+        .unwrap();
+        let world = ContactWorld::new(vec![
+            StaticShape::new(StaticGeometry::Mesh(Arc::new(mesh)), None).unwrap(),
+        ])
+        .unwrap();
+        // At x=1.0, ramp_y = 0.80. Falling vy=-5.5 while moving vx=5.5 closes by ~0.16m in 16ms.
+        let hit = probe
+            .probe(
+                &rays,
+                &world,
+                &settings,
+                ProbePose {
+                    feet: [1.0, 0.66, -1.0],
+                    velocity: [5.5, -5.5, 0.0],
+                    spring: 0.0,
+                    crouched: false,
+                    airborne: true,
+                },
+                0.016,
+                MOVER,
+            )
+            .unwrap()
+            .ground
+            .expect("combined horizontal+vertical slope approach should land");
+        assert!((hit.y - 0.80).abs() < 1e-4, "{hit:?}");
+
+        // 2. Overhead raised panel above max_landing_y must not mask a real floor at feet_y.
+        let floor = [[-2.0, 0.0, -2.0], [-2.0, 0.0, 2.0], [2.0, 0.0, -2.0]];
+        let overhang = [[-2.0, 0.35, -2.0], [-2.0, 0.35, 2.0], [2.0, 0.35, -2.0]];
+        let stacked_rays = TriangleIndex::new([
+            SceneTriangle {
+                vertices: floor,
+                mask: MOVER,
+                surface: 0,
+            },
+            SceneTriangle {
+                vertices: overhang,
+                mask: MOVER,
+                surface: 0,
+            },
+        ])
+        .unwrap();
+        let empty_world = ContactWorld::new(Vec::new()).unwrap();
+        let under = probe
+            .probe(
+                &stacked_rays,
+                &empty_world,
+                &settings,
+                ProbePose {
+                    feet: [-0.5, 0.0, -0.5],
+                    velocity: [0.0, -1.0, 0.0],
+                    spring: 0.0,
+                    crouched: false,
+                    airborne: true,
+                },
+                0.016,
+                MOVER,
+            )
+            .unwrap()
+            .ground
+            .expect("lower floor under overhead placement should still support landing");
+        assert!(under.y.abs() < 1e-6, "{under:?}");
+
+        // 3. Large uniform placement scale (> 5x) must still resolve face() on edge sweeps.
+        let scaled_mesh = Arc::new(
+            ContactMesh::new(
+                Mesh {
+                    vertices: vec![[0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.4, 0.0]],
+                    triangles: vec![Triangle {
+                        corners: [0, 1, 2],
+                        wings: [-1; 3],
+                        mask: MOVER,
+                        surface: 0,
+                    }],
+                },
+                [8.0; 3],
+                MOVER,
+            )
+            .unwrap(),
+        );
+        let scaled_world = ContactWorld::new(vec![
+            StaticShape::new(StaticGeometry::Mesh(scaled_mesh), None).unwrap(),
+        ])
+        .unwrap();
+        let empty_rays = TriangleIndex::new([]).unwrap();
+        let scaled_hit = probe
+            .probe(
+                &empty_rays,
+                &scaled_world,
+                &settings,
+                ProbePose {
+                    feet: [-0.125, -0.05, 1.0],
+                    velocity: [0.0; 3],
+                    spring: 0.0,
+                    crouched: false,
+                    airborne: false,
+                },
+                0.016,
+                MOVER,
+            )
+            .unwrap()
+            .ground
+            .expect("scaled sloped placement mesh should resolve face()");
+        assert!((scaled_hit.y - (-0.05)).abs() < 2e-3, "{scaled_hit:?}");
+
+        // 4. Pitched hull edge witness prefers the walkable slope face over a steep side face.
+        let slope_n = [-0.5_f32, 0.866_025_4, 0.0];
+        let steep_n = [0.965_925_8_f32, 0.258_819_04, 0.0];
+        let edge_pt = [1.0_f32, 1.0, 0.0];
+        let hull = Hull {
+            mask: MOVER,
+            centroid: [0.0; 3],
+            vertices: Vec::new(),
+            planes: vec![
+                [steep_n[0], steep_n[1], steep_n[2], dot(steep_n, edge_pt)],
+                [slope_n[0], slope_n[1], slope_n[2], dot(slope_n, edge_pt)],
+            ],
+            faces: Vec::new(),
+            half_edges: Vec::new(),
+        };
+        // Blended GJK normal leans slightly more toward the steep side wall than the top slope.
+        let blended = orpheus_collision::contact_math::normalize([0.75, 0.66, 0.0]);
+        let padded = add(edge_pt, scale(blended, SKIN));
+        let (_, chosen_normal) = hull_support_face(
+            &hull,
+            ContactFrame::IDENTITY,
+            padded,
+            blended,
+            probe.slope_cos32,
+        )
+        .expect("walkable hull face should be chosen");
+        assert!(
+            chosen_normal[1] > probe.slope_cos32,
+            "expected walkable slope normal, got {chosen_normal:?}"
         );
     }
 }

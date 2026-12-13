@@ -2181,3 +2181,184 @@ fn withdrawing_an_airborne_drive_preserves_external_velocity() {
     mover.set_owner_move(None);
     assert_eq!(mover.pose.velocity, released);
 }
+
+#[test]
+fn walking_off_sloped_mesh_top_edge_does_not_extrapolate_into_air() {
+    use crate::{
+        collision_cache::{Mesh, Triangle},
+        collision_index::SceneTriangle,
+        contact_mesh::ContactMesh,
+        contact_world::{StaticGeometry, StaticShape},
+    };
+
+    let category = 0x18;
+    let ramp = [
+        [[0.0, 0.0, -5.0], [0.0, 0.0, 5.0], [2.0, 1.6, -5.0]],
+        [[0.0, 0.0, 5.0], [2.0, 1.6, 5.0], [2.0, 1.6, -5.0]],
+    ];
+    let rays = TriangleIndex::new(ramp.map(|vertices| SceneTriangle {
+        vertices,
+        mask: category,
+        surface: 0,
+    }))
+    .unwrap();
+    let mesh = ContactMesh::new(
+        Mesh {
+            vertices: vec![
+                [0.0, 0.0, -5.0],
+                [0.0, 0.0, 5.0],
+                [2.0, 1.6, -5.0],
+                [2.0, 1.6, 5.0],
+            ],
+            triangles: vec![
+                Triangle {
+                    corners: [0, 1, 2],
+                    wings: [-1; 3],
+                    mask: category,
+                    surface: 0,
+                },
+                Triangle {
+                    corners: [1, 3, 2],
+                    wings: [-1; 3],
+                    mask: category,
+                    surface: 0,
+                },
+            ],
+        },
+        [1.0; 3],
+        category,
+    )
+    .unwrap();
+    let world = Arc::new(
+        ContactWorld::new(vec![
+            StaticShape::new(StaticGeometry::Mesh(Arc::new(mesh)), None).unwrap(),
+        ])
+        .unwrap(),
+    );
+    let mut mover = Mover::new(
+        MoverSettings::default(),
+        world,
+        [1.5, 1.2, 0.0],
+        16384,
+        category,
+    )
+    .unwrap();
+    let mut max_y = 0.0_f64;
+    for frame in 1..=25 {
+        mover
+            .step(
+                &rays,
+                Command {
+                    frame,
+                    yaw: 16384,
+                    forward: 127,
+                    ..Command::default()
+                },
+                0.016,
+                |_, _| {},
+            )
+            .unwrap();
+        max_y = max_y.max(mover.pose().position[1]);
+    }
+    assert!(
+        max_y <= 1.615,
+        "walking past the ramp top crest (1.6 m) lifted feet to {max_y:.4} m"
+    );
+}
+
+#[test]
+fn landing_recovery_stays_grounded_across_concave_slope_transition() {
+    use crate::{
+        collision_cache::{Mesh, Triangle},
+        collision_index::SceneTriangle,
+        contact_mesh::ContactMesh,
+        contact_world::{StaticGeometry, StaticShape},
+    };
+
+    let category = 0x18;
+    let tris = [
+        [[-5.0, 0.0, -5.0], [-5.0, 0.0, 5.0], [0.0, 0.0, -5.0]],
+        [[-5.0, 0.0, 5.0], [0.0, 0.0, 5.0], [0.0, 0.0, -5.0]],
+        [[0.0, 0.0, -5.0], [0.0, 0.0, 5.0], [5.0, 4.5, -5.0]],
+        [[0.0, 0.0, 5.0], [5.0, 4.5, 5.0], [5.0, 4.5, -5.0]],
+    ];
+    let rays = TriangleIndex::new(tris.map(|vertices| SceneTriangle {
+        vertices,
+        mask: category,
+        surface: 0,
+    }))
+    .unwrap();
+    let mut vertices = Vec::new();
+    let mut triangles = Vec::new();
+    for tri in tris {
+        let base = vertices.len() as i32;
+        for v in tri {
+            vertices.push(v.map(|a| a as f32));
+        }
+        triangles.push(Triangle {
+            corners: [base, base + 1, base + 2],
+            wings: [-1; 3],
+            mask: category,
+            surface: 0,
+        });
+    }
+    let mesh = ContactMesh::new(
+        Mesh {
+            vertices,
+            triangles,
+        },
+        [1.0; 3],
+        category,
+    )
+    .unwrap();
+    let world = Arc::new(
+        ContactWorld::new(vec![
+            StaticShape::new(StaticGeometry::Mesh(Arc::new(mesh)), None).unwrap(),
+        ])
+        .unwrap(),
+    );
+    let mut mover = Mover::new(
+        MoverSettings::default(),
+        world,
+        [-0.25, -0.46, 0.0],
+        16384,
+        category,
+    )
+    .unwrap();
+    mover.posture.begin_velocity_launch();
+    mover.pose.velocity = [0.0, -1.0, 0.0];
+    let mut landed = false;
+    for frame in 1..=35 {
+        let forward = if landed { 127 } else { 0 };
+        mover
+            .step(
+                &rays,
+                Command {
+                    frame,
+                    yaw: 16384,
+                    forward,
+                    ..Command::default()
+                },
+                0.016,
+                |_, _| {},
+            )
+            .unwrap();
+        let in_air = mover.pose().flags & IN_AIR != 0;
+        if landed {
+            assert!(
+                !in_air,
+                "lost ground during landing_recovery concave slope transition at frame {frame}: {:?}",
+                mover.pose()
+            );
+        } else if !in_air {
+            landed = true;
+            assert!(mover.landing_recovery.is_some());
+        }
+    }
+    assert!(landed);
+    assert!(
+        mover.pose().position[0] > 1.0,
+        "expected mover to climb onto the ramp, ended at {:?}",
+        mover.pose().position
+    );
+}

@@ -641,12 +641,23 @@ fn placed_geometry(
         Shape::Hull(hull) => {
             let mut hull = hull.clone();
             if scale != [1.0; 3] {
+                if !scale.into_iter().all(|axis| axis.is_finite() && axis > 0.0) {
+                    return Err(ContactWorldError::InvalidGeometry);
+                }
                 hull.centroid = mul(hull.centroid, scale);
                 for vertex in &mut hull.vertices {
                     *vertex = mul(*vertex, scale);
                 }
+                // With axis scaling the inverse transpose maps plane normals.
                 for plane in &mut hull.planes {
-                    plane[3] *= scale[0];
+                    let [nx, ny, nz, w] = *plane;
+                    let [sx, sy, sz] = [nx / scale[0], ny / scale[1], nz / scale[2]];
+                    let length = sx.hypot(sy).hypot(sz);
+                    if length > 0.0 && length.is_finite() {
+                        *plane = [sx / length, sy / length, sz / length, w / length];
+                    } else {
+                        plane[3] *= scale[0];
+                    }
                 }
             }
             Ok(StaticGeometry::Hull(Arc::new(hull)))
@@ -926,5 +937,52 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn placed_hull_transforms_slope_planes_under_non_uniform_scale() {
+        let inv_sqrt2 = std::f32::consts::FRAC_1_SQRT_2;
+        let wedge = Hull {
+            mask: 0x18,
+            centroid: [0.5, 0.5, 0.0],
+            vertices: vec![[0.0, 0.0, 0.0], [1.0, 1.0, 0.0], [1.0, 0.0, 0.0]],
+            planes: vec![[-inv_sqrt2, inv_sqrt2, 0.0, 0.0]],
+            faces: vec![],
+            half_edges: vec![],
+        };
+        let cache = CollisionCache {
+            header: serde_json::from_value(json!({
+                "meshes": [], "hulls": 0, "models": 1, "placements": 1, "identifiers": []
+            }))
+            .unwrap(),
+            meshes: vec![],
+            hulls: vec![],
+            models: vec![vec![Shape::Hull(wedge)]],
+            placements: vec![Placement {
+                model: 0,
+                group: 0,
+                translation: [0.0; 3],
+                scale: [2.0, 1.0, 1.0],
+                rotation: ContactFrame::IDENTITY.rotation,
+            }],
+        };
+        let world = ContactWorld::from_movement_cache(cache, &BTreeSet::new()).unwrap();
+        let StaticGeometry::Hull(placed) = world.shape(0).unwrap().geometry() else {
+            panic!("expected placed hull");
+        };
+        let [nx, ny, nz, w] = placed.planes[0];
+        let expected_len = (0.5_f32).hypot(1.0);
+        assert!(
+            (nx - (-0.5 / expected_len)).abs() < 1e-5,
+            "{:?}",
+            placed.planes[0]
+        );
+        assert!(
+            (ny - (1.0 / expected_len)).abs() < 1e-5,
+            "{:?}",
+            placed.planes[0]
+        );
+        assert!(nz.abs() < 1e-6);
+        assert!(w.abs() < 1e-6);
     }
 }
