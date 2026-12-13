@@ -61,14 +61,22 @@ impl RoomSimulation {
                 .players_by_wire
                 .contains_key(&settlement.target)
             {
-                if let Some(hit) =
-                    self.apply_player_impact(settlement.source, tick, context, &impact)?
-                {
+                if let Some(hit) = self.apply_player_impact_with_armor(
+                    settlement.source,
+                    tick,
+                    context,
+                    &impact,
+                    crate::vitals::ArmorRule::Ignore,
+                )? {
                     hits.push(hit);
                 }
-            } else if let Some(hit) =
-                self.apply_bot_impact(settlement.source, tick, context, &impact)?
-            {
+            } else if let Some(hit) = self.apply_bot_impact_with_armor(
+                settlement.source,
+                tick,
+                context,
+                &impact,
+                crate::vitals::ArmorRule::Ignore,
+            )? {
                 hits.push(hit);
             }
         }
@@ -167,6 +175,23 @@ impl RoomSimulation {
         context: ShotContext,
         impact: &Impact,
     ) -> Result<Option<BotHit>, CombatError> {
+        self.apply_bot_impact_with_armor(
+            source,
+            shot_frame,
+            context,
+            impact,
+            crate::vitals::ArmorRule::Standard,
+        )
+    }
+
+    pub(in crate::game_combat) fn apply_bot_impact_with_armor(
+        &mut self,
+        source: u32,
+        shot_frame: u32,
+        context: ShotContext,
+        impact: &Impact,
+        armor_rule: crate::vitals::ArmorRule,
+    ) -> Result<Option<BotHit>, CombatError> {
         if self.state_mut(impact.entity)?.is_none() {
             // An impact carrying a retired wire identity must not damage its
             // replacement body.
@@ -206,10 +231,11 @@ impl RoomSimulation {
             return Ok(None);
         }
         self.wake_sleeping_actor(impact.entity, context.tick)?;
+        let health_floor = self.actor_minimum_health(impact.entity);
         let Some(state) = self.state_mut(impact.entity)? else {
             return Ok(None);
         };
-        let Some(result) = Self::damage_bot_with_hit(
+        let Some(result) = Self::damage_bot_with_hit_options(
             state,
             damage_amount,
             Death {
@@ -219,6 +245,10 @@ impl RoomSimulation {
             },
             context.now,
             Some(impact),
+            crate::vitals::DamageOptions {
+                armor_rule,
+                health_floor,
+            },
         ) else {
             return Ok(None);
         };
@@ -366,11 +396,31 @@ impl RoomSimulation {
         now: Duration,
         impact: Option<&Impact>,
     ) -> Option<crate::vitals::Damage> {
+        Self::damage_bot_with_hit_options(
+            state,
+            amount,
+            source,
+            now,
+            impact,
+            crate::vitals::DamageOptions::default(),
+        )
+    }
+
+    pub(in crate::game_combat) fn damage_bot_with_hit_options(
+        state: &mut BotState,
+        amount: f64,
+        source: Death,
+        now: Duration,
+        impact: Option<&Impact>,
+        options: crate::vitals::DamageOptions,
+    ) -> Option<crate::vitals::Damage> {
         if state.bot.dead {
             return None;
         }
         let tags = impact.map_or(&crate::script_init::HitTags::EMPTY, |hit| &hit.tags);
-        let result = state.vitals.damage_with_tags(amount, source, tags);
+        let result = state
+            .vitals
+            .damage_with_options(amount, source, tags, options);
         if let Some(script) = &mut state.stock_script {
             script.on_damage(state.vitals.total(), source, tags);
         }

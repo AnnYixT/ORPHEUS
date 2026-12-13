@@ -125,6 +125,25 @@ impl RoomSimulation {
         now: Duration,
         impact: Option<&Impact>,
     ) -> Result<Option<SettledHealth>, CombatError> {
+        self.apply_health_with_armor(
+            wire,
+            effect,
+            source,
+            now,
+            impact,
+            crate::vitals::ArmorRule::Standard,
+        )
+    }
+
+    pub(in crate::game_combat) fn apply_health_with_armor(
+        &mut self,
+        wire: u32,
+        effect: HealthEffect,
+        source: Death,
+        now: Duration,
+        impact: Option<&Impact>,
+        armor_rule: crate::vitals::ArmorRule,
+    ) -> Result<Option<SettledHealth>, CombatError> {
         let (attacker_out_dmg, _, attacker_out_heal, _, _) =
             self.actor_combat_modifiers(source.killer);
         let (_, victim_in_dmg, _, victim_in_heal, _) = self.actor_combat_modifiers(wire);
@@ -180,51 +199,46 @@ impl RoomSimulation {
                 HealthEffect::Damage(scaled)
             }
         };
-        let effect = match effect {
-            HealthEffect::Damage(amount) if amount > 0.0 => {
-                // Native minimum-health is an authored entity Stack. A nearby
-                // 200-HP turret cannot grant immunity; leaving or deleting the
-                // recipient script removes the floor with its Stack claim.
-                let clamp_floor = self.actor_minimum_health(wire);
-                if let Some((current, floor)) = clamp_floor {
-                    HealthEffect::Damage((current - floor).max(0.0).min(amount))
-                } else {
-                    HealthEffect::Damage(amount)
-                }
-            }
-            other => other,
-        };
-        self.commit_health(wire, effect, source, now, impact, false)
+        let health_floor = matches!(effect, HealthEffect::Damage(amount) if amount > 0.0)
+            .then(|| self.actor_minimum_health(wire))
+            .flatten();
+        self.commit_health_with_options(
+            wire,
+            effect,
+            source,
+            now,
+            impact,
+            false,
+            crate::vitals::DamageOptions {
+                armor_rule,
+                health_floor,
+            },
+        )
     }
 
-    fn actor_minimum_health(&self, wire: u32) -> Option<(f64, f64)> {
-        let (current, maximum, value) =
-            if let Some(&entity) = self.actors_index().by_wire.get(&wire) {
-                let state = self.world.get::<BotState>(entity)?;
-                if state.bot.dead {
-                    return None;
-                }
-                (
-                    state.vitals.total(),
-                    state.vitals.maximum(),
-                    state.script_state().read(19452)?,
-                )
-            } else {
-                let actor = self.player_body(self.player_handle_for_wire(wire)?)?;
-                let hp = actor.vitals()?;
-                if hp.death().is_some() {
-                    return None;
-                }
-                let snapshot = actor.runtime.as_ref()?.snapshot()?;
-                let value = snapshot.effective_entity_variables().get(&19452)?.clone();
-                (hp.total(), hp.maximum(), value)
-            };
+    pub(in crate::game_combat) fn actor_minimum_health(&self, wire: u32) -> Option<f64> {
+        let (maximum, value) = if let Some(&entity) = self.actors_index().by_wire.get(&wire) {
+            let state = self.world.get::<BotState>(entity)?;
+            if state.bot.dead {
+                return None;
+            }
+            (state.vitals.maximum(), state.script_state().read(19452)?)
+        } else {
+            let actor = self.player_body(self.player_handle_for_wire(wire)?)?;
+            let hp = actor.vitals()?;
+            if hp.death().is_some() {
+                return None;
+            }
+            let snapshot = actor.runtime.as_ref()?.snapshot()?;
+            let value = snapshot.effective_entity_variables().get(&19452)?.clone();
+            (hp.maximum(), value)
+        };
         let floor = match value {
             crate::script_wire::Value::Float(value) => value,
             crate::script_wire::Value::Integer(value) => value as f64,
             _ => return None,
         };
-        (floor.is_finite() && floor > 0.0).then_some((current, floor.min(maximum)))
+        (floor.is_finite() && floor > 0.0).then_some(floor.min(maximum))
     }
 
     pub(super) fn apply_boundary_death(
@@ -234,17 +248,19 @@ impl RoomSimulation {
         now: Duration,
     ) -> Result<Option<SettledHealth>, CombatError> {
         // Crossing the map boundary retires even an invulnerable or duplicated body.
-        self.commit_health(
+        self.commit_health_with_options(
             wire,
             HealthEffect::Damage(f64::MAX),
             source,
             now,
             None,
             true,
+            crate::vitals::DamageOptions::default(),
         )
     }
 
-    fn commit_health(
+    #[allow(clippy::too_many_arguments)]
+    fn commit_health_with_options(
         &mut self,
         wire: u32,
         effect: HealthEffect,
@@ -252,22 +268,23 @@ impl RoomSimulation {
         now: Duration,
         impact: Option<&Impact>,
         boundary: bool,
+        options: crate::vitals::DamageOptions,
     ) -> Result<Option<SettledHealth>, CombatError> {
         let critical = impact.is_some_and(|impact| impact.critical);
         if let Some(state) = self.state_mut(wire)? {
             let victim_team = state.bot.spawn.team;
             let target_facts = impact.map(|_| state.health_target_facts());
             let (delta, killed, named_pool_losses) = match effect {
-                HealthEffect::Damage(amount) => Self::damage_bot_with_hit(
-                    state, amount, source, now, impact,
-                )
-                .map_or((0.0, false, None), |outcome| {
-                    (
-                        -outcome.dealt,
-                        outcome.killed,
-                        Some(outcome.named_pool_losses),
-                    )
-                }),
+                HealthEffect::Damage(amount) => {
+                    Self::damage_bot_with_hit_options(state, amount, source, now, impact, options)
+                        .map_or((0.0, false, None), |outcome| {
+                            (
+                                -outcome.dealt,
+                                outcome.killed,
+                                Some(outcome.named_pool_losses),
+                            )
+                        })
+                }
                 HealthEffect::Heal(amount) if !state.bot.dead => {
                     (state.vitals.heal(amount), false, None)
                 }
@@ -392,6 +409,18 @@ impl RoomSimulation {
                         named_pool_losses: Vec::new(),
                     }));
                 }
+            } else if let HealthEffect::Heal(amount) = effect {
+                if self.actors_index().pet_entities.contains_key(&wire)
+                    || self.actors_index().deployable_entities.contains_key(&wire)
+                {
+                    let healed = self.heal_barrier_or_deployable(wire, amount);
+                    return Ok(Some(SettledHealth {
+                        delta: healed,
+                        killed: false,
+                        elim_fire: 0,
+                        named_pool_losses: Vec::new(),
+                    }));
+                }
             }
             return Ok(None);
         };
@@ -403,9 +432,11 @@ impl RoomSimulation {
                     .map(|state| state.health_target_facts());
                 let evidence = impact.zip(target_facts.as_ref());
                 if let Some((owner, outcome, health)) = if boundary {
-                    self.damage_unprotected_player_body(id, amount, source, evidence)
+                    self.damage_unprotected_player_body_with_options(
+                        id, amount, source, evidence, options,
+                    )
                 } else {
-                    self.damage_player_body_by_wire(id, amount, source, evidence)
+                    self.damage_player_body_with_options(id, amount, source, evidence, options)
                 } {
                     self.events_mut().scripted_health.extend(health);
                     let mut elim_fire = 100u8;
@@ -1074,9 +1105,14 @@ impl RoomSimulation {
                 frame: tick,
                 killer: source,
             };
-            if let Ok(Some(outcome)) =
-                self.apply_health(target, HealthEffect::Damage(amount), death, now, None)
-            {
+            if let Ok(Some(outcome)) = self.apply_health_with_armor(
+                target,
+                HealthEffect::Damage(amount),
+                death,
+                now,
+                None,
+                crate::vitals::ArmorRule::Ignore,
+            ) {
                 if outcome.delta < 0.0 {
                     self.emit_ability_damage_feedback(
                         source,

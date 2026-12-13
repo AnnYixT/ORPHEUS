@@ -1937,3 +1937,92 @@ fn companion_summoned_character_projects_root() {
     let ecs = room.actors_index().pet_entities[&wire];
     assert!(room.world.get::<RoomPet>(ecs).unwrap().vitals.is_some());
 }
+
+#[test]
+fn retain_unpossessed_entity_pet_preserves_comp_72_ownership() {
+    let mut room = RoomSimulation::new(Vec::new()).unwrap();
+    let graphs = single_state_store(json!({
+        "pos": 1, "uid": 1, "rid": 1, "remote": -1,
+        "class": "STUStatescriptState", "state": 0,
+        "server_only": false, "client_only": false, "fields": {
+            "m_2BBEEAB8": 1, "m_beginPlug": { "$": "STUStatescriptInputPlug", "links": [] }
+        }
+    }));
+    room.set_script_graphs(graphs.clone(), 1);
+    let mut world = crate::script_init::EmptyWorld;
+    let comp = Component::start(
+        graphs,
+        0xa000_0101,
+        Variables::new(),
+        vec![Root::new(1, 1)],
+        1,
+        &mut world,
+        crate::script_init::MAX_INIT_WORK,
+    )
+    .unwrap();
+    room.retain_unpossessed_entity_pet(
+        0xa000_0101,
+        0x02E0_0000_0000_1234,
+        0,
+        0x0400_0000_0000_0001,
+        [1.0, 2.0, 3.0],
+        [0.0; 3],
+        0,
+        comp,
+        10,
+    );
+    assert_eq!(room.actors_index().pet_entities.len(), 1);
+    let pet_ecs = *room.actors_index().pet_entities.values().next().unwrap();
+    let pet = room.world.get::<RoomPet>(pet_ecs).unwrap();
+    assert!(pet.owner_component);
+    let created = room.take_created();
+    assert_eq!(created.len(), 1);
+    let Some(Operation::Create(create)) = &created[0].operation else {
+        panic!("expected Create operation");
+    };
+    assert!(create.components.iter().any(|c| c.index == 72));
+}
+
+#[test]
+fn deployable_heal_restores_vitals_and_emits_health_update() {
+    let mut room = RoomSimulation::new(Vec::new()).unwrap();
+    let dep = 0xc009_0001;
+    let ecs_entity = room.world.spawn_empty().id();
+    room.insert_deployable_entity(
+        dep,
+        RoomDeployable {
+            owner: 0xa000_0101,
+            ecs_entity,
+            team: 0,
+            definition: 0x0400_0000_0000_7777,
+            position: [0.0; 3],
+            yaw: 0,
+            vitals: Some(crate::vitals::Vitals::new(200.0, 0.0, 0.0)),
+            create_components: (true, true),
+            pet_owner: None,
+            with_create_movement: false,
+            proximity: None,
+            spawned_tick: 10,
+            max_ticks: 600,
+            armed_effects: None,
+            observer_baseline: None,
+            receiver: None,
+            native_projectile_token: None,
+            projectile_controller_stopped: false,
+            projectile_velocity: [0.0; 3],
+            pull: None,
+            fuse: None,
+            script_motion: motion::ScriptMotion::default(),
+            component: None,
+            retirement_requested: false,
+        },
+    );
+    assert_eq!(
+        room.damage_barrier_or_deployable(dep, false, 80.0, 0xa000_0202, 11, Duration::ZERO),
+        80.0
+    );
+    let _ = room.take_scripted_health();
+    let healed = room.heal_barrier_or_deployable(dep, 50.0);
+    assert!((healed - 50.0).abs() < 1e-6);
+    assert_eq!(room.take_scripted_health().len(), 1);
+}

@@ -801,14 +801,15 @@ impl Mover {
             self.category,
             self.landing_recovery,
         )?;
-        // Allow standing solidly on top of an enemy actor's head capsule.
+        // Allow standing solidly on top of an enemy actor's head capsule or rising solid blocker.
+        let self_radius = if self.posture.crouched() {
+            settings.crouch_radius
+        } else {
+            settings.stand_radius
+        };
+        self.resolve_rising_blocker_lift(blockers, self_radius);
         let mut standing_on_actor = false;
         if !blockers.is_empty() && self.pose.velocity[1] <= 0.5 {
-            let self_radius = if self.posture.crouched() {
-                settings.crouch_radius
-            } else {
-                settings.stand_radius
-            };
             let feet_y = self.pose.position[1];
             let mut best_crown: Option<f64> = None;
             for blocker in blockers {

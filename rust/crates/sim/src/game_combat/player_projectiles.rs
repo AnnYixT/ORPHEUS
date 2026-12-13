@@ -195,9 +195,16 @@ impl RoomSimulation {
             } else {
                 Vec::new()
             };
+            let absorption_volumes =
+                if !piercing && !mine_handoff && !policy.healing && policy.affects_enemies {
+                    self.absorption_matrix_volumes()
+                } else {
+                    Vec::new()
+                };
             let amp_surfaces =
                 self.amplification_surfaces(owner.entity, Some(context.team), ffa, context.tick);
             let mut hit_barrier: Option<(u32, bool, f64)> = None;
+            let mut absorbed_by: Option<(u32, f64)> = None;
             let (
                 token,
                 launch_frame,
@@ -247,10 +254,42 @@ impl RoomSimulation {
                         if let Some((b_wire, b_is_pet, b_dist, b_normal)) =
                             barrier_probe_fn(origin, direction, limit)
                         {
+                            if let Some((defender, m_dist)) = Self::probe_absorption_matrix_volumes(
+                                &absorption_volumes,
+                                owner.entity,
+                                Some(context.team),
+                                ffa,
+                                origin,
+                                direction,
+                                b_dist,
+                            ) {
+                                hit_barrier = None;
+                                absorbed_by = Some((defender, m_dist));
+                                return Ok(Some(crate::static_ray::SurfaceHit {
+                                    distance: m_dist,
+                                    normal: [-direction[0], -direction[1], -direction[2]],
+                                }));
+                            }
                             hit_barrier = Some((b_wire, b_is_pet, b_dist));
                             return Ok(Some(crate::static_ray::SurfaceHit {
                                 distance: b_dist,
                                 normal: b_normal,
+                            }));
+                        }
+                        if let Some((defender, m_dist)) = Self::probe_absorption_matrix_volumes(
+                            &absorption_volumes,
+                            owner.entity,
+                            Some(context.team),
+                            ffa,
+                            origin,
+                            direction,
+                            limit,
+                        ) {
+                            hit_barrier = None;
+                            absorbed_by = Some((defender, m_dist));
+                            return Ok(Some(crate::static_ray::SurfaceHit {
+                                distance: m_dist,
+                                normal: [-direction[0], -direction[1], -direction[2]],
                             }));
                         }
                         Ok(world_hit)
@@ -284,6 +323,35 @@ impl RoomSimulation {
                     result,
                 )
             };
+            if let (Some((defender, _)), Ok(Some(end))) = (absorbed_by, &result) {
+                if end.impact && end.contact.is_none() {
+                    self.finish_projectile_controller(
+                        entity,
+                        end.point,
+                        false,
+                        false,
+                        context.tick,
+                    );
+                    let blocked_damage = proj_barrier_damage;
+                    if blocked_damage > 0.0 {
+                        if let Some((blocker_owner, _)) = self.resolve_player_owner(defender) {
+                            let now_secs = Self::sim_now_secs(context.tick);
+                            self.services_mut().scoreboard.record_damage_blocked(
+                                blocker_owner,
+                                blocked_damage,
+                                now_secs,
+                            );
+                        }
+                    }
+                    outcomes.push(FlightOutcome::Ended {
+                        token,
+                        travelled: end.travelled,
+                        impact: false,
+                        point: None,
+                    });
+                    continue;
+                }
+            }
             if let (Some((b_wire, b_is_pet, _)), Ok(Some(end))) = (hit_barrier, &result) {
                 if end.impact && end.contact.is_none() && proj_barrier_damage > 0.0 {
                     let (out_dmg, _, _, _, _) = self.actor_combat_modifiers(owner.entity);

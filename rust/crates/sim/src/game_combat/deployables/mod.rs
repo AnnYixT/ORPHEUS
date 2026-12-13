@@ -13,6 +13,7 @@ use std::{
 };
 
 mod amplification;
+mod barriers;
 mod companion;
 mod fuse;
 mod motion;
@@ -130,6 +131,7 @@ pub struct BarrierProbeEntry {
     pub(super) max_health: f64,
     pub(super) position: Vec3,
     pub(super) yaw: i32,
+    pub(super) pitch: i32,
     pub(super) local_offset: Option<Vec3>,
     pub(super) receiver: Option<Arc<receivers::ReceiverShape>>,
 }
@@ -147,6 +149,7 @@ pub(super) struct RoomPet {
     pub(super) position: Vec3,
     pub(super) velocity: Vec3,
     pub(super) yaw: i32,
+    pub(super) pitch: i32,
     pub(super) vitals: Option<Vitals>,
     pub(super) create_components: (bool, bool),
     pub(super) with_create_movement: bool,

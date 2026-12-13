@@ -2362,3 +2362,193 @@ fn landing_recovery_stays_grounded_across_concave_slope_transition() {
         mover.pose().position
     );
 }
+
+#[test]
+fn reinhardt_charge_mover_respects_authored_modifiers() {
+    use crate::{
+        collision_cache::{Mesh, Triangle},
+        collision_index::SceneTriangle,
+        contact_mesh::ContactMesh,
+        contact_world::{StaticGeometry, StaticShape},
+    };
+
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../fixtures/behavior/reinhardt-charge-mover-v1.json"
+    ))
+    .unwrap();
+    assert_eq!(fixture["case_id"], "reinhardt-charge-mover-v1");
+    let input = &fixture["input"];
+    let begin_frame = input["begin_frame"].as_u64().unwrap() as u32;
+    let travel_frames = input["travel_frames"].as_u64().unwrap() as u32;
+    let category = 0x18;
+    let tris = [
+        [[-50.0, 0.0, -50.0], [-50.0, 0.0, 50.0], [50.0, 0.0, -50.0]],
+        [[-50.0, 0.0, 50.0], [50.0, 0.0, 50.0], [50.0, 0.0, -50.0]],
+    ];
+    let rays = TriangleIndex::new(tris.map(|vertices| SceneTriangle {
+        vertices,
+        mask: category,
+        surface: 0,
+    }))
+    .unwrap();
+    let mesh = ContactMesh::new(
+        Mesh {
+            vertices: tris.iter().flatten().map(|p| p.map(|a| a as f32)).collect(),
+            triangles: vec![
+                Triangle {
+                    corners: [0, 1, 2],
+                    wings: [-1; 3],
+                    mask: category,
+                    surface: 0,
+                },
+                Triangle {
+                    corners: [3, 4, 5],
+                    wings: [-1; 3],
+                    mask: category,
+                    surface: 0,
+                },
+            ],
+        },
+        [1.0; 3],
+        category,
+    )
+    .unwrap();
+    let world = Arc::new(
+        ContactWorld::new(vec![
+            StaticShape::new(StaticGeometry::Mesh(Arc::new(mesh)), None).unwrap(),
+        ])
+        .unwrap(),
+    );
+    let mut mover = Mover::new(
+        MoverSettings::default(),
+        world,
+        [0.0, 0.0, 0.0],
+        0,
+        category,
+    )
+    .unwrap();
+    let mut active = BTreeMap::new();
+    for (slot, m) in input["modifiers"].as_array().unwrap().iter().enumerate() {
+        let index = m[0].as_u64().unwrap() as u8;
+        let operation = match m[1].as_str().unwrap() {
+            "set" => Operation::Set,
+            "add" => Operation::Add,
+            "multiply" => Operation::Multiply,
+            other => panic!("unexpected op {other}"),
+        };
+        active.insert(
+            ModifierKey {
+                instance: 1,
+                state: 1,
+                slot,
+            },
+            Modifier {
+                index,
+                operation,
+                value: m[2].as_f64().unwrap(),
+                priority: 10.0,
+            },
+        );
+    }
+    for offset in 0..travel_frames {
+        let frame = begin_frame + offset;
+        mover.track_modifiers(frame, &active);
+        mover
+            .step(
+                &rays,
+                Command {
+                    frame,
+                    forward: 127,
+                    ..Command::default()
+                },
+                0.016,
+                |_, _| {},
+            )
+            .unwrap();
+    }
+    let horiz = mover.pose().velocity[0].hypot(mover.pose().velocity[2]);
+    assert!(
+        horiz > 10.0,
+        "charge mover must accelerate forward, got {horiz}"
+    );
+}
+
+#[test]
+fn rising_solid_blocker_lifts_embedded_actor() {
+    use crate::{
+        collision_cache::{Mesh, Triangle},
+        collision_index::SceneTriangle,
+        contact_mesh::ContactMesh,
+        contact_world::{StaticGeometry, StaticShape},
+    };
+
+    let category = 0x18;
+    let tris = [
+        [[-10.0, 0.0, -10.0], [-10.0, 0.0, 10.0], [10.0, 0.0, -10.0]],
+        [[-10.0, 0.0, 10.0], [10.0, 0.0, 10.0], [10.0, 0.0, -10.0]],
+    ];
+    let rays = TriangleIndex::new(tris.map(|vertices| SceneTriangle {
+        vertices,
+        mask: category,
+        surface: 0,
+    }))
+    .unwrap();
+    let mesh = ContactMesh::new(
+        Mesh {
+            vertices: tris.iter().flatten().map(|p| p.map(|a| a as f32)).collect(),
+            triangles: vec![
+                Triangle {
+                    corners: [0, 1, 2],
+                    wings: [-1; 3],
+                    mask: category,
+                    surface: 0,
+                },
+                Triangle {
+                    corners: [3, 4, 5],
+                    wings: [-1; 3],
+                    mask: category,
+                    surface: 0,
+                },
+            ],
+        },
+        [1.0; 3],
+        category,
+    )
+    .unwrap();
+    let world = Arc::new(
+        ContactWorld::new(vec![
+            StaticShape::new(StaticGeometry::Mesh(Arc::new(mesh)), None).unwrap(),
+        ])
+        .unwrap(),
+    );
+    let mut mover = Mover::new(
+        MoverSettings::default(),
+        world,
+        [0.0, 0.0, 0.0],
+        0,
+        category,
+    )
+    .unwrap();
+    let blocker = crate::contact_cache::CapsulePose {
+        position: [0.0, 0.0, 0.0],
+        radius: 0.78,
+        top: 2.0,
+    };
+    mover
+        .step_against(
+            &rays,
+            Command {
+                frame: 1,
+                ..Command::default()
+            },
+            0.016,
+            &[blocker],
+            |_, _| {},
+        )
+        .unwrap();
+    assert!(
+        mover.pose().position[1] >= 2.7,
+        "expected rising blocker to lift actor to top (2.78m), got {:?}",
+        mover.pose().position
+    );
+}

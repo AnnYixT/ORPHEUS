@@ -353,21 +353,22 @@ impl PlayerBodyState {
         (pulses, expired_tokens, healed)
     }
 
-    fn receive_damage(
+    fn receive_damage_with_options(
         &mut self,
         amount: f64,
         source: Death,
         tags: &crate::script_init::HitTags,
+        options: crate::vitals::DamageOptions,
     ) -> Damage {
         let result = if let Some(runtime) = &mut self.runtime {
-            let result = runtime.receive_damage(amount, source, tags);
+            let result = runtime.receive_damage_with_options(amount, source, tags, options);
             self.mover.set_authored_facing(runtime.authored_facing());
             result
         } else {
             self.halted_vitals
                 .as_mut()
                 .map_or_else(Damage::default, |vitals| {
-                    vitals.damage_with_tags(amount, source, tags)
+                    vitals.damage_with_options(amount, source, tags, options)
                 })
         };
         if result.killed {

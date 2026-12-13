@@ -689,6 +689,14 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
         )
     }
 
+    fn active_critical_profile(&self) -> Option<u64> {
+        self.tags_mods()
+            .combat_mods
+            .values()
+            .rev()
+            .find_map(|entry| entry.critical_profile)
+    }
+
     fn set_ult_charge_scale(&mut self, scale: f64) {
         if scale.is_finite() && scale >= 0.0 {
             self.ult_charge_scale = scale.clamp(0.0, 10.0);
@@ -845,10 +853,25 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
         source: Death,
         tags: &crate::script_init::HitTags,
     ) -> Damage {
+        self.receive_damage_with_options(
+            amount,
+            source,
+            tags,
+            crate::vitals::DamageOptions::default(),
+        )
+    }
+
+    fn receive_damage_with_options(
+        &mut self,
+        amount: f64,
+        source: Death,
+        tags: &crate::script_init::HitTags,
+        options: crate::vitals::DamageOptions,
+    ) -> Damage {
         let result = self
             .vitals_comp_mut()
             .vitals
-            .damage_with_tags(amount, source, tags);
+            .damage_with_options(amount, source, tags, options);
         if result.killed {
             self.motion_outbox_mut().scripted_motion = None;
             self.motion_outbox_mut().velocity_changes.clear();

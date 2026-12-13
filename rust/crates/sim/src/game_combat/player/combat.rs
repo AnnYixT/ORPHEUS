@@ -310,6 +310,23 @@ impl RoomSimulation {
         source: Death,
         impact: Option<(&Impact, &HealthTargetFacts)>,
     ) -> Option<(u32, Damage, Option<EntityUpdate>)> {
+        self.damage_player_body_with_options(
+            id,
+            amount,
+            source,
+            impact,
+            crate::vitals::DamageOptions::default(),
+        )
+    }
+
+    pub(in crate::game_combat) fn damage_player_body_with_options(
+        &mut self,
+        id: BodyId,
+        amount: f64,
+        source: Death,
+        impact: Option<(&Impact, &HealthTargetFacts)>,
+        options: crate::vitals::DamageOptions,
+    ) -> Option<(u32, Damage, Option<EntityUpdate>)> {
         let protected_hero = self.config().protected_hero;
         if self
             .player_body(id)
@@ -317,15 +334,16 @@ impl RoomSimulation {
         {
             return None;
         }
-        self.damage_unprotected_player_body(id, amount, source, impact)
+        self.damage_unprotected_player_body_with_options(id, amount, source, impact, options)
     }
 
-    pub(in crate::game_combat) fn damage_unprotected_player_body(
+    pub(in crate::game_combat) fn damage_unprotected_player_body_with_options(
         &mut self,
         id: BodyId,
         amount: f64,
         source: Death,
         impact: Option<(&Impact, &HealthTargetFacts)>,
+        options: crate::vitals::DamageOptions,
     ) -> Option<(u32, Damage, Option<EntityUpdate>)> {
         let state = self.player_body_mut(id)?;
         let owner = state.owner;
@@ -335,7 +353,7 @@ impl RoomSimulation {
                 || v.amount(Some(crate::vitals::PoolKind::Shields), false) > 0.0
         });
         let tags = impact.map_or(&crate::script_init::HitTags::EMPTY, |(hit, _)| &hit.tags);
-        let outcome = state.receive_damage(amount, source, tags);
+        let outcome = state.receive_damage_with_options(amount, source, tags, options);
         let health = state.take_health_update().map(|component| EntityUpdate {
             entity,
             operation: Some(Operation::Update(vec![component])),
@@ -608,6 +626,23 @@ impl RoomSimulation {
         context: crate::game_combat::ShotContext,
         impact: &Impact,
     ) -> Result<Option<BotHit>, CombatError> {
+        self.apply_player_impact_with_armor(
+            source,
+            shot_frame,
+            context,
+            impact,
+            crate::vitals::ArmorRule::Standard,
+        )
+    }
+
+    pub(in super::super::super) fn apply_player_impact_with_armor(
+        &mut self,
+        source: u32,
+        shot_frame: u32,
+        context: crate::game_combat::ShotContext,
+        impact: &Impact,
+        armor_rule: crate::vitals::ArmorRule,
+    ) -> Result<Option<BotHit>, CombatError> {
         let Some(id) = self.player_handle_for_wire(impact.entity) else {
             return Ok(None);
         };
@@ -631,10 +666,16 @@ impl RoomSimulation {
             .actor_status(impact.entity)
             .and_then(|s| s.invulnerable_until)
             .is_some_and(|until| context.tick < until);
+        let crit_scale = if impact.critical {
+            self.actor_critical_profile_multiplier(source, impact.entity)
+                .unwrap_or(1.0)
+        } else {
+            1.0
+        };
         let raw_damage = if invulnerable {
             0.0
         } else {
-            impact.damage * attacker_out_dmg * victim_in_dmg
+            impact.damage * crit_scale * attacker_out_dmg * victim_in_dmg
         };
         #[cfg(feature = "lua-mods")]
         let damage_amount = self.mod_evaluate_damage(
@@ -653,7 +694,8 @@ impl RoomSimulation {
             return Ok(None);
         }
         self.wake_sleeping_actor(impact.entity, context.tick)?;
-        let Some((owner, outcome, health)) = self.damage_player_body_by_wire(
+        let health_floor = self.actor_minimum_health(impact.entity);
+        let Some((owner, outcome, health)) = self.damage_player_body_with_options(
             id,
             damage_amount,
             Death {
@@ -662,6 +704,10 @@ impl RoomSimulation {
                 killer: source,
             },
             Some((impact, &target_facts)),
+            crate::vitals::DamageOptions {
+                armor_rule,
+                health_floor,
+            },
         ) else {
             return Ok(None);
         };

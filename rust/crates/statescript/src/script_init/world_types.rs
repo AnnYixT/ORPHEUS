@@ -693,6 +693,8 @@ impl PetSpawn {
 pub struct DeflectState {
     pub reflect: bool,
     pub half_angle_deg: f64,
+    pub range: f64,
+    pub width: f64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

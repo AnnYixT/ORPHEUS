@@ -226,6 +226,8 @@ pub enum StateKind {
     DeflectProjectiles {
         reflect: bool,
         half_angle_deg: f64,
+        range: f64,
+        width: f64,
     },
     GenericContactSweep,
     TargetAura {

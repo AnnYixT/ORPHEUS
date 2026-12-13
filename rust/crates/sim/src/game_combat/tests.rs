@@ -1804,12 +1804,9 @@ fn npc_health_updates_keep_cleared_pool_slots_in_later_snapshots() {
     let first_slot = SHIELDS_POOL * POOLS + 1;
     let second_slot = first_slot + 1;
     let ordinary_slot = HEALTH_POOL * POOLS + 1;
-    let clear = Some(ComponentValue::Blob20(pool(
-        0,
-        SHIELDS_POOL as u32,
-        0.0,
-        0.0,
-    )));
+    let mut clear_bytes = pool(0, SHIELDS_POOL as u32, 0.0, 0.0);
+    clear_bytes[17] = 0;
+    let clear = Some(ComponentValue::Blob20(clear_bytes));
 
     let mut room = RoomSimulation::new(Vec::new()).unwrap();
     let (graphs, codecs, definition, request) = enemy_fixture(false);
@@ -1865,15 +1862,19 @@ fn npc_health_updates_keep_cleared_pool_slots_in_later_snapshots() {
         )
         .unwrap();
     finish(&mut room, 1);
+    let temp_pool = |id, max, cur| {
+        let mut bytes = pool(id, SHIELDS_POOL as u32, max, cur);
+        bytes[17] = 0;
+        ComponentValue::Blob20(bytes)
+    };
     let initial = health_update(&mut room);
     assert_eq!(
         initial.fields[first_slot],
-        Some(ComponentValue::Blob20(pool(
+        Some(temp_pool(
             first as u32,
-            SHIELDS_POOL as u32,
             first_amount as f32,
-            first_amount as f32,
-        )))
+            first_amount as f32
+        ))
     );
     assert!(initial.fields[ordinary_slot].is_some());
 
@@ -1904,12 +1905,11 @@ fn npc_health_updates_keep_cleared_pool_slots_in_later_snapshots() {
     );
     assert_eq!(
         replacement.fields[second_slot],
-        Some(ComponentValue::Blob20(pool(
+        Some(temp_pool(
             second as u32,
-            SHIELDS_POOL as u32,
             second_amount as f32,
             (second_amount - case.drain) as f32,
-        )))
+        ))
     );
 
     let context = ShotContext {
@@ -6618,6 +6618,7 @@ fn pet_and_deployable_spatial_targets_expose_absent_instead_of_unavailable_scrip
             position: [0.0, 0.0, 0.0],
             velocity: [0.0; 3],
             yaw: 0,
+            pitch: 0,
             vitals: Some(Vitals::new(100.0, 0.0, 0.0)),
             create_components: (false, false),
             with_create_movement: false,
@@ -6753,6 +6754,16 @@ impl crate::game_replication::OwnerBodyRuntime for ControlLeaseOwner {
         tags: &crate::script_init::HitTags,
     ) -> crate::vitals::Damage {
         self.inner.receive_damage(amount, source, tags)
+    }
+    fn receive_damage_with_options(
+        &mut self,
+        amount: f64,
+        source: crate::vitals::Death,
+        tags: &crate::script_init::HitTags,
+        options: crate::vitals::DamageOptions,
+    ) -> crate::vitals::Damage {
+        self.inner
+            .receive_damage_with_options(amount, source, tags, options)
     }
     fn publish_death(
         &mut self,
@@ -7520,4 +7531,44 @@ fn retire_projectiles_leaves_other_connections_flights_untouched() {
     assert!(room.world.get::<AdmittedFlight>(other_flight).is_some());
     assert!(room.deployable(other_wire).is_some());
     assert!(!room.events().retired_enemies.contains(&other_wire));
+}
+
+#[test]
+fn absorption_matrix_intercepts_enemy_ray_and_records_damage_blocked() {
+    let room = RoomSimulation::new(Vec::new()).unwrap();
+    let volumes = vec![(
+        0xa000_0002_u32,
+        1_u8,
+        [0.0, 1.5, 0.0],
+        [0.0, 0.0, -1.0],
+        10.0,
+        2.0,
+    )];
+    // Enemy shot (team 0) heading toward team 1's matrix hits within 10m range.
+    let hit = RoomSimulation::probe_absorption_matrix_volumes(
+        &volumes,
+        0xa000_0001,
+        Some(0),
+        false,
+        [0.0, 1.5, -12.0],
+        [0.0, 0.0, 1.0],
+        20.0,
+    );
+    assert!(hit.is_some());
+    let (defender, dist) = hit.unwrap();
+    assert_eq!(defender, 0xa000_0002);
+    assert!((dist - 2.0).abs() < 1e-6);
+
+    // Friendly shot (team 1) passes through unimpeded.
+    let friendly = RoomSimulation::probe_absorption_matrix_volumes(
+        &volumes,
+        0xa000_0003,
+        Some(1),
+        false,
+        [0.0, 1.5, -12.0],
+        [0.0, 0.0, 1.0],
+        20.0,
+    );
+    assert!(friendly.is_none());
+    drop(room);
 }

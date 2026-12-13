@@ -42,12 +42,20 @@ impl Pool {
     }
 
     fn wire(&self) -> [u8; 20] {
-        pool(
+        let mut bytes = pool(
             self.id,
             self.kind() as u32,
             self.maximum as f32,
             self.current as f32,
-        )
+        );
+        if self.temporary {
+            if self.kind() == PoolKind::Armour as usize {
+                bytes[18] = 1;
+            } else if self.kind() == SHIELDS_POOL {
+                bytes[17] = 0;
+            }
+        }
+        bytes
     }
 }
 
@@ -114,9 +122,25 @@ impl TemporaryPool {
         );
         if self.kind == PoolKind::Armour {
             bytes[18] = 1;
+        } else if self.kind == PoolKind::Shields {
+            bytes[17] = 0;
         }
         bytes
     }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ArmorRule {
+    #[default]
+    Standard,
+    Beam,
+    Ignore,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct DamageOptions {
+    pub armor_rule: ArmorRule,
+    pub health_floor: Option<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -456,7 +480,26 @@ impl Vitals {
         source: Death,
         tags: &crate::script_init::HitTags,
     ) -> Damage {
+        self.damage_with_options(amount, source, tags, DamageOptions::default())
+    }
+
+    pub(crate) fn damage_with_options(
+        &mut self,
+        amount: f64,
+        source: Death,
+        tags: &crate::script_init::HitTags,
+        options: DamageOptions,
+    ) -> Damage {
         if self.death.is_some() || !amount.is_finite() || amount <= 0.0 {
+            return Damage::default();
+        }
+        let min_total = options
+            .health_floor
+            .filter(|floor| floor.is_finite() && *floor > 0.0)
+            .map(|floor| floor.min(self.maximum()));
+        let mut floor_room =
+            min_total.map_or(f64::INFINITY, |floor| (self.total() - floor).max(0.0));
+        if floor_room <= 0.0 {
             return Damage::default();
         }
         let mut left = amount;
@@ -477,11 +520,22 @@ impl Vitals {
                         .iter()
                         .any(|pool| pool.kind() == kind as usize && pool.current > 0.0))
             {
-                left = (left - ARMOUR_BLOCK).max(left / 2.0);
+                left = match options.armor_rule {
+                    ArmorRule::Standard => (left - ARMOUR_BLOCK).max(left / 2.0),
+                    ArmorRule::Beam => left * 0.7,
+                    ArmorRule::Ignore => left,
+                };
+            }
+            left = left.min(floor_room);
+            if left <= 0.0 {
+                break 'damage;
             }
             for pool in self.named_pools.iter_mut().filter(|pool| pool.kind == kind) {
-                let taken = pool.drain(&mut left);
+                let mut step = left.min(floor_room);
+                let taken = pool.drain(&mut step);
                 if taken > 0.0 {
+                    left -= taken;
+                    floor_room = (floor_room - taken).max(0.0);
                     self.changed |= 1 << pool.field;
                     dealt += taken;
                     named_pool_losses.push(NamedPoolLoss {
@@ -489,18 +543,19 @@ impl Vitals {
                         amount: taken,
                     });
                 }
-                if left <= 0.0 {
+                if left <= 0.0 || floor_room <= 0.0 {
                     break 'damage;
                 }
             }
             if kind == PoolKind::Health {
                 if let Some(id) = self.wave_health {
                     if let Some(bonus) = self.pools.iter_mut().find(|pool| pool.id == id) {
-                        let taken = left.min(bonus.current);
+                        let taken = left.min(floor_room).min(bonus.current);
                         if taken > 0.0 {
                             bonus.current -= taken;
                             self.changed |= 1 << bonus.field;
                             left -= taken;
+                            floor_room = (floor_room - taken).max(0.0);
                             dealt += taken;
                         }
                     }
@@ -512,20 +567,22 @@ impl Vitals {
                     .iter_mut()
                     .filter(|pool| pool.kind() == kind as usize && pool.temporary == temporary)
                 {
-                    if left <= 0.0 {
+                    if left <= 0.0 || floor_room <= 0.0 {
                         break 'damage;
                     }
-                    let taken = left.min(pool.current);
+                    let taken = left.min(floor_room).min(pool.current);
                     if taken > 0.0 {
                         pool.current -= taken;
                         self.changed |= 1 << pool.field;
                         left -= taken;
+                        floor_room = (floor_room - taken).max(0.0);
                         dealt += taken;
                     }
                 }
             }
         }
-        let killed = !shields_only
+        let killed = min_total.is_none()
+            && !shields_only
             && dealt > 0.0
             && self.amount(Some(PoolKind::Health), false) <= DEATH_EPSILON;
         if killed {
@@ -644,6 +701,8 @@ impl Vitals {
                                 let mut clear = pool(0, kind as u32, 0.0, 0.0);
                                 if kind == PoolKind::Armour as usize {
                                     clear[18] = 1;
+                                } else if kind == SHIELDS_POOL {
+                                    clear[17] = 0;
                                 }
                                 clear
                             },
@@ -885,9 +944,11 @@ mod tests {
         assert!(vitals.changed_component().is_none());
         let stacked = vitals.add_temporary_shield(FIRST, 15.0, true).unwrap();
         let other = vitals.add_temporary_shield(SECOND, 25.0, true).unwrap();
+        let mut expected_first = pool(FIRST as u32, 2, 35.0, 35.0);
+        expected_first[17] = 0;
         assert_eq!(
             vitals.component().fields[SLOT],
-            Some(ComponentValue::Blob20(pool(FIRST as u32, 2, 35.0, 35.0)))
+            Some(ComponentValue::Blob20(expected_first))
         );
         assert_eq!(vitals.total(), 190.0);
         assert_eq!(vitals.maximum(), 190.0);
@@ -929,8 +990,12 @@ mod tests {
         assert_eq!(vitals.pool_current(other), Some(0.0));
         assert_eq!(vitals.total(), 122.0);
         assert_eq!(vitals.maximum(), 150.0);
-        let first_wire = Some(ComponentValue::Blob20(pool(FIRST as u32, 2, 20.0, 0.0)));
-        let clear = Some(ComponentValue::Blob20(pool(0, 2, 0.0, 0.0)));
+        let mut first_wire_bytes = pool(FIRST as u32, 2, 20.0, 0.0);
+        first_wire_bytes[17] = 0;
+        let first_wire = Some(ComponentValue::Blob20(first_wire_bytes));
+        let mut clear_bytes = pool(0, 2, 0.0, 0.0);
+        clear_bytes[17] = 0;
+        let clear = Some(ComponentValue::Blob20(clear_bytes));
         let changed = vitals.changed_component().unwrap();
         assert_eq!(changed.fields[SLOT], first_wire);
         assert_eq!(changed.fields[SLOT + 1], clear);
@@ -976,9 +1041,11 @@ mod tests {
         );
         assert_eq!(vitals.pool_current(base), Some(0.0));
         assert_eq!(vitals.pool_current(grant), None);
+        let mut clear_shield_bytes = pool(0, 2, 0.0, 0.0);
+        clear_shield_bytes[17] = 0;
         assert_eq!(
             vitals.component().fields[BASE_SLOT + 1],
-            Some(ComponentValue::Blob20(pool(0, 2, 0.0, 0.0)))
+            Some(ComponentValue::Blob20(clear_shield_bytes))
         );
     }
 
@@ -1000,9 +1067,11 @@ mod tests {
         assert_eq!(vitals.amount(Some(PoolKind::Shields), false), 20.0);
         let changed = vitals.changed_component().unwrap();
         assert_eq!(changed.fields[BASE_SLOT], None);
+        let mut decaying_bytes = pool(DECAYING as u32, 2, 12.0, 5.75);
+        decaying_bytes[17] = 0;
         assert_eq!(
             changed.fields[BASE_SLOT + 1],
-            Some(ComponentValue::Blob20(pool(DECAYING as u32, 2, 12.0, 5.75)))
+            Some(ComponentValue::Blob20(decaying_bytes))
         );
         assert_eq!(changed.fields[BASE_SLOT + 2], None);
 
@@ -1171,5 +1240,70 @@ mod tests {
         assert_eq!(vitals.heal(11.0), 11.0);
         assert_eq!(vitals.pool_current(1), Some(10.0));
         assert_eq!(vitals.pool_current(extra_armour), Some(16.0));
+    }
+
+    #[test]
+    fn temporary_shield_and_armor_wire_flags_and_armor_rules() {
+        let mut vitals = Vitals::new(100.0, 100.0, 0.0);
+        let temp_shield = vitals
+            .add_temporary_shield(0x0d80_0000_0000_0001, 50.0, true)
+            .unwrap();
+        let temp_armour = vitals
+            .add_temporary_armour(0x0d80_0000_0000_0002, 50.0)
+            .unwrap();
+        let comp = vitals.component();
+        let blobs: Vec<[u8; 20]> = comp
+            .fields
+            .iter()
+            .flatten()
+            .filter_map(|v| match v {
+                ComponentValue::Blob20(b) => Some(*b),
+                _ => None,
+            })
+            .collect();
+        assert!(blobs.iter().any(|b| b[17] == 0 && b[18] == 0));
+        assert!(blobs.iter().any(|b| b[18] == 1));
+        assert_eq!(vitals.pool_current(temp_shield), Some(50.0));
+        assert_eq!(vitals.pool_current(temp_armour), Some(50.0));
+
+        // Ignore armor bypasses armor reduction; Beam scales armor damage by 0.7.
+        let mut beam_vitals = Vitals::new(100.0, 100.0, 0.0);
+        let tags = crate::script_init::HitTags::EMPTY;
+        let beam_dmg = beam_vitals.damage_with_options(
+            100.0,
+            HIT,
+            &tags,
+            DamageOptions {
+                armor_rule: ArmorRule::Beam,
+                health_floor: None,
+            },
+        );
+        assert!((beam_dmg.dealt - 70.0).abs() < 1e-6);
+
+        let mut ignore_vitals = Vitals::new(100.0, 100.0, 0.0);
+        let ignore_dmg = ignore_vitals.damage_with_options(
+            100.0,
+            HIT,
+            &tags,
+            DamageOptions {
+                armor_rule: ArmorRule::Ignore,
+                health_floor: None,
+            },
+        );
+        assert!((ignore_dmg.dealt - 100.0).abs() < 1e-6);
+
+        // health_floor clamps post-armor damage and prevents death.
+        let mut floored = Vitals::new(100.0, 0.0, 0.0);
+        let out = floored.damage_with_options(
+            500.0,
+            HIT,
+            &tags,
+            DamageOptions {
+                armor_rule: ArmorRule::Standard,
+                health_floor: Some(40.0),
+            },
+        );
+        assert!(!out.killed);
+        assert!((floored.total() - 40.0).abs() < 1e-6);
     }
 }

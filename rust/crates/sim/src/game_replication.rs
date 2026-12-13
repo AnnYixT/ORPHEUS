@@ -423,6 +423,20 @@ pub trait OwnerBodyRuntime: Send + Sync {
         Damage::default()
     }
 
+    fn receive_damage_with_options(
+        &mut self,
+        amount: f64,
+        source: Death,
+        tags: &crate::script_init::HitTags,
+        _options: crate::vitals::DamageOptions,
+    ) -> Damage {
+        self.receive_damage(amount, source, tags)
+    }
+
+    fn active_critical_profile(&self) -> Option<u64> {
+        None
+    }
+
     fn publish_death(
         &mut self,
         _killer: u32,

@@ -59,6 +59,8 @@ impl OwnerBodyRuntime for Deflector {
         Some(DeflectState {
             reflect: self.1,
             half_angle_deg: 90.,
+            range: 0.0,
+            width: 0.0,
         })
     }
     fn snapshot(&self) -> Option<&Snapshot> {

@@ -991,6 +991,8 @@ fn classify_generic_player_state(node: &Node) -> Option<StateKind> {
         "STUStatescriptStateDeflectProjectiles" => StateKind::DeflectProjectiles {
             reflect: false,
             half_angle_deg: 90.0,
+            range: 0.0,
+            width: 0.0,
         },
         "STU_23A00A53"
             if node.contact_volume_bindings().is_none()

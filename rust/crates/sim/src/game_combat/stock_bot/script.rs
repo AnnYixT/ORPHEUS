@@ -182,6 +182,14 @@ impl StockBotScript {
         )
     }
 
+    pub(in super::super::super) fn active_critical_profile(&self) -> Option<u64> {
+        self.tags_mods()
+            .combat_mods
+            .values()
+            .rev()
+            .find_map(|entry| entry.critical_profile)
+    }
+
     pub(in super::super::super) fn vitals_snapshot(&self) -> Vitals {
         self.vitals().clone()
     }

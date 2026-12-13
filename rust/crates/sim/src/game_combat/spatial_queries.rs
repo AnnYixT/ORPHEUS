@@ -137,40 +137,71 @@ impl RoomSimulation {
         (1.0, 1.0, 1.0, 1.0, false)
     }
 
+    fn actor_critical_profile(&self, wire: u32) -> Option<u64> {
+        if let Some(&entity) = self.actors_index().players_by_wire.get(&wire) {
+            return self
+                .world
+                .get::<PlayerBodyState>(entity)
+                .and_then(|s| s.runtime.as_ref())
+                .and_then(|r| r.active_critical_profile());
+        }
+        if let Some(&entity) = self.actors_index().by_wire.get(&wire) {
+            return self
+                .world
+                .get::<BotState>(entity)
+                .and_then(|s| s.stock_script.as_ref())
+                .and_then(|s| s.active_critical_profile());
+        }
+        self.actors_index()
+            .pet_entities
+            .get(&wire)
+            .or_else(|| self.actors_index().deployable_entities.get(&wire))
+            .and_then(|&e| {
+                self.world
+                    .get::<crate::room_script_world::components::ScriptTagsAndModsComponent>(e)
+            })
+            .and_then(|t| {
+                t.combat_mods
+                    .values()
+                    .rev()
+                    .find_map(|entry| entry.critical_profile)
+            })
+    }
+
+    fn actor_body_definition(&self, wire: u32) -> u64 {
+        if let Some(&entity) = self.actors_index().players_by_wire.get(&wire) {
+            if let Some(state) = self.world.get::<PlayerBodyState>(entity) {
+                return state.hero;
+            }
+        }
+        if let Some(&entity) = self.actors_index().by_wire.get(&wire) {
+            if let Some(state) = self.world.get::<BotState>(entity) {
+                return state.bot.spawn.body;
+            }
+        }
+        self.actors_index()
+            .pet_entities
+            .get(&wire)
+            .or_else(|| self.actors_index().deployable_entities.get(&wire))
+            .and_then(|&e| {
+                self.world
+                    .get::<crate::room_script_world::components::ScriptSubjectComponent>(e)
+                    .map(|s| s.body_definition)
+            })
+            .unwrap_or(0)
+    }
+
     pub(super) fn actor_critical_profile_multiplier(
         &self,
         source: u32,
         target: u32,
     ) -> Option<f64> {
         let graphs = self.script_graphs()?;
-        let target_entity = self
-            .actors_index()
-            .players_by_wire
-            .get(&target)
-            .or_else(|| self.actors_index().by_wire.get(&target))
-            .copied()?;
-        let tags_mods = self
-            .world
-            .get::<crate::room_script_world::components::ScriptTagsAndModsComponent>(
-            target_entity,
-        )?;
-        let profile = tags_mods
-            .combat_mods
-            .values()
-            .rev()
-            .find_map(|entry| entry.critical_profile)?;
+        let profile = self
+            .actor_critical_profile(target)
+            .or_else(|| self.actor_critical_profile(source))?;
         let override_mult = graphs.critical_multiplier(profile)?;
-        let source_body = self
-            .actors_index()
-            .players_by_wire
-            .get(&source)
-            .or_else(|| self.actors_index().by_wire.get(&source))
-            .and_then(|&e| {
-                self.world
-                    .get::<crate::room_script_world::components::ScriptSubjectComponent>(e)
-                    .map(|s| s.body_definition)
-            })
-            .unwrap_or(0);
+        let source_body = self.actor_body_definition(source);
         let baseline = graphs
             .entity_critical_multiplier(source_body)
             .unwrap_or(2.0);
@@ -207,6 +238,133 @@ impl RoomSimulation {
         }
         let eye = player.script_eye_position().unwrap_or(pose.position);
         Some((deflect.reflect, eye, aim))
+    }
+
+    pub(super) fn intersect_absorption_obb(
+        origin: Vec3,
+        direction: Vec3,
+        reach: f64,
+        eye: Vec3,
+        aim: Vec3,
+        range: f64,
+        width: f64,
+    ) -> Option<f64> {
+        let up_ref = if aim[1].abs() > 0.99 {
+            [1.0, 0.0, 0.0]
+        } else {
+            [0.0, 1.0, 0.0]
+        };
+        let rx = aim[1] * up_ref[2] - aim[2] * up_ref[1];
+        let ry = aim[2] * up_ref[0] - aim[0] * up_ref[2];
+        let rz = aim[0] * up_ref[1] - aim[1] * up_ref[0];
+        let r_len = rx.hypot(ry).hypot(rz);
+        if r_len <= 1e-6 {
+            return None;
+        }
+        let right = [rx / r_len, ry / r_len, rz / r_len];
+        let up = [
+            right[1] * aim[2] - right[2] * aim[1],
+            right[2] * aim[0] - right[0] * aim[2],
+            right[0] * aim[1] - right[1] * aim[0],
+        ];
+        let rel = [origin[0] - eye[0], origin[1] - eye[1], origin[2] - eye[2]];
+        let dot = |a: Vec3, b: Vec3| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let p = [dot(rel, right), dot(rel, up), dot(rel, aim)];
+        let d = [
+            dot(direction, right),
+            dot(direction, up),
+            dot(direction, aim),
+        ];
+        let mins = [-width, -width, 0.0];
+        let maxs = [width, width, range];
+        let mut t_min = 0.0_f64;
+        let mut t_max = reach;
+        for axis in 0..3 {
+            if d[axis].abs() < 1e-8 {
+                if p[axis] < mins[axis] || p[axis] > maxs[axis] {
+                    return None;
+                }
+            } else {
+                let inv = 1.0 / d[axis];
+                let mut t1 = (mins[axis] - p[axis]) * inv;
+                let mut t2 = (maxs[axis] - p[axis]) * inv;
+                if t1 > t2 {
+                    std::mem::swap(&mut t1, &mut t2);
+                }
+                t_min = t_min.max(t1);
+                t_max = t_max.min(t2);
+                if t_min > t_max {
+                    return None;
+                }
+            }
+        }
+        (t_min >= 0.0 && t_min <= reach).then_some(t_min)
+    }
+
+    pub(super) fn absorption_matrix_volumes(&self) -> Vec<(u32, u8, Vec3, Vec3, f64, f64)> {
+        self.actors_index()
+            .players_by_wire
+            .iter()
+            .filter_map(|(&wire, &entity)| {
+                let player = self.world.get::<PlayerBodyState>(entity)?;
+                if !player.alive() {
+                    return None;
+                }
+                let deflect = player.runtime.as_deref()?.deflect_state()?;
+                if deflect.reflect || deflect.range <= 0.0 || deflect.width <= 0.0 {
+                    return None;
+                }
+                let pose = player.mover.pose();
+                let eye = player.script_eye_position().unwrap_or(pose.position);
+                let aim = crate::game_hitscan::direction_for_angles(pose.yaw, pose.pitch);
+                Some((wire, player.team, eye, aim, deflect.range, deflect.width))
+            })
+            .collect()
+    }
+
+    pub(super) fn probe_absorption_matrix_volumes(
+        volumes: &[(u32, u8, Vec3, Vec3, f64, f64)],
+        shooter: u32,
+        shooter_team: Option<u8>,
+        ffa: bool,
+        origin: Vec3,
+        direction: Vec3,
+        reach: f64,
+    ) -> Option<(u32, f64)> {
+        let mut best: Option<(u32, f64)> = None;
+        for &(wire, team, eye, aim, range, width) in volumes {
+            if wire == shooter || (!ffa && shooter_team == Some(team)) {
+                continue;
+            }
+            let limit = best.map_or(reach, |(_, d)| d);
+            if let Some(dist) =
+                Self::intersect_absorption_obb(origin, direction, limit, eye, aim, range, width)
+            {
+                best = Some((wire, dist));
+            }
+        }
+        best
+    }
+
+    pub(super) fn probe_absorption_matrix(
+        &self,
+        shooter: u32,
+        shooter_team: Option<u8>,
+        ffa: bool,
+        origin: Vec3,
+        direction: Vec3,
+        reach: f64,
+    ) -> Option<(u32, f64)> {
+        let volumes = self.absorption_matrix_volumes();
+        Self::probe_absorption_matrix_volumes(
+            &volumes,
+            shooter,
+            shooter_team,
+            ffa,
+            origin,
+            direction,
+            reach,
+        )
     }
 
     pub(super) fn is_biotic_over_time_status_effect(&self, effect_guid: Option<u64>) -> bool {
@@ -425,7 +583,20 @@ impl RoomSimulation {
         } else {
             None
         };
-        let effective_reach = barrier_probe.map_or(ray.reach, |(_, _, d, _)| d);
+        let barrier_reach = barrier_probe.map_or(ray.reach, |(_, _, d, _)| d);
+        let matrix_probe = if !policy.healing && policy.affects_enemies {
+            self.probe_absorption_matrix(
+                shot.source,
+                Some(context.team),
+                ffa,
+                ray.origin,
+                ray.direction,
+                barrier_reach,
+            )
+        } else {
+            None
+        };
+        let effective_reach = matrix_probe.map_or(barrier_reach, |(_, d)| d.min(barrier_reach));
         let ray =
             HitscanShot::with_direction(shot.origin, shot.direction, effective_reach, shot.hit);
         #[cfg(any(test, feature = "inspector", feature = "test-support"))]
@@ -466,6 +637,20 @@ impl RoomSimulation {
                     })
             };
             let wall_dist = wall.map_or(ray.reach, |s| s.distance);
+            if let Some((defender, m_dist)) = matrix_probe {
+                if m_dist <= wall_dist && m_dist < barrier_reach {
+                    let blocked_damage = shot.hit.damage_at(path_distance + m_dist, false);
+                    if let Some((blocker_owner, _)) = self.resolve_player_owner(defender) {
+                        let now_secs = Self::sim_now_secs(context.tick);
+                        self.services_mut().scoreboard.record_damage_blocked(
+                            blocker_owner,
+                            blocked_damage,
+                            now_secs,
+                        );
+                    }
+                    return Ok(None);
+                }
+            }
             if let Some((b_wire, b_is_pet, b_dist, _)) = barrier_probe {
                 if b_dist <= wall_dist {
                     let mut impact = Impact {

@@ -83,4 +83,40 @@ impl Mover {
         self.room_carry_remainder = carry_result?;
         Ok(())
     }
+
+    /// Lift an actor standing inside a rising solid blocker (e.g. ice pillar)
+    /// onto its top surface so the actor rides upward instead of embedding.
+    pub(super) fn resolve_rising_blocker_lift(
+        &mut self,
+        blockers: &[CapsulePose],
+        self_radius: f64,
+    ) {
+        if blockers.is_empty() {
+            return;
+        }
+        let feet_y = self.pose.position[1];
+        let mut best_lift: Option<f64> = None;
+        for blocker in blockers {
+            let b_top = f64::from(blocker.position[1] + blocker.top + blocker.radius);
+            let b_bottom = f64::from(blocker.position[1]);
+            let dx = self.pose.position[0] - f64::from(blocker.position[0]);
+            let dz = self.pose.position[2] - f64::from(blocker.position[2]);
+            let min_dist = self_radius + f64::from(blocker.radius);
+            if dx.hypot(dz) < min_dist
+                && feet_y >= b_bottom - 0.1
+                && feet_y < b_top
+                && (b_top - feet_y) <= 3.5
+                && best_lift.is_none_or(|prev| b_top > prev)
+            {
+                best_lift = Some(b_top);
+            }
+        }
+        if let Some(lift_y) = best_lift {
+            self.pose.position[1] = snap(lift_y);
+            if self.pose.velocity[1] < 0.0 {
+                self.pose.velocity[1] = 0.0;
+            }
+            self.body.teleport(self.capsule_origin(self.pose.position));
+        }
+    }
 }
