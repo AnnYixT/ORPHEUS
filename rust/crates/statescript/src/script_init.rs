@@ -259,6 +259,8 @@ pub const OWNER_HEALTH: u32 = 253;
 pub const HUD_HEALTH: u32 = 1732;
 #[doc(hidden)]
 pub const HUD_MAX_HEALTH: u32 = 1737;
+#[doc(hidden)]
+pub const ENTITY_MAX_HEALTH: u32 = 1762;
 
 pub fn player_entity_variables(body: &Body, health: f64, maximum_health: f64) -> Variables {
     let slots = body
@@ -267,16 +269,24 @@ pub fn player_entity_variables(body: &Body, health: f64, maximum_health: f64) ->
         .map(|weapon| Value::Bool(weapon.is_some()))
         .collect();
     let first = body.weapons.iter().position(Option::is_some).unwrap_or(0);
-    Variables::from([
+    let mut vars = Variables::from([
         (29, Value::Array(slots)),
         (16_515, Value::Integer(first as i64)),
         (OWNER_HEALTH, Value::Float(health)),
         (HUD_HEALTH, Value::Float(health)),
         (HUD_MAX_HEALTH, Value::Float(maximum_health)),
         (342, Value::Float(0.0)),
-    ])
+    ]);
+    for (&id, &flag) in &body.boolean_settings {
+        vars.entry(id).or_insert(Value::Bool(flag));
+    }
+    for (&id, &num) in &body.numeric_settings {
+        vars.entry(id).or_insert(Value::Float(num));
+    }
+    vars
 }
 
+mod component_events;
 mod component_ops;
 mod physics_contact;
 pub use physics_contact::PhysicsContact;
@@ -301,19 +311,19 @@ pub use message_state::{
 pub use types::{
     AbilityCooldown, CameraOrbitSettings, ChasePayload, Diagnostic, FrameAction, FrameCallout,
     InitFault, Instance, Issue, MoveOutcome, MoveToKey, NodeObservations, PendingTimer,
-    RandomCheckpoint, ReportedShot, ShotEvent, Snapshot, SpawnSearch, SpawnSearchKey, StackBinding,
-    State, StateKind, UnknownsPolicy,
+    RandomCheckpoint, ReportedShot, ShotEvent, ShotOwnerPresentation, Snapshot, SpawnSearch,
+    SpawnSearchKey, StackBinding, State, StateKind, UnknownsPolicy,
 };
 pub use types::{SprayAttachment, SprayPlacement, TetherConstraint};
 pub use world::{
-    AiBehaviorRequest, AiControlOverride, AiFacing, AiWeaponOverride, BeamContact, CombatModEntry,
-    ContactTarget, ContactVolume, CreationKind, DeflectState, EmptyWorld, EntityCreation,
-    GenericBeamContact, GroundWave, HealthTargetFacts, HitTags, HookPullGeometry, HostEvent,
-    HostHealthContext, LandingSelection, MovementSample, NamedPoolLoss, PetSpawn, PhysicsExplosion,
-    PlayScript, Relocation, RoomBodyIdentity, RoomCue, RoomCueSpeaker, RoomEntityStatus,
-    RoomMessage, RoomPublication, ScriptedMotion, Site, SweptDisplacement, TargetTagEffect,
-    TargetTagEffects, TargetTagSnapshot, TrackedTarget, VelocityAxis, VelocityOp, ViewSightProfile,
-    ViewTargetQuery, World, named_pool_records,
+    AiBehaviorRequest, AiControlOverride, AiFacing, AiWeaponOverride, BeamContact,
+    CapsulePlacement, CombatModEntry, ContactTarget, ContactVolume, CreationKind, DeflectState,
+    EmptyWorld, EntityCreation, GenericBeamContact, GroundWave, HealthTargetFacts, HitTags,
+    HookPullGeometry, HostEvent, HostHealthContext, LandingSelection, MovementSample,
+    NamedPoolLoss, PetSpawn, PhysicsExplosion, PlayScript, Relocation, RoomBodyIdentity, RoomCue,
+    RoomCueSpeaker, RoomEntityStatus, RoomMessage, RoomPublication, ScriptedMotion, Site,
+    SweptDisplacement, TargetTagEffect, TargetTagEffects, TargetTagSnapshot, TrackedTarget,
+    VelocityAxis, VelocityOp, ViewSightProfile, ViewTargetQuery, World, named_pool_records,
 };
 pub use world_types::RailArrival;
 

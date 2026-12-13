@@ -734,19 +734,6 @@ pub(super) fn persistent_entities_in_graphs<'a>(
             let Some(fields) = node.get("fields").and_then(Json::as_object) else {
                 continue;
             };
-            let persist = fields
-                .get("m_55E8761C")
-                .and_then(|v| v.get("m_147777B3"))
-                .and_then(Json::as_object);
-            let Some(persist) = persist else {
-                continue;
-            };
-            if persist.get("$").and_then(Json::as_str) == Some("STUConfigVarBool") {
-                let val = persist.get("m_value");
-                if val.is_none_or(|v| v == &json!(0) || v == &json!(false) || v.is_null()) {
-                    continue;
-                }
-            }
             let source = fields
                 .get("m_projectileEntity")
                 .and_then(|v| v.get("m_entityDef"))
@@ -1264,12 +1251,10 @@ pub(super) fn collect_rulesets(
             .iter()
             .map(|(k, v)| json!({"id": k, "value": v}))
             .collect();
-        if primary_modes.contains(&mode_guid) {
-            for (hero_key, vals) in &hero_defaults {
-                for (k, v) in vals {
-                    if !mode_vals.contains_key(k) {
-                        rows.push(json!({"id": k, "body": hero_key, "value": v}));
-                    }
+        for (hero_key, vals) in &hero_defaults {
+            for (k, v) in vals {
+                if !mode_vals.contains_key(k) {
+                    rows.push(json!({"id": k, "body": hero_key, "value": v}));
                 }
             }
         }
@@ -1313,4 +1298,38 @@ pub(super) fn parse_hex_guid(text: &str) -> Result<u64> {
         .or_else(|| text.strip_prefix("0X"))
         .ok_or_else(|| asset_error(format!("expected hex GUID, got {text:?}")))?;
     u64::from_str_radix(hex, 16).map_err(|_| asset_error(format!("invalid hex GUID {text:?}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn projectile_script_closure_includes_nonpersistent_weapon_volley_entities() {
+        let raw =
+            include_str!("../../../../../fixtures/behavior/projectile-script-closure-v1.json");
+        let doc: Json = serde_json::from_str(raw).expect("valid fixture json");
+        let projectile = doc["input"]["projectile"].as_str().unwrap();
+        assert_eq!(doc["input"]["persistent"].as_bool(), Some(false));
+        assert_eq!(
+            doc["expected"]["include_nonpersistent_script"].as_bool(),
+            Some(true)
+        );
+
+        let graph = json!({
+            "nodes": [{
+                "class": "STUStatescriptStateWeaponVolley",
+                "fields": {
+                    "m_55E8761C": {
+                        "m_147777B3": { "$": "STUConfigVarBool", "m_value": 0 }
+                    },
+                    "m_projectileEntity": {
+                        "m_entityDef": { "$": "STU_8556841E", "m_entityDef": projectile }
+                    }
+                }
+            }]
+        });
+        let extracted = persistent_entities_in_graphs([&graph].into_iter());
+        assert!(extracted.contains(projectile));
+    }
 }

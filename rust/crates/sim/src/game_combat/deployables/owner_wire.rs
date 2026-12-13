@@ -564,3 +564,173 @@ fn spawn_room_pet_seeds_vitals_and_hud_variables_before_vm_start() {
     );
     assert_eq!(snap.variables.get(&HUD_HEALTH), Some(&Value::Float(1200.0)));
 }
+
+#[test]
+fn noncandidate_projectile_ownership_uses_authored_component72() {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../../fixtures/behavior/projectile-owner-existence-v1.json"
+    ))
+    .unwrap();
+    let graphs = Arc::new(GraphStore::from_json(fixture["bundle"].to_string().as_bytes()).unwrap());
+    let mut room = RoomSimulation::new(Vec::new()).unwrap();
+    room.set_script_graphs(graphs, 1);
+    room.set_script_codecs(Arc::new(
+        crate::script_codecs::CodecTable::from_json(r#"{"classes":{}}"#).unwrap(),
+    ));
+    room.enable_spatial_queries(
+        false,
+        Arc::new(crate::game_combat::tests::fixture_ground()),
+        crate::game_combat::RoomSpatialNeeds::Queries,
+    );
+    let owner = fixture["owner"].as_u64().unwrap() as u32;
+    let mut actors = std::collections::BTreeSet::new();
+    for case in fixture["cases"].as_array().unwrap() {
+        let definition =
+            orpheus_runtime::format::parse_guid(case["definition"].as_str().unwrap()).unwrap();
+        room.spawn_impact_deployable(
+            owner,
+            0,
+            crate::game_projectiles::ImpactSpawn {
+                definition,
+                on_spawn_graph: None,
+            },
+            [0.0; 3],
+            0,
+            1,
+        );
+        let wire = room
+            .iter_deployables()
+            .filter(|(_, d)| d.definition == definition)
+            .map(|(w, _)| w)
+            .max()
+            .unwrap();
+        actors.insert(wire);
+        let frame = room.capture_spatial_frame(1).unwrap().unwrap();
+        assert!(frame.actor_alive(wire));
+        assert!(
+            !frame
+                .candidates()
+                .iter()
+                .any(|candidate| candidate.entity == wire)
+        );
+        assert_eq!(
+            frame.actor_owner(wire),
+            None,
+            "an unknown source has no captured primary possessor"
+        );
+        assert_eq!(
+            frame.actor_creator(wire),
+            Some(owner),
+            "creator identity remains available independently of component72"
+        );
+        assert_eq!(
+            frame.actor_variable(wire, 253),
+            Some(crate::script_wire::Value::Float(10.0))
+        );
+    }
+    assert_eq!(actors.len(), 2);
+}
+
+#[test]
+fn persistent_projectile_owner_captures_primary_possessor_without_replacing_credit() {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../../fixtures/behavior/persistent-projectile-owner-v1.json"
+    ))
+    .unwrap();
+    let graphs = Arc::new(GraphStore::from_json(fixture["bundle"].to_string().as_bytes()).unwrap());
+    for case in fixture["cases"].as_array().unwrap() {
+        let bots = crate::game_combat::tests::fixture_bots();
+        let known_creator = bots[0].entity;
+        let creator = if case["known_creator"] == true {
+            known_creator
+        } else {
+            0xa000_ffff
+        };
+        let controller = fixture["controller"].as_u64().unwrap() as u32;
+        let mut room = RoomSimulation::new(bots).unwrap();
+        room.set_script_graphs(Arc::clone(&graphs), 1);
+        room.enable_spatial_queries(
+            false,
+            Arc::new(crate::game_combat::tests::fixture_ground()),
+            crate::game_combat::RoomSpatialNeeds::Queries,
+        );
+        let mut frame = room.capture_spatial_frame(10).unwrap().unwrap();
+        if case["controller"] == true {
+            let sampled = Arc::make_mut(&mut frame);
+            sampled
+                .script_targets
+                .get_mut(&known_creator)
+                .unwrap()
+                .controller = Some(controller);
+            sampled.player_wires.insert(controller, known_creator);
+        }
+        room.spatial_mut().spatial_frame = Some((10, frame));
+        let expected = match case["owner"].as_str().unwrap() {
+            "controller" => Some(controller),
+            "zero" => Some(0),
+            "absent" => None,
+            other => panic!("unknown owner case {other}"),
+        };
+        let definition =
+            orpheus_runtime::format::parse_guid(case["definition"].as_str().unwrap()).unwrap();
+        room.spawn_impact_deployable(
+            creator,
+            0,
+            crate::game_projectiles::ImpactSpawn {
+                definition,
+                on_spawn_graph: None,
+            },
+            [0.0; 3],
+            0,
+            10,
+        );
+        let wire = room
+            .iter_deployables()
+            .filter(|(_, d)| d.definition == definition)
+            .map(|(w, _)| w)
+            .max()
+            .unwrap();
+        let dep = room.deployable(wire).unwrap();
+        assert_eq!(
+            dep.owner, creator,
+            "damage credit keeps the physical creator"
+        );
+        assert_eq!(dep.pet_owner, expected, "{}", case["name"]);
+        let published = room.capture_spatial_frame(11).unwrap().unwrap();
+        assert_eq!(published.actor_owner(wire), expected);
+        assert_eq!(published.actor_creator(wire), Some(creator));
+        let read_owner = |update: EntityUpdate| {
+            let Some(Operation::Create(create)) = update.operation else {
+                panic!("Create");
+            };
+            create
+                .components
+                .iter()
+                .find(|component| component.index == 72)
+                .map(|component| component.fields.clone())
+        };
+        let expected_fields =
+            expected.map(|owner| vec![Some(crate::world::ComponentValue::Entity(owner))]);
+        assert_eq!(
+            read_owner(
+                room.deployable_creates()
+                    .find(|update| update.entity == wire)
+                    .unwrap()
+            ),
+            expected_fields
+        );
+        room.spatial_mut().spatial_frame = None;
+        room.transfer_owner_pets_and_deployables(creator, creator + 0x1000);
+        let dep = room.deployable(wire).unwrap();
+        assert_eq!((dep.owner, dep.pet_owner), (creator + 0x1000, expected));
+        assert_eq!(
+            read_owner(
+                room.initial_deployable_creates()
+                    .find(|update| update.entity == wire)
+                    .unwrap()
+            ),
+            expected_fields,
+            "a late observer uses the captured raw owner after creator-body replacement"
+        );
+    }
+}

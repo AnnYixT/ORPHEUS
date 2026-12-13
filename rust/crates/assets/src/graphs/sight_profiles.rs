@@ -1,10 +1,37 @@
 //! Static sight masks from the .097 profiles referenced by server trackers.
 
 use super::{BTreeMap, BTreeSet, Install, Json, Result, guid_text, guid_type};
-use crate::prop_shapes::{DEFAULT_MASK, default_ray_mask};
+use crate::prop_shapes::{DEFAULT_MASK, default_ray_mask, pack_domino_flags};
 use orpheus_stu::{Asset, Value};
 
 const RAY_PROFILE: u16 = 0x097;
+
+pub(super) fn derive_ray_profiles(install: &Install) -> Result<BTreeMap<String, u16>> {
+    let stored = install.stored_guids(RAY_PROFILE);
+    let mut masks = BTreeMap::new();
+    for (guid, profile) in install.stu_all(&stored) {
+        if let Some(mask) = static_ray_mask(&profile?).filter(|&m| m != 0) {
+            masks.insert(guid_text(guid), mask);
+        }
+    }
+    Ok(masks)
+}
+
+fn static_ray_mask(asset: &Asset) -> Option<u16> {
+    let root = asset.root().filter(|root| root.class == 0x8EFC_337B)?;
+    let field = match root.stored(0x2C54_AEAF) {
+        Some(Value::Null) | None => root.stored(0xCBCB_2AB9)?,
+        Some(cat) => cat,
+    };
+    if matches!(field, Value::Null) {
+        return Some(DEFAULT_MASK);
+    }
+    let flags = asset
+        .resolve(field)
+        .filter(|flags| flags.class == 0x933A_D0A9)?;
+    let mask = pack_domino_flags(flags);
+    Some(if mask == 0 { DEFAULT_MASK } else { mask })
+}
 
 pub(super) fn derive<'a>(
     install: &Install,
@@ -96,6 +123,55 @@ mod tests {
             };
             assert_eq!(static_sight_mask(&asset), mask);
         }
+    }
+
+    #[test]
+    fn static_ray_mask_matches_explicit_category_and_m_cbcb2ab9_fallback() {
+        let fixture: Json = serde_json::from_str(include_str!(
+            "../../../../../fixtures/behavior/static-tracker-profile-v1.json"
+        ))
+        .unwrap();
+        let flag_id = |name: &str| match name {
+            "m_13F177D2" => 0x13F1_77D2_u32,
+            "m_B97596D2" => 0xB975_96D2_u32,
+            "m_breakable" => 0x7E48_C526_u32,
+            "m_34858FD7" => 0x3485_8FD7_u32,
+            other => panic!("unexpected flag {other}"),
+        };
+        let build_obj = |names: &serde_json::Value| {
+            let fields = names
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|n| (flag_id(n.as_str().unwrap()), Value::UInt(1)))
+                .collect();
+            Value::Object(Object::new(0x933A_D0A9, fields))
+        };
+        let static_flags = build_obj(&fixture["input"]["static_flags"]);
+        let category_flags = build_obj(&fixture["input"]["category_flags"]);
+        let explicit = Asset {
+            instances: vec![Some(Object::new(
+                0x8EFC_337B,
+                vec![
+                    (0x2C54_AEAF, category_flags),
+                    (0xCBCB_2AB9, static_flags.clone()),
+                ],
+            ))],
+        };
+        let omitted = Asset {
+            instances: vec![Some(Object::new(
+                0x8EFC_337B,
+                vec![(0x2C54_AEAF, Value::Null), (0xCBCB_2AB9, static_flags)],
+            ))],
+        };
+        assert_eq!(
+            static_ray_mask(&explicit),
+            Some(fixture["expected"]["explicit_category"].as_u64().unwrap() as u16)
+        );
+        assert_eq!(
+            static_ray_mask(&omitted),
+            Some(fixture["expected"]["category_omitted"].as_u64().unwrap() as u16)
+        );
     }
 
     #[test]

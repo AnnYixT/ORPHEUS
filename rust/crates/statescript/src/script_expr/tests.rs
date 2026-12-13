@@ -5186,3 +5186,39 @@ fn authored_duration_checks_membership_before_reading_the_time_rule() {
     );
     assert_eq!(selected.reads, 1);
 }
+
+#[test]
+fn entity_id_selectors_keep_creator_reference_and_original_source_distinct() {
+    let case: Json = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../fixtures/behavior/projectile-native-continuation-v1.json"
+    )))
+    .unwrap();
+    struct Entities<'a>(&'a Json);
+    impl Context for Entities<'_> {
+        fn owner(&mut self) -> Value {
+            Value::Entity(self.0["query_entity"].as_u64().unwrap() as u32)
+        }
+        fn related_entity(&mut self, relation: EntityRelation, entity: u32) -> Option<u32> {
+            assert_eq!(entity, self.0["query_entity"].as_u64().unwrap() as u32);
+            let key = match relation {
+                EntityRelation::CreatorBody => "creator",
+                EntityRelation::ScriptReferenceEntity => "reference",
+                EntityRelation::ScriptOriginalSourceEntity => "original_source",
+                _ => panic!("unexpected relation"),
+            };
+            Some(self.0[key].as_u64().unwrap() as u32)
+        }
+    }
+    for (selector, key) in [(0, "creator"), (1, "reference"), (2, "original_source")] {
+        let config = json!({
+            "$": "STU_2B2E2F6D",
+            "m_7BDB02D1": selector,
+            "m_81A364DE": { "$": "STU_B5A0CAF0" }
+        });
+        assert_eq!(
+            evaluate(&config, &mut Entities(&case["input"])),
+            Ok(Value::Entity(case["input"][key].as_u64().unwrap() as u32))
+        );
+    }
+}

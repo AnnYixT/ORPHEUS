@@ -35,6 +35,7 @@ mod motion_waves;
 mod placement_cast;
 mod target_effects;
 mod tracking_ai;
+mod volley_presentation;
 mod weapons_stacks;
 
 /// A ModifyHealth that finishes (`m_8B707686`) without the continuous flag
@@ -1114,6 +1115,15 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             }
         };
         let visible = field(&node.fields, "m_32AFE9AA").as_u64() == Some(1);
+        let sight_origin_field = field(&node.fields, "m_D59188D5");
+        let sight_origin = if !visible || sight_origin_field.is_null() {
+            None
+        } else {
+            match self.evaluate(id, node, sight_origin_field, None) {
+                Some(Value::Vector(v)) if v.iter().all(|a| a.is_finite()) => Some(v),
+                _ => return self.publish_tracked_targets(key, node, Vec::new()),
+            }
+        };
         let angle_field = field(&node.fields, "m_A30B383E");
         let candidates = if !angle_field.is_null() || cylinder_radius > 0.0 {
             let angle = if angle_field.is_null() {
@@ -1132,7 +1142,7 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                 .evaluate(id, node, field(&node.fields, "m_E46A19A3"), None)
                 .and_then(pool_number)
                 .filter(|v| v.is_finite());
-            let Some(candidates) = self.world.cone_targets_directed(
+            let Some(candidates) = self.world.cone_targets_with_sight_origin(
                 site,
                 origin,
                 offset,
@@ -1141,6 +1151,7 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                 cylinder_radius,
                 yaw_deg,
                 pitch_deg,
+                sight_origin,
                 visible,
                 filter,
             ) else {

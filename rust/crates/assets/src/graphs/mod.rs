@@ -282,6 +282,7 @@ pub fn derive_with_progress(
     // 12. Mode rulesets (all .0C5 modes + .075 / .0C6 hero defaults)
     let (mode_rulesets, hero_ruleset_defaults) = collect_rulesets(install, heroes)?;
     let static_sight_masks = sight_profiles::derive(install, graphs.values())?;
+    let static_ray_profiles = sight_profiles::derive_ray_profiles(install)?;
 
     // 13. Target tags (`["0x0D60...", ...]`) & `component92_present` on bodies, entities, junkenstein.entities
     let mut bundle = Map::new();
@@ -297,6 +298,7 @@ pub fn derive_with_progress(
     bundle.insert("missing".into(), json!(missing));
     bundle.insert("graphs".into(), Json::Array(graphs.into_values().collect()));
     bundle.insert("static_sight_masks".into(), json!(static_sight_masks));
+    bundle.insert("static_ray_profiles".into(), json!(static_ray_profiles));
     bundle.insert(
         "ray_receiver_catalog".into(),
         json!(ray_receivers::derive(install)?),
@@ -335,6 +337,11 @@ pub fn derive_with_progress(
     attach_entity_mirror_components(&assets, &mut bundle_val);
     crate::raycast_receivers::attach_raycast_receivers(install, &mut bundle_val)?;
     projectile_fields::attach_projectile_fields(&mut bundle_val);
+    crate::model::attach_entity_models(install, &mut bundle_val);
+    let critical_profiles = entity_profiles::attach_entity_profiles(install, &mut bundle_val)?;
+    if let Some(obj) = bundle_val.as_object_mut() {
+        obj.insert("critical_profiles".into(), Json::Object(critical_profiles));
+    }
 
     let text = serde_json::to_vec(&bundle_val).expect("JSON values serialize");
     let mut encoder = GzEncoder::new(Vec::new(), Compression::new(9));
@@ -1173,6 +1180,7 @@ impl<'a> GraphView<'a> {
 // ---------------------------------------------------------------------------
 
 pub(crate) mod area_placements;
+mod entity_profiles;
 mod extract;
 mod projectile_fields;
 mod ray_receivers;

@@ -13,9 +13,14 @@ use std::{
 };
 
 mod amplification;
+mod companion;
+mod fuse;
+mod motion;
+mod pet_model_attachment;
 mod proximity;
 mod receivers;
 mod remote_control;
+mod sight_queries;
 
 use bevy_ecs::entity::Entity;
 use serde_json::Value as Json;
@@ -53,6 +58,32 @@ pub fn next_pet_wire_id() -> u32 {
 pub(super) fn next_deployable_wire_id() -> u32 {
     let seq = NEXT_DEPLOYABLE_WIRE.fetch_add(1, Ordering::Relaxed) % DEPLOYABLE_WIRE_SPAN;
     FIRST_DEPLOYABLE_WIRE | seq
+}
+
+pub(crate) fn request_retirement(world: &mut bevy_ecs::world::World, subject: Entity) -> bool {
+    if let Some(mut pet) = world.get_mut::<RoomPet>(subject) {
+        pet.retirement_requested = true;
+        return true;
+    }
+    if let Some(mut dep) = world.get_mut::<RoomDeployable>(subject) {
+        dep.retirement_requested = true;
+        return true;
+    }
+    false
+}
+
+pub(crate) fn pet_wire_and_team(
+    world: &bevy_ecs::world::World,
+    subject: Entity,
+) -> Option<(u32, u8)> {
+    let pet = world.get::<RoomPet>(subject)?;
+    let actors =
+        world.get_resource::<crate::game_combat::ecs_resources::RoomActorsIndexResource>()?;
+    let wire = actors
+        .pet_entities
+        .iter()
+        .find_map(|(&wire, &entity)| (entity == subject).then_some(wire))?;
+    Some((wire, pet.team))
 }
 
 /// Extract an authored stun duration in simulation ticks from a `PlayScript`
@@ -131,13 +162,66 @@ pub(super) struct RoomPet {
     pub(super) charge_ticks: u16,
     pub(super) receiver: Option<Arc<receivers::ReceiverShape>>,
     pub(super) control_mover: Option<crate::mover::Mover>,
+    pub(super) companion: Option<companion::Companion>,
+    pub(super) relative_model_pose: Option<Movement>,
+    pub(super) spawn_model_pose: Option<Movement>,
     pub(super) component: Option<Component>,
+    pub(super) retirement_requested: bool,
 }
 
 impl RoomPet {
     pub(in crate::game_combat) fn pet_owner(&self) -> Option<u32> {
         self.owner_component
             .then_some(self.authored_owner.unwrap_or(self.owner))
+    }
+
+    pub(super) fn presentation_movement(&self) -> Movement {
+        self.control_mover
+            .as_ref()
+            .map(crate::mover::Mover::pose)
+            .or_else(|| self.companion.as_ref().and_then(companion::Companion::pose))
+            .or(self.relative_model_pose)
+            .or(self.spawn_model_pose)
+            .unwrap_or(Movement {
+                position: self.position,
+                yaw: self.yaw,
+                ..Movement::default()
+            })
+    }
+
+    pub(super) fn create(&self, wire: u32) -> Option<EntityUpdate> {
+        let mut update = entity_create_update_ext(
+            wire,
+            self.team,
+            HERO_BIT,
+            self.definition,
+            self.attach,
+            self.position,
+            self.yaw,
+            self.local_offset,
+            self.vitals.as_ref(),
+            self.create_components,
+            self.pet_owner(),
+            self.with_create_movement && !self.hidden_by_script,
+        )?;
+        if self.hidden_by_script {
+            if let Some(Operation::Create(create)) = &mut update.operation {
+                create.flags &= !crate::world::WITH_TRANSFORM;
+            }
+        }
+        if let Some(pose) = self
+            .relative_model_pose
+            .or(self.spawn_model_pose)
+            .filter(|_| !self.hidden_by_script)
+        {
+            if let Some(Operation::Create(create)) = &mut update.operation {
+                create.position = pose.position.map(|axis| axis as f32);
+                create.rotation = [0.0, 0.0, 0.0, 1.0];
+                create.movement_parent = pose.parent.map(|(entity, _)| entity);
+                create.movement = Some(pose);
+            }
+        }
+        Some(update)
     }
 
     fn observe_script_hidden(&mut self, hidden: bool) {
@@ -288,6 +372,9 @@ impl RoomSimulation {
                 },
                 crate::room_script_world::components::ScriptPoseComponent {
                     position,
+                    model_hardpoints: graphs
+                        .entity_body(definition)
+                        .and_then(|b| b.model_geometry(0)),
                     ..Default::default()
                 },
                 crate::room_script_world::components::ScriptVitalsComponent {
@@ -330,6 +417,10 @@ impl RoomSimulation {
                 crate::script_init::HUD_MAX_HEALTH,
                 crate::script_wire::Value::Float(v.maximum()),
             );
+            startup_vars.insert(
+                crate::script_init::ENTITY_MAX_HEALTH,
+                crate::script_wire::Value::Float(v.maximum()),
+            );
         }
         let mut host = crate::room_script_world::RoomScriptWorld::new(&mut self.world, ecs_entity);
         Component::start_with_public_schema(
@@ -352,9 +443,15 @@ impl RoomSimulation {
         wire: u32,
     ) -> Option<Component> {
         let &ecs_entity = self.actors_index().pet_entities.get(&wire)?;
-        let (owner, team, definition, position) = {
+        let (owner, team, definition, position, initial_vitals) = {
             let pet = self.world.get::<RoomPet>(ecs_entity)?;
-            (pet.owner, pet.team, pet.definition, pet.position)
+            (
+                pet.owner,
+                pet.team,
+                pet.definition,
+                pet.position,
+                pet.vitals.clone(),
+            )
         };
         let tick = self
             .world
@@ -379,7 +476,7 @@ impl RoomSimulation {
             spatial_frame,
             None,
             true,
-            None,
+            initial_vitals.as_ref(),
         )
     }
 
@@ -496,6 +593,9 @@ impl RoomSimulation {
             },
             crate::room_script_world::components::ScriptPoseComponent {
                 position,
+                model_hardpoints: graphs
+                    .entity_body(definition)
+                    .and_then(|b| b.model_geometry(0)),
                 ..Default::default()
             },
             crate::room_script_world::components::ScriptVitalsComponent {
@@ -675,6 +775,42 @@ fn entity_create_update_ext(
     })
 }
 
+impl RoomSimulation {
+    pub(super) fn apply_body_presentation(
+        &self,
+        owner: u32,
+        definition: u64,
+        update: &mut EntityUpdate,
+    ) {
+        let Some(body) = self.script_graphs().and_then(|g| g.entity_body(definition)) else {
+            return;
+        };
+        let Some(Operation::Create(create)) = update.operation.as_mut() else {
+            return;
+        };
+        if let Some(scale) = body.default_scale {
+            if scale.is_finite() && scale > 0.0 {
+                create.scale = Some([scale as f32; 3]);
+            }
+        }
+        if body.skin_override_supported {
+            if let Some(skin_guid) = self
+                .actors_index()
+                .players_by_wire
+                .get(&owner)
+                .and_then(|&entity| self.world.get::<PlayerBodyState>(entity))
+                .and_then(|state| state.selected_model.map(|(_, skin)| skin))
+                .filter(|&guid| guid != 0)
+            {
+                create.skin = crate::world::SkinTheme {
+                    guid: skin_guid,
+                    golden: false,
+                };
+            }
+        }
+    }
+}
+
 fn pet_owner_component_update(wire: u32, pet_owner: u32) -> EntityUpdate {
     EntityUpdate {
         entity: wire,
@@ -709,7 +845,7 @@ pub(super) struct RoomDeployable {
     pub(super) yaw: i32,
     pub(super) vitals: Option<Vitals>,
     create_components: (bool, bool),
-    pub(super) has_pet_owner: bool,
+    pub(super) pet_owner: Option<u32>,
     with_create_movement: bool,
     proximity: Option<proximity::Proximity>,
     spawned_tick: u32,
@@ -721,11 +857,18 @@ pub(super) struct RoomDeployable {
     pub(super) projectile_controller_stopped: bool,
     pub(super) projectile_velocity: Vec3,
     pub(super) pull: Option<super::projectile_controllers::FlightPull>,
+    fuse: Option<fuse::Fuse>,
+    pub(super) script_motion: motion::ScriptMotion,
     pub(super) component: Option<Component>,
+    pub(super) retirement_requested: bool,
 }
 
 impl RoomDeployable {
     fn is_expired(&self, tick: u32) -> bool {
+        if let Some(fuse) = &self.fuse {
+            return self.vitals.as_ref().is_some_and(|v| v.death().is_some())
+                || (fuse.shot && self.component.is_none());
+        }
         if self.vitals.as_ref().is_some_and(|v| v.death().is_some()) {
             return true;
         }
@@ -809,7 +952,7 @@ impl RoomSimulation {
                 yaw,
                 vitals: None,
                 create_components: (false, false),
-                has_pet_owner: false,
+                pet_owner: None,
                 with_create_movement: false,
                 proximity: None,
                 spawned_tick: tick,
@@ -821,10 +964,107 @@ impl RoomSimulation {
                 projectile_controller_stopped: false,
                 projectile_velocity: velocity,
                 pull,
+                fuse: None,
+                script_motion: motion::ScriptMotion::default(),
                 component,
+                retirement_requested: false,
             },
         );
         Some(wire)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::game_combat) fn spawn_room_pet(
+        &mut self,
+        owner: u32,
+        team: u8,
+        pet_id: u32,
+        definition: u64,
+        attach: Option<u32>,
+        position: Vec3,
+        yaw: i32,
+        max_health: Option<f64>,
+        local_offset: Option<Vec3>,
+        tick: u32,
+    ) {
+        self.spawn_room_pet_with_owner(
+            owner,
+            team,
+            pet_id,
+            definition,
+            attach,
+            position,
+            yaw,
+            max_health,
+            local_offset,
+            tick,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::game_combat) fn spawn_room_pet_with_owner(
+        &mut self,
+        owner: u32,
+        team: u8,
+        pet_id: u32,
+        definition: u64,
+        attach: Option<u32>,
+        position: Vec3,
+        yaw: i32,
+        max_health: Option<f64>,
+        local_offset: Option<Vec3>,
+        tick: u32,
+        pet_owner: Option<u32>,
+    ) {
+        self.spawn_room_pet_with_native_pose(
+            owner,
+            team,
+            pet_id,
+            definition,
+            attach,
+            position,
+            yaw,
+            max_health,
+            local_offset,
+            tick,
+            pet_owner,
+            None,
+        )
+    }
+
+    #[allow(dead_code)]
+    pub(in crate::game_combat) fn has_projectile_fuse(&self, definition: u64) -> bool {
+        self.deployable_graphs().is_some_and(|(graphs, _)| {
+            graphs
+                .persistent_projectile(definition)
+                .and_then(|body| fuse::script(&graphs, body))
+                .is_some()
+        })
+    }
+
+    #[allow(dead_code)]
+    pub(in crate::game_combat) fn start_landed_fuse(&mut self, wire: u32, tick: u32) {
+        let Some(ecs_entity) = self.actors_index().deployable_entities.get(&wire).copied() else {
+            return;
+        };
+        if let Some(mut dep) = self.world.get_mut::<RoomDeployable>(ecs_entity) {
+            let dep = &mut *dep;
+            let owner = dep.owner;
+            let (fuse, vm) = (dep.fuse.as_mut(), dep.component.as_mut());
+            if let (Some(fuse), Some(vm)) = (fuse, vm) {
+                if !fuse.shot && !fuse.landed {
+                    fuse.landed = vm
+                        .queue_frame_message_from(
+                            tick.saturating_add(1),
+                            owner,
+                            fuse::LANDED,
+                            Variables::new(),
+                        )
+                        .is_ok_and(|queued| queued > 0);
+                }
+            }
+        }
     }
 
     pub(in crate::game_combat) fn despawn_room_pet(&mut self, pet_id: u32) {
@@ -854,6 +1094,28 @@ impl RoomSimulation {
             if self.remove_pet_entity(current).is_some() {
                 Arc::make_mut(&mut self.actors_index_mut().retired_entity_ids).insert(current);
                 self.events_mut().retired_enemies.push(current);
+            }
+        }
+    }
+
+    pub(in crate::game_combat) fn retire_requested_deployables(&mut self) {
+        let retired_pets: Vec<u32> = self
+            .iter_pets()
+            .filter(|(_, p)| p.retirement_requested)
+            .map(|(id, _)| id)
+            .collect();
+        for id in retired_pets {
+            self.despawn_room_pet(id);
+        }
+        let retired_deps: Vec<u32> = self
+            .iter_deployables()
+            .filter(|(_, d)| d.retirement_requested)
+            .map(|(id, _)| id)
+            .collect();
+        for id in retired_deps {
+            if self.remove_deployable_entity(id).is_some() {
+                Arc::make_mut(&mut self.actors_index_mut().retired_entity_ids).insert(id);
+                self.events_mut().retired_enemies.push(id);
             }
         }
     }
@@ -939,22 +1201,15 @@ impl RoomSimulation {
             .iter()
             .map(|(&wire, &entity)| (wire, entity))
             .collect();
-        for (wire, entity) in dep_pairs {
+        for (_wire, entity) in dep_pairs {
             let mut updated_owner = false;
-            let mut emit_pet_owner = false;
             if let Some(mut dep) = self.world.get_mut::<RoomDeployable>(entity) {
                 if dep.owner == old_owner {
                     dep.owner = new_owner;
                     updated_owner = true;
-                    emit_pet_owner = dep.has_pet_owner;
                 }
             }
             if updated_owner {
-                if emit_pet_owner && (new_owner == 0 || valid_entity(new_owner)) {
-                    self.events_mut()
-                        .scripted_health
-                        .push(pet_owner_component_update(wire, new_owner));
-                }
                 if let Some(mut sub) = self
                     .world
                     .get_mut::<crate::room_script_world::components::ScriptSubjectComponent>(

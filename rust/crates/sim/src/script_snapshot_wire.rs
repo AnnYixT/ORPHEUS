@@ -32,8 +32,11 @@ pub struct CountdownFrame {
 
 mod arming;
 mod encode;
+mod owner_volley;
+
 pub(crate) use arming::ArmingEffects;
 pub(crate) use arming::{inactive_gate, initial_operand, runs_at_creation};
+use owner_volley::{OwnerVolley, OwnerVolleyState};
 #[cfg(test)]
 pub(crate) mod identity_test_reader;
 mod projection;
@@ -116,6 +119,7 @@ pub struct ProjectedSnapshot {
     pub(super) entity: u32,
     pub(super) view: View,
     pub(super) entity_exclusions: BTreeSet<u32>,
+    pub(super) default_health_exclusion: bool,
     pub(super) variables: ProjectedVariables,
     pub(super) instances: BTreeMap<u16, Arc<ProjectedInstance>>,
     pub(super) callout: u32,
@@ -239,6 +243,7 @@ impl ProjectedSnapshot {
             entity,
             view: View::Observer,
             entity_exclusions: BTreeSet::new(),
+            default_health_exclusion: false,
             variables: ProjectedVariables {
                 values,
                 ..Default::default()
@@ -591,12 +596,16 @@ impl ProjectedSnapshot {
                 })
                 .collect(),
             extra_states,
+            owner: None,
         })
     }
 
     pub(crate) fn retain_volley(&mut self, volley: &FrozenVolley) -> bool {
         if self.entity != volley.event.entity {
             return false;
+        }
+        if self.view == View::Owner {
+            return self.retain_owner_volley(volley);
         }
         if let Some(instance) = self
             .instances
@@ -627,6 +636,9 @@ impl ProjectedSnapshot {
     }
 
     pub(crate) fn has_volley(&self, volley: &FrozenVolley) -> bool {
+        if self.view == View::Owner {
+            return self.entity == volley.event.entity && self.has_owner_volley(volley);
+        }
         let event = volley.event;
         self.entity == event.entity
             && self
@@ -752,6 +764,7 @@ pub struct FrozenVolley {
     state: ProjectedState,
     presentation: Vec<(Variable, Value)>,
     extra_states: Vec<(u16, ProjectedState)>,
+    owner: Option<OwnerVolley>,
 }
 
 #[derive(Clone, Debug)]

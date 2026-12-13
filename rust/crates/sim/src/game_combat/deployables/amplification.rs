@@ -160,6 +160,36 @@ fn extract_modifiers(
 }
 
 impl RoomSimulation {
+    /// Freeze the physical flight's bounded outgoing context before its actor
+    /// handles contact/expiry. Existing queued requests retain their own Arc.
+    pub(in crate::game_combat) fn refresh_projectile_amplification(
+        &mut self,
+        flight: bevy_ecs::entity::Entity,
+    ) {
+        let Some(active) = self.world.get::<super::super::AdmittedFlight>(flight) else {
+            return;
+        };
+        let Some(actor) = active.flight.script_entity else {
+            return;
+        };
+        let context = active.flight.amplification().clone();
+        let combat_owner = active.flight.combat_owner().map(|(owner, _)| owner);
+        let Some(&ecs_entity) = self.actors_index().deployable_entities.get(&actor) else {
+            return;
+        };
+        let Some(mut outbox) = self
+            .world
+            .get_mut::<crate::room_script_world::components::ScriptRequestsOutboxComponent>(
+            ecs_entity,
+        ) else {
+            return;
+        };
+        outbox.projectile_combat_owner = combat_owner;
+        if !context.is_empty() && outbox.projectile_amplification.as_deref() != Some(&context) {
+            outbox.projectile_amplification = Some(Arc::new(context));
+        }
+    }
+
     pub(in crate::game_combat) fn amplification_surfaces(
         &mut self,
         source: u32,

@@ -1263,6 +1263,31 @@ impl Bot {
         self.yaw = s16(self.yaw + left.clamp(-units, units));
     }
 
+    /// Keep authored AI input in the bot's facing frame, as the player mover
+    /// does. Identity modifiers preserve the original floating-point route.
+    pub(in crate::game_bots) fn controlled_walk_displacement(
+        &self,
+        tick: u32,
+        yaw: f64,
+        delta: [f64; 2],
+    ) -> ([f64; 2], bool) {
+        let length = delta[0].hypot(delta[1]);
+        if length <= EPSILON {
+            return (delta, false);
+        }
+        let [dx, dz] = delta.map(|axis| axis / length);
+        let (sin, cos) = (yaw * consts::TAU / YAW_UNITS).sin_cos();
+        let raw = (-dx * cos + dz * sin, dx * sin + dz * cos);
+        let adjusted = self.script_modifiers.at(tick).throttles(raw.0, raw.1);
+        if adjusted == raw {
+            return (delta, false);
+        }
+        let (right, forward) = adjusted;
+        let next = [-right * cos + forward * sin, right * sin + forward * cos];
+        let cap = next[0].hypot(next[1]).max(1.0);
+        (next.map(|axis| axis / cap * length), true)
+    }
+
     pub(in crate::game_bots) fn advance(
         &mut self,
         tick: u32,
@@ -1273,7 +1298,24 @@ impl Bot {
     ) -> f64 {
         let dt = TICK_PERIOD.as_secs_f64();
         let [x, y, z] = self.position;
-        let [dx, dz] = self.direction;
+        let (controlled, modified) =
+            self.controlled_walk_displacement(tick, self.yaw, self.direction);
+        let fraction = controlled[0].hypot(controlled[1]);
+        if fraction <= EPSILON {
+            if self.velocity != [0.0; 3] {
+                self.moved_tick = Some(tick);
+            }
+            self.velocity = [0.0; 3];
+            return 0.0;
+        }
+        let [dx, dz] = if modified {
+            controlled.map(|axis| axis / fraction)
+        } else {
+            self.direction
+        };
+        if modified {
+            stride *= fraction;
+        }
         let probe = stride.min(distance);
         let probe_y = self.floor(x + dx * probe, y, z + dz * probe, ground);
         let rise = (probe_y - y).abs();
@@ -1281,7 +1323,7 @@ impl Bot {
             stride *= probe / probe.hypot(rise);
         }
         let reuse_probe = stride == probe && stride < distance;
-        let [nx, nz] = if stride >= distance {
+        let [nx, nz] = if stride >= distance && !modified {
             stride = distance;
             let [tx, _, tz] = self.target.expect("a walking bot has a target");
             [tx, tz]

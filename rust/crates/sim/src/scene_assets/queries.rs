@@ -73,6 +73,28 @@ impl<'a> BotQueries<'a> {
         self.attach_bot_mover(bot, MOVER_CATEGORY)
     }
 
+    #[allow(dead_code)]
+    pub(crate) fn summoned_mover(
+        &self,
+        settings: crate::mover_settings::MoverSettings,
+        team: u8,
+        position: Vec3,
+        yaw: i32,
+    ) -> Option<crate::mover::Mover> {
+        let mut mover = crate::mover::Mover::new(
+            settings,
+            Arc::clone(self.contacts?),
+            position,
+            yaw,
+            mover_category_for_team(self.free_for_all, team),
+        )
+        .ok()?;
+        if let Some(breakables) = self.breakables {
+            mover.set_breakables(Arc::clone(breakables));
+        }
+        Some(mover)
+    }
+
     pub fn ensure_bot_mover(&self, bot: &mut Bot) -> bool {
         let category = mover_category_for_team(self.free_for_all, bot.spawn.team);
         bot.has_collision() || self.attach_bot_mover(bot, category)

@@ -441,9 +441,13 @@ impl RoomSimulation {
         &mut self,
     ) -> Vec<(u32, Vec<RoomScriptRequest>)> {
         let mut out = Vec::new();
-        let pet_entities: Vec<Entity> =
-            self.actors_index().pet_entities.values().copied().collect();
-        for entity in pet_entities {
+        let pet_entries: Vec<(u32, Entity)> = self
+            .actors_index()
+            .pet_entities
+            .iter()
+            .map(|(&w, &e)| (w, e))
+            .collect();
+        for (wire, entity) in pet_entries {
             let Some(owner) = self.world.get::<RoomPet>(entity).map(|p| p.owner) else {
                 continue;
             };
@@ -453,19 +457,23 @@ impl RoomSimulation {
                         entity,
                     )
             {
-                let reqs = outbox.script_requests.take();
+                let mut reqs = outbox.script_requests.take();
                 if !reqs.is_empty() {
+                    let sender = super::super::SampledBody { wire, entity };
+                    for req in &mut reqs {
+                        req.retain_authored_sender(sender);
+                    }
                     out.push((owner, reqs));
                 }
             }
         }
-        let dep_entities: Vec<Entity> = self
+        let dep_entries: Vec<(u32, Entity)> = self
             .actors_index()
             .deployable_entities
-            .values()
-            .copied()
+            .iter()
+            .map(|(&w, &e)| (w, e))
             .collect();
-        for entity in dep_entities {
+        for (wire, entity) in dep_entries {
             let Some(owner) = self.world.get::<RoomDeployable>(entity).map(|d| d.owner) else {
                 continue;
             };
@@ -475,8 +483,12 @@ impl RoomSimulation {
                         entity,
                     )
             {
-                let reqs = outbox.script_requests.take();
+                let mut reqs = outbox.script_requests.take();
                 if !reqs.is_empty() {
+                    let sender = super::super::SampledBody { wire, entity };
+                    for req in &mut reqs {
+                        req.retain_authored_sender(sender);
+                    }
                     out.push((owner, reqs));
                 }
             }

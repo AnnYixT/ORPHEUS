@@ -251,6 +251,20 @@ impl BodyScript {
             history.server_motion(command.frame, frame_us);
             self.server_camera_window = true;
         }
+        if frame_us != 0
+            && self.continuous_corrections
+            && runtime.snapshot().is_some_and(|snap| {
+                snap.resolved_bindings
+                    .keys()
+                    .any(|&(inst, var)| inst == 0 && var == 23184)
+            })
+        {
+            let history = self.corrections.get_or_insert_with(|| {
+                CorrectionHistory::new(self.id.entity, self.id.generation)
+                    .with_processed_at_spawn(self.processed_at_spawn.max(previously_processed))
+            });
+            history.walking_ability_window(command.frame, frame_us);
+        }
         if step == BodyStep::Posed && mover.needs_owner_correction_at(command.frame) {
             let history = self.corrections.get_or_insert_with(|| {
                 CorrectionHistory::new(self.id.entity, self.id.generation)

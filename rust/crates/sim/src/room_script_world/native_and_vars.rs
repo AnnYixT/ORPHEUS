@@ -418,19 +418,19 @@ impl RoomScriptWorld<'_> {
             {
                 Some(sub.entity)
             }
-            EntityRelation::OwningController
-            | EntityRelation::CurrentPossessor
-            | EntityRelation::AiControlEntity
+            EntityRelation::OwningController | EntityRelation::CurrentPossessor
                 if entity == sub.entity =>
             {
                 Some(sub.controller)
             }
+            EntityRelation::AiControlEntity if entity == sub.entity => Some(0),
             EntityRelation::PossessedBody | EntityRelation::ControllerBodyField if entity == 0 => {
                 Some(0)
             }
             EntityRelation::PossessedBody if sub.controller != 0 && entity == sub.controller => {
                 Some(sub.entity)
             }
+            EntityRelation::PossessedBody => self.spatial_frame()?.controller_body(entity),
             _ => None,
         }
     }

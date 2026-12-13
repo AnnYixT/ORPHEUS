@@ -974,22 +974,23 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                 let Some(pet_owner) = self.authored_pet_owner(id, node)? else {
                     return Ok(());
                 };
-                let attach =
-                    match self.evaluate(id, node, field(&node.fields, "m_AA26E7DD"), caller) {
-                        Some(Value::Entity(entity)) if script_expr::valid_entity(entity) => {
-                            Some(entity)
-                        }
-                        _ => None,
-                    };
-                let position =
-                    match self.evaluate(id, node, field(&node.fields, "m_position"), caller) {
-                        Some(Value::Vector(pos)) if pos.iter().all(|c| c.is_finite()) => Some(pos),
-                        Some(Value::Entity(entity)) if script_expr::valid_entity(entity) => {
-                            self.world.position(entity)
-                        }
-                        _ => None,
-                    };
-                let bone_attached = !field(&node.fields, "m_888BCD8B").is_null();
+                let parent = if configured(node, "m_822A9EA3") {
+                    field(&node.fields, "m_822A9EA3")
+                } else if !field(&node.fields, "m_888BCD8B").is_null() {
+                    field(&node.fields, "m_AA26E7DD")
+                } else {
+                    &Json::Null
+                };
+                let attach = match self.evaluate(id, node, parent, caller) {
+                    Some(Value::Entity(entity)) if script_expr::valid_entity(entity) => {
+                        Some(entity)
+                    }
+                    _ => None,
+                };
+                let (position, direction, up) = self.pet_transform(id, node, caller);
+                let bone = self.pet_bone(id, node, caller);
+                let bone_attached =
+                    attach.is_some() && !field(&node.fields, "m_888BCD8B").is_null();
                 let possessable = matches!(
                     self.evaluate(id, node, field(&node.fields, "m_E5312022"), caller),
                     Some(Value::Bool(true)) | Some(Value::Integer(1))
@@ -1001,6 +1002,9 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                         definition,
                         attach,
                         position,
+                        direction,
+                        up,
+                        bone,
                         bone_attached,
                         possessable,
                     },
@@ -1187,6 +1191,7 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                 multiplicative,
                 value,
                 cc_immune,
+                critical_profile: None,
             }),
         ) {
             if let Some(state) = self.state_mut(key) {

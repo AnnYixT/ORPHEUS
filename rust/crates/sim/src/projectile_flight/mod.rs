@@ -1235,9 +1235,8 @@ pub(crate) fn posed_projectile_direction(
         return None;
     }
     if let Some(aim) = node.field("m_aimID").filter(|config| !config.is_null()) {
-        // Retail 1.74 weapons use aim channels 0..=3 (0/1 primary/alt, 2 thrown abilities
-        // such as Biotic Grenade/Graviton/Barrier/Lamp, 3 secondary ability aim).
-        if !matches!(evaluate(aim).ok()?, Value::Integer(0..=3)) {
+        // Retail 1.74 weapons use aim channels 0..=3 (and Null resolves to default channel 0).
+        if !matches!(evaluate(aim).ok()?, Value::Integer(0..=3) | Value::Null) {
             return None;
         }
     }

@@ -5166,8 +5166,9 @@ fn spatial_frame_honors_weapon_terrain_category() {
             },
         )])),
         entity_facts: None,
-        dead_positions: HashMap::new(),
+        dead_bodies: HashMap::new(),
         dead_voice: HashMap::new(),
+        placement_bodies: HashMap::new(),
         script_targets: HashMap::from([(
             target,
             RoomScriptTarget {
@@ -6627,7 +6628,11 @@ fn pet_and_deployable_spatial_targets_expose_absent_instead_of_unavailable_scrip
             charge_ticks: 0,
             receiver: None,
             control_mover: None,
+            companion: None,
+            relative_model_pose: None,
+            spawn_model_pose: None,
             component: None,
+            retirement_requested: false,
         },
     );
     let impact = ImpactSpawn {

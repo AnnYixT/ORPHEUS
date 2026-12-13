@@ -988,6 +988,15 @@ pub struct ShotEvent {
     pub ordinal: u32,
 }
 
+/// The owner-only presentation state captured at shot emission before short-lived
+/// volley subgraphs retire.
+#[derive(Clone, Debug)]
+pub struct ShotOwnerPresentation {
+    pub now_ms: u64,
+    pub states: Vec<(u16, u16, State)>,
+    pub variables: Vec<(Variable, Value, Vec<StackBinding>)>,
+}
+
 /// The authored presentation inputs sampled when an authoritative shot fires.
 #[derive(Clone, Debug)]
 pub struct ReportedShot {
@@ -995,6 +1004,7 @@ pub struct ReportedShot {
     pub presentation: Vec<(Variable, Value)>,
     /// Active remote-networked `m_subgraphPlug` child state slots of the volley at fire time.
     pub presentation_states: Vec<u16>,
+    pub owner_presentation: Option<ShotOwnerPresentation>,
     /// Normalized spread for the authored direct-launch ramp at this round.
     pub normalized_spread: Option<f32>,
 }

@@ -137,6 +137,50 @@ impl RoomSimulation {
         (1.0, 1.0, 1.0, 1.0, false)
     }
 
+    pub(super) fn actor_critical_profile_multiplier(
+        &self,
+        source: u32,
+        target: u32,
+    ) -> Option<f64> {
+        let graphs = self.script_graphs()?;
+        let target_entity = self
+            .actors_index()
+            .players_by_wire
+            .get(&target)
+            .or_else(|| self.actors_index().by_wire.get(&target))
+            .copied()?;
+        let tags_mods = self
+            .world
+            .get::<crate::room_script_world::components::ScriptTagsAndModsComponent>(
+            target_entity,
+        )?;
+        let profile = tags_mods
+            .combat_mods
+            .values()
+            .rev()
+            .find_map(|entry| entry.critical_profile)?;
+        let override_mult = graphs.critical_multiplier(profile)?;
+        let source_body = self
+            .actors_index()
+            .players_by_wire
+            .get(&source)
+            .or_else(|| self.actors_index().by_wire.get(&source))
+            .and_then(|&e| {
+                self.world
+                    .get::<crate::room_script_world::components::ScriptSubjectComponent>(e)
+                    .map(|s| s.body_definition)
+            })
+            .unwrap_or(0);
+        let baseline = graphs
+            .entity_critical_multiplier(source_body)
+            .unwrap_or(2.0);
+        if baseline.is_finite() && baseline > 0.0 {
+            Some(override_mult / baseline)
+        } else {
+            None
+        }
+    }
+
     pub(super) fn check_player_deflect(
         &self,
         target_wire: u32,

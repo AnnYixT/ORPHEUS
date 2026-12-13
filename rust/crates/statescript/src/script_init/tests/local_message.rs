@@ -812,3 +812,64 @@ fn local_handoff_reaches_only_the_selected_instance_on_another_component() {
         assert_eq!(result.instances[&fixture.recipient].variables, expected);
     }
 }
+
+#[test]
+fn body_death_preserves_boost_sources_separately_from_the_killing_weapon() {
+    let fixture: Json = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../fixtures/behavior/ray-amplification-surface-v1.json"
+    )))
+    .unwrap();
+    let attribution = &fixture["attribution"];
+    let fixture_graph = graph(
+        68,
+        vec![node(
+            0,
+            "STUStatescriptEntryGameMessage",
+            None,
+            json!({
+                "m_gameMessage":{"m_gameMessage":"0x024000000000003E"},
+                "m_params":[
+                    {"m_B5051BCE":"0x0A400000000003E7","m_out_Var":var(608,true)},
+                    {"m_B5051BCE":"0x0A400000000003E6","m_out_Var":var(609,true)}]
+            }),
+        )],
+        json!([]),
+        json!([0]),
+    );
+    let mut component = Component::start(
+        Arc::new(store(vec![fixture_graph])),
+        41,
+        Variables::new(),
+        vec![Root::new(1, 68)],
+        10,
+        &mut LocalOnlyWorld,
+        MAX_INIT_WORK,
+    )
+    .unwrap();
+    let sources: Vec<u32> = serde_json::from_value(attribution["sources_input"].clone()).unwrap();
+    let killer = attribution["killer"].as_u64().unwrap() as u32;
+    let weapon = crate::script_graph::asset_guid(&attribution["loadout"]).unwrap();
+    component
+        .queue_body_death_with_sources(killer, false, Some(weapon), HitTags::EMPTY, &sources, None)
+        .unwrap();
+    component.run_now(&mut LocalOnlyWorld).unwrap();
+    let expected: Vec<u32> =
+        serde_json::from_value(attribution["sources_expected"].clone()).unwrap();
+    assert_eq!(
+        component.snapshot().unwrap().variables[&608],
+        Value::Array(expected.into_iter().map(Value::Entity).collect())
+    );
+    assert_eq!(
+        component.snapshot().unwrap().variables[&609],
+        Value::Asset(weapon)
+    );
+    component
+        .queue_body_death(killer, false, None, None)
+        .unwrap();
+    component.run_now(&mut LocalOnlyWorld).unwrap();
+    assert_eq!(
+        component.snapshot().unwrap().variables[&608],
+        Value::Array(vec![])
+    );
+}

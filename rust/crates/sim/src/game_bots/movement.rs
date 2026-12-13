@@ -715,11 +715,38 @@ impl Bot {
         }
         let dt = TICK_PERIOD.as_secs_f64();
         let fraction = (speed * dt / distance).min(1.0);
-        let mut intended = [
-            start[0] + x * fraction,
-            start[1] + y * fraction,
-            start[2] + z * fraction,
-        ];
+        let requested = [x * fraction, y * fraction, z * fraction];
+        let planned_yaw = if face_target && (x != 0.0 || z != 0.0) {
+            if smooth_turn {
+                s16(self.yaw
+                    + s16(heading([x, z]) - self.yaw).clamp(-TURN_RATE * dt, TURN_RATE * dt))
+            } else {
+                heading([x, z])
+            }
+        } else {
+            self.yaw
+        };
+        let (planar, modified) =
+            self.controlled_walk_displacement(tick, planned_yaw, [requested[0], requested[2]]);
+        let horizontal_req = requested[0].hypot(requested[2]);
+        let vertical_scale = if modified && horizontal_req > EPSILON {
+            planar[0].hypot(planar[1]) / horizontal_req
+        } else {
+            1.0
+        };
+        let mut intended = if modified {
+            [
+                start[0] + planar[0],
+                start[1] + requested[1] * vertical_scale,
+                start[2] + planar[1],
+            ]
+        } else {
+            [
+                start[0] + requested[0],
+                start[1] + requested[1],
+                start[2] + requested[2],
+            ]
+        };
         if self
             .velocity_changes
             .iter()

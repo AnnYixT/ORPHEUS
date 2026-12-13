@@ -717,4 +717,50 @@ mod tests {
         file.extend_from_slice(&chunk);
         assert_eq!(unique_ecvs_stimulus(&file), Some(stim));
     }
+
+    #[test]
+    fn voice_catalog_completeness_validates_timings_and_maps() {
+        let raw = include_str!("../../../../fixtures/behavior/voice-catalog-completeness-v1.json");
+        let doc: serde_json::Value = serde_json::from_str(raw).expect("valid fixture json");
+        let input = &doc["input"];
+        let heroes = input["heroes"].as_object().unwrap();
+        let sets = input["sets"].as_object().unwrap();
+        assert!(!heroes.is_empty());
+
+        let is_complete = |timings: &serde_json::Value| -> bool {
+            let Some(tmap) = timings.as_object() else {
+                return false;
+            };
+            for (_set_id, stim_map) in sets {
+                let Some(stim_obj) = stim_map.as_object() else {
+                    continue;
+                };
+                for (_stim, lines) in stim_obj {
+                    let Some(arr) = lines.as_array() else {
+                        continue;
+                    };
+                    for line in arr {
+                        let Some(id) = line.as_str() else {
+                            continue;
+                        };
+                        let Some(val) = tmap.get(id).and_then(|v| v.as_f64()) else {
+                            return false;
+                        };
+                        if !val.is_finite() || val <= 0.0 {
+                            return false;
+                        }
+                    }
+                }
+            }
+            true
+        };
+
+        assert!(is_complete(&doc["valid_timing"]));
+        for invalid in doc["invalid_timing"].as_array().unwrap() {
+            assert!(
+                !is_complete(invalid),
+                "expected invalid timing {invalid} to be rejected"
+            );
+        }
+    }
 }

@@ -544,6 +544,9 @@ impl Context for InstanceContext<'_> {
     }
 
     fn entity_exists(&mut self, entity: u32) -> Option<bool> {
+        if self.settled_target(entity).is_some() {
+            return Some(true);
+        }
         self.read_native = true;
         self.world.entity_exists(entity)
     }

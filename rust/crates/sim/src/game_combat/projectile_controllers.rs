@@ -116,6 +116,13 @@ impl FlightPull {
                 })
             })
     }
+
+    #[cfg(test)]
+    pub(super) fn receive(&mut self, message: u64) {
+        if message == self.activate {
+            self.requested = true;
+        }
+    }
 }
 
 impl RoomSimulation {
@@ -350,6 +357,9 @@ impl RoomSimulation {
                 .is_some_and(|(graphs, _)| has_termination_script(graphs, dep.definition))
         });
         if let Some(mut dep) = self.deployable_mut(wire) {
+            if dep.projectile_controller_stopped {
+                return true;
+            }
             dep.position = point;
             dep.projectile_velocity = if impact { [0.0; 3] } else { velocity };
             dep.projectile_controller_stopped = true;
@@ -521,6 +531,9 @@ impl RoomSimulation {
                 return None;
             }
             let snapshot = deployable.component.as_ref()?.snapshot()?;
+            if snapshot.instances.is_empty() {
+                return None;
+            }
             let root = if deployable.native_projectile_token.is_none()
                 && snapshot.initialization_complete()
             {
@@ -547,3 +560,6 @@ impl RoomSimulation {
         })
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -301,6 +301,10 @@ pub struct SeatedBotInfo {
 
 pub(crate) mod definition_messages;
 mod deployables;
+pub(crate) use deployables::{
+    pet_wire_and_team as deployable_pet_wire_and_team,
+    request_retirement as request_deployable_retirement,
+};
 pub(crate) mod dynamic_definitions;
 pub(crate) use deployables::{extract_play_script_stun_ticks, next_pet_wire_id};
 mod encounter;
@@ -380,9 +384,10 @@ pub struct RoomSpatialFrame {
     actor_capsules: Option<BTreeMap<u32, TargetPose>>,
     entity_facts: Option<BTreeMap<u32, RoomEntityFacts>>,
     script_targets: HashMap<u32, RoomScriptTarget>,
-    dead_positions: HashMap<u32, Vec3>,
+    dead_bodies: HashMap<u32, DeadCombatBody>,
     dead_voice: HashMap<u32, script_requests::DeathVoiceBody>,
     player_wires: HashMap<u32, u32>,
+    placement_bodies: HashMap<u32, Arc<orpheus_physics::contact_body::CharacterBody>>,
     persistent_messages: Vec<crate::script_init::PersistentMessageSender>,
     ground: Arc<CollisionScene>,
     breakables: Option<Arc<crate::collision_scene::BreakableState>>,
@@ -397,9 +402,19 @@ pub struct RoomSpatialFrame {
     debug_rays: Arc<crate::game_debug::DebugRayHistory>,
 }
 
+/// A dead body keeps its script state until the room retires it.
+#[derive(Clone)]
+pub(crate) struct DeadCombatBody {
+    pub(crate) position: Vec3,
+    #[allow(dead_code)]
+    pub(crate) filter_flags: Option<u64>,
+    pub(crate) script_state: crate::script_entity_state::EntityScriptState,
+}
+
 // The stock impact-sphere and ground-wave target filters select living damageable bodies.
 pub const DAMAGEABLE_BODY_MASK: u64 = 1 << 6;
 
+mod clearance;
 mod combat_settlement;
 mod ecs_actors;
 mod message_state;

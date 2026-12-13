@@ -89,7 +89,7 @@
 
 ---
 
-### 阶段 4：清零 `origin/memcpy-fixes@8a418ea4` 全部通用底座缺口 + `orpheus-assets` 9 项 CASC 推导补全
+### 阶段 4：清零 `origin/memcpy-fixes@8a418ea4` 全部通用底座缺口 + `orpheus-assets` 9 项 CASC 推导补全 ✅ 已完成
 将 `origin/memcpy-fixes` 全部非英雄专属缺口（**13 项 `honest gaps` + 审计补出的 25 份共享底层契约 + 14 份已落地契约 JSON 回补**）及 `orpheus-assets` 全部缺失推导一次性清零：
 
 - **4A · `honest gaps` · 实体同步与投射物（6 项）**
@@ -206,7 +206,7 @@
 | **Push #2.5** ✅ | 合流 `integration/memcpy-104319` + 斜面修复 | 解清冲突、修完 6 处斜面与放置凸包问题、14 项门禁 + 全单测 + `0688.col` 回归绿 | 已推 `39473d9f`，同步更新总计划 |
 | **Push #2.8** ✅ | 阶段 2.5 | `22206`/`22204`/`24501` 路由、`Settings_v0.ini` 300 FPS、注入器、`host`/`game-host`、`OP_DESTROY` 爆心契约、空皮肤、`62.5 Hz` 小房间同步全过测 | 已推并验证 7/7 CI 绿 |
 | **Push #3** ✅ | 阶段 3 | 5 处 Wire 编码器、`STUStatescriptActionEffect` 16 条批处理、相机轨道接入、以及 5 项实机硬伤修通复测 | 已推并验证 7/7 CI 绿 |
-| **Push #4** | 阶段 4（4A–4F） | `memcpy-fixes` 13 项 `honest gaps` + 25 份共享底层契约 + 9 项 `orpheus-assets` 推导 + `H=0` 绑定/校正全清零 | 推送并验证 7/7 CI 绿 |
+| **Push #4** ✅ | 阶段 4（4A–4F） | `memcpy-fixes` 13 项 `honest gaps` + 25 份共享底层契约 + 9 项 `orpheus-assets` 推导 + `H=0` 绑定/校正全清零（14 项门禁、Clippy、全量单测与 CI 绿） | 已推并验证 7/7 CI 绿 |
 | **Push #5（5A–5D）** | 阶段 5 | 按 `5A` → `5B` → `5C` → `5D` 每批收口一次，59 项英雄契约与 32 英雄实机机制清零 | **每完成一批推送一次**，小步可二分 |
 | **Push #6（6A–6B）** | 阶段 6 | 6A（全模式/死亡观战/`20308`/TAB/靶场）与 6B（退房/活动/好友/组队/LFG/职责队列/排行榜/商店）分两次推送 | 推送并验证 7/7 CI 绿 |
 | **Push #7（终版）** | 阶段 7 | 纯 Rust 中继全量实机验收打勾，`STATE.md` & `CHANGELOG.md` 就绪 | Draft PR `#226` 切 Ready，7/7 CI 绿后合入 `rust` 自动发版 |

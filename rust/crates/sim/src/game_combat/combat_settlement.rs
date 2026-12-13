@@ -178,10 +178,16 @@ impl RoomSimulation {
             .actor_status(impact.entity)
             .and_then(|s| s.invulnerable_until)
             .is_some_and(|until| context.tick < until);
+        let crit_scale = if impact.critical {
+            self.actor_critical_profile_multiplier(source, impact.entity)
+                .unwrap_or(1.0)
+        } else {
+            1.0
+        };
         let raw_damage = if invulnerable {
             0.0
         } else {
-            impact.damage * attacker_out_dmg * victim_in_dmg
+            impact.damage * crit_scale * attacker_out_dmg * victim_in_dmg
         };
         #[cfg(feature = "lua-mods")]
         let damage_amount = self.mod_evaluate_damage(

@@ -211,6 +211,7 @@ impl WorldDelivery {
             projectile_position_frames: HashMap::new(),
             bot_chunk_waited: false,
             last_sent_remote_movement: None,
+            last_command_ack: None,
             gate: None,
             next_biotic_view: FIRST_BIOTIC_VIEW,
             mine_seen: HashMap::new(),

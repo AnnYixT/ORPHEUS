@@ -162,11 +162,16 @@ impl HitDefinition {
             }
             _ => None,
         };
+        let extra_crit = number(field(config, "m_BC54C84B")?)
+            .filter(|v| *v > 0.0)
+            .unwrap_or(1.0);
+        let critical =
+            number(field(config, "m_A872C70E")?).unwrap_or(default_critical * extra_crit);
         Ok(Some(Self {
             tags,
             amount,
             loadout,
-            critical: number(field(config, "m_A872C70E")?).unwrap_or(default_critical),
+            critical,
             falloff,
         }))
     }

@@ -341,6 +341,7 @@ mod tests {
             },
             presentation: Vec::new(),
             presentation_states: Vec::new(),
+            owner_presentation: None,
             normalized_spread: None,
         };
         let forward = [0.0, 0.0, 1.0];
@@ -470,6 +471,7 @@ mod tests {
             },
             presentation: Vec::new(),
             presentation_states: Vec::new(),
+            owner_presentation: None,
             normalized_spread: None,
         };
         let mut dirs = Vec::new();

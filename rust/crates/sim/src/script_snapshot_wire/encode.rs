@@ -572,10 +572,14 @@ impl<'a> SnapshotEncoder<'a> {
             DeltaKind::Observer { .. } => View::Observer,
             DeltaKind::InitialOwner(_) | DeltaKind::Correction(_) => View::Owner,
         };
+        let introduced_health = view == View::Observer
+            && base.default_health_exclusion
+            && !snapshot.default_health_exclusion
+            && !snapshot.entity_exclusions.contains(&super::OWNER_HEALTH);
         if base.entity != snapshot.entity
             || base.view != view
             || snapshot.view != view
-            || base.entity_exclusions != snapshot.entity_exclusions
+            || (base.entity_exclusions != snapshot.entity_exclusions && !introduced_health)
         {
             return Err(SnapshotError::DifferentStream);
         }

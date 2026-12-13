@@ -782,10 +782,16 @@ impl RoomScriptWorld<'_> {
         self.owner_input().is_none()
             && self.subject_comp().is_some_and(|sub| {
                 site.entity == sub.entity
-                    && self
+                    && (self
                         .graphs()
-                        .persistent_projectile(sub.body_definition)
-                        .is_some_and(|template| template.components.contains("STUModelComponent"))
+                        .entity_body(sub.body_definition)
+                        .is_some_and(|body| body.components.contains("STUModelComponent"))
+                        || self
+                            .graphs()
+                            .persistent_projectile(sub.body_definition)
+                            .is_some_and(|template| {
+                                template.components.contains("STUModelComponent")
+                            }))
             })
     }
 

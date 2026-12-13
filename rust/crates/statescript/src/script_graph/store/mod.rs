@@ -1,4 +1,5 @@
 use super::*;
+pub mod profiles;
 
 #[derive(Debug, Deserialize)]
 pub struct GraphBinding {
@@ -72,6 +73,22 @@ pub struct Body {
     pub rigid_sphere: Option<RigidSphere>,
     #[serde(default, deserialize_with = "body_model_hardpoints")]
     model_hardpoints: ModelHardpointsBySkin,
+    #[serde(default, deserialize_with = "profiles::deserialize_u32_bool_map")]
+    pub boolean_settings: BTreeMap<u32, bool>,
+    #[serde(default, deserialize_with = "profiles::deserialize_u32_f64_map")]
+    pub numeric_settings: BTreeMap<u32, f64>,
+    #[serde(default)]
+    pub critical_profile: Option<String>,
+    #[serde(default)]
+    pub default_scale: Option<f64>,
+    #[serde(default)]
+    pub skin_override_supported: bool,
+    #[serde(default)]
+    pub mover_capsule: Option<[f64; 2]>,
+    #[serde(default)]
+    pub model_flags: u8,
+    #[serde(default)]
+    pub pet_component_absent: Option<bool>,
 }
 
 impl Body {
@@ -563,6 +580,8 @@ pub(super) struct Bundle {
     #[serde(default)]
     static_ray_profiles: BTreeMap<String, u16>,
     #[serde(default)]
+    critical_profiles: BTreeMap<String, profiles::CriticalProfile>,
+    #[serde(default)]
     static_sight_masks: BTreeMap<String, u16>,
     #[serde(default)]
     ray_receiver_catalog: ray_receivers::RawRayReceiverCatalog,
@@ -795,6 +814,7 @@ pub struct GraphStoreInner {
     pub(super) hero_ruleset_defaults: HeroRulesetDefaults,
     pub(super) static_ray_profiles: BTreeMap<u64, u16>,
     pub(super) static_sight_masks: BTreeMap<u64, u16>,
+    pub(super) critical_profiles: BTreeMap<u64, profiles::CriticalProfile>,
     ray_receiver_catalog: ray_receivers::RayReceiverCatalog,
     pub(super) enemies: EnemyCatalog,
     pub(super) missing: Vec<u32>,

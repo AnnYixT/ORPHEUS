@@ -1,8 +1,13 @@
 use super::encode::write_mask;
 mod actor_rekey;
+mod animation_elapsed;
 mod arming;
+mod barrier_health;
 mod callouts;
+pub(super) mod entity_test_reader;
 mod owner_instance_visibility;
+mod owner_volley;
+mod scene_isolation;
 use super::*;
 use crate::script_expr::Scope;
 use crate::script_init::{
@@ -1578,10 +1583,15 @@ fn ability_cooldown_and_push_binding_match_python_bytes() {
         .unwrap();
     // Python owner_delta and remote_full_frame; the observer has neither
     // a pushed binding nor the owner's cooldown timestamp.
+    let marker_contract: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../fixtures/behavior/native-owner-marker-inputs-v1.json"
+    ))
+    .unwrap();
+    let golden = &marker_contract["golden"];
     check(
         initial.update.chunk.as_ref().unwrap(),
-        245,
-        "04000010add207c00a4007300928602800e0010100407f020000fc50490c00",
+        golden["bits"].as_u64().unwrap() as usize,
+        golden["hex"].as_str().unwrap(),
     );
     check(
         &encoder.full(&observer).unwrap(),

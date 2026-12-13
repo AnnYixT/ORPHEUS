@@ -600,6 +600,7 @@ pub struct WorldDelivery {
     projectile_position_frames: HashMap<u32, u32>,
     bot_chunk_waited: bool,
     last_sent_remote_movement: Option<u32>,
+    last_command_ack: Option<u32>,
     gate: Option<u32>,
     next_biotic_view: u32,
     /// Deployed Venom Mine actors this connection has been shown.

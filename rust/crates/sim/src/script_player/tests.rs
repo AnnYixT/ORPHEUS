@@ -3757,6 +3757,26 @@ fn secondary_volley_uses_authored_projectile_and_owner_lease() {
     );
     assert_eq!(rocket.ballistics.direct.unwrap().amount, 40.0);
     assert_eq!(rocket.ballistics.blast.as_ref().unwrap().hit.amount, 80.0);
+    let contract: Json = serde_json::from_str(include_str!(
+        "../../../../../fixtures/behavior/predicted-projectile-observer-v1.json"
+    ))
+    .unwrap();
+    assert!(
+        rocket.predicted,
+        "the owner keeps its native leased projectile"
+    );
+    let remote = rocket
+        .presentation
+        .as_ref()
+        .expect("predicted shots still need a remote launch");
+    assert_eq!(remote.skip_owner, contract["skip_owner"].as_bool().unwrap());
+    assert_eq!(remote.definition, FIXTURE_PROJECTILE_DEFINITION);
+    assert_eq!(
+        remote.volley.event, rocket.shot,
+        "remote launch must refer to the exact predicted volley"
+    );
+    assert_eq!(remote.origin, rocket.origin.map(|v| v as f32));
+    assert_eq!(remote.direction, rocket.direction);
     assert!(runtime.take_shots(Some(fire), &mover).is_empty());
 
     let encoder = runtime.encoder();

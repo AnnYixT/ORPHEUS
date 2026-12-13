@@ -174,6 +174,14 @@ impl WorldDelivery {
                         })
                         .map(|pending| pending.pose)
                 })
+                .filter(|candidate| {
+                    self.last_command_ack.is_none_or(|floor| {
+                        candidate
+                            .frame()
+                            .saturating_add(crate::mover_correction::ACK_LEAD)
+                            >= floor
+                    })
+                })
         };
         if let Some(last) = self.last_sent_remote_movement {
             movements.sort_unstable_by_key(|record| (record.entity <= last, record.entity));
@@ -226,6 +234,17 @@ impl WorldDelivery {
             queued.retain(|item| is_bot_chunk(item) == bot_turn);
         }
         let newest = self.command_ack(tick);
+        let floor = self.last_command_ack;
+        let compute_ack = |has_owner_correction: bool| {
+            let selected = has_owner_correction.then_some(()).and(correction.as_ref());
+            let ack = history.map_or(newest, |history| {
+                history.command_ack(tick, Some(newest), selected)
+            });
+            let ack = pending.map_or(ack, |pending| {
+                selected.unwrap_or(&pending.pose).limit_replay_ack(ack)
+            });
+            floor.map_or(ack, |min_ack| ack.max(min_ack))
+        };
         let sent = egress.send_frame_with_messages(
             FrameRecords {
                 tick,
@@ -237,19 +256,12 @@ impl WorldDelivery {
             },
             !bot_turn,
             |records| {
-                let selected = owner_index
-                    .filter(|&index| {
-                        records
-                            .iter()
-                            .any(|record| std::ptr::eq(*record, &movements[index]))
-                    })
-                    .and(correction.as_ref());
-                let ack = history.map_or(newest, |history| {
-                    history.command_ack(tick, Some(newest), selected)
+                let has_owner = owner_index.is_some_and(|index| {
+                    records
+                        .iter()
+                        .any(|record| std::ptr::eq(*record, &movements[index]))
                 });
-                pending.map_or(ack, |pending| {
-                    selected.unwrap_or(&pending.pose).limit_replay_ack(ack)
-                })
+                compute_ack(has_owner)
             },
             |source| match source {
                 RecordSource::Queued(index) => queued[index].tracked(),
@@ -258,6 +270,10 @@ impl WorldDelivery {
             send,
         )?;
         let indexes = Self::sent_indices(&queued, &sent.records);
+        let sent_has_owner =
+            owner_index.is_some_and(|index| sent.records.contains(&RecordSource::Movement(index)));
+        let sent_ack = compute_ack(sent_has_owner);
+        let has_admitted_input = self.input.admitted.is_some();
         if let Some(entity) = sent.records.iter().rev().find_map(|source| match *source {
             RecordSource::Movement(index) if Some(index) != owner_index => {
                 Some(movements[index].entity)
@@ -282,6 +298,12 @@ impl WorldDelivery {
             }
         }
         self.sent(&indexes);
+        if has_admitted_input {
+            self.last_command_ack = Some(
+                self.last_command_ack
+                    .map_or(sent_ack, |prev| prev.max(sent_ack)),
+            );
+        }
         if !reliable_only {
             self.bot_chunk_waited = contention && !bot_turn;
         }

@@ -26,6 +26,73 @@ use crate::{
 };
 
 impl RoomScriptWorld<'_> {
+    pub(super) fn capture_placement_dispatch(
+        &mut self,
+        source: Site,
+        target: Option<u32>,
+        id: u64,
+        parameters: &Variables,
+    ) -> bool {
+        if self.publication_subject().map(|subject| subject.wire) != Some(source.entity) {
+            return false;
+        }
+        let Some(dispatches) = self.placement_dispatches.as_deref_mut() else {
+            return false;
+        };
+        dispatches.push(super::PlacementDispatch {
+            source,
+            target,
+            message: RoomMessage {
+                id,
+                parameters: parameters.clone(),
+            },
+        });
+        true
+    }
+
+    pub(super) fn admits_dynamic_definition_source(&self, site: Site) -> bool {
+        self.world
+            .contains_resource::<crate::game_combat::RoomActorsIndexResource>()
+            && self
+                .world
+                .contains_resource::<super::components::ScriptEnvResource>()
+            && ((site.entity == GAME_MODE_ENTITY
+                && self
+                    .publication_subject()
+                    .is_some_and(|subject| subject.wire == site.entity))
+                || crate::game_combat::dynamic_definitions::subject_matches(
+                    self.world,
+                    site.entity,
+                    self.subject,
+                ))
+    }
+
+    pub(super) fn placement_sample(
+        &self,
+        source: Site,
+    ) -> Option<&super::components::RoomPublicationSample> {
+        self.publication_subject().filter(|subject| {
+            subject.wire == source.entity
+                && subject.wire != GAME_MODE_ENTITY
+                && subject.wire & crate::room_primitives::MAP_ENTITY_BIT != 0
+        })?;
+        self.world.get(self.subject)
+    }
+
+    pub(super) fn ecs_hero_definition(&self, hero: u64) -> Option<u64> {
+        let mut definition = None;
+        for (candidate, body) in self.graphs().bodies() {
+            if body.hero.as_deref().and_then(orpheus_core::parse_guid) != Some(hero) {
+                continue;
+            }
+            if definition.is_some() {
+                return None;
+            }
+            definition = Some(*candidate);
+        }
+        definition
+    }
+
     pub(super) fn placed_voice_emitter(
         &self,
         site: Site,

@@ -507,6 +507,7 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         let mut ordinal = volley.reported;
         let planned = volley.planned;
         let mut presentation = None;
+        let mut owner_presentation = None;
         let spread = (volley.spread, volley.spread_ramp, volley.spread_delay_ms);
         while ordinal < planned {
             let time_ms = start_ms.saturating_add(shot_delay(ordinal, rate));
@@ -518,6 +519,8 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             }
             let (presentation, presentation_states) =
                 presentation.get_or_insert_with(|| self.volley_presentation(key));
+            let owner =
+                owner_presentation.get_or_insert_with(|| self.volley_owner_presentation(key));
             self.machine.shots.push(ReportedShot {
                 event: ShotEvent {
                     entity: self.machine.snapshot.entity,
@@ -532,6 +535,7 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                 },
                 presentation: presentation.clone(),
                 presentation_states: presentation_states.clone(),
+                owner_presentation: owner.clone(),
                 normalized_spread: Volley::normalized_shot_spread(
                     spread.0,
                     spread.1,
@@ -977,26 +981,22 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         if definition >> 48 != 0x0400 || definition & 0x0000_ffff_ffff_ffff == 0 {
             return Ok(());
         }
-        let bone_attached = !field(&node.fields, "m_888BCD8B").is_null();
-        // `m_AA26E7DD` names the owner/subject entity (e.g. Mei Ice Wall `0x05FE:17`
-        // passes `self` with `m_888BCD8B = null`), while `m_888BCD8B` specifies an actual
-        // skeleton bone attachment (e.g. Reinhardt Barrier `0x0095:47`). Only parent the
-        // pet onto the owner's movement transform when bone-attached!
-        let attach = if bone_attached {
-            match self.evaluate(id, node, field(&node.fields, "m_AA26E7DD"), Some(key)) {
-                Some(Value::Entity(entity)) if script_expr::valid_entity(entity) => Some(entity),
-                _ => None,
-            }
+        // A placement selector supplies the support entity separately from the
+        // creator. A null support denotes a world-space point on static terrain.
+        let parent = if configured(node, "m_822A9EA3") {
+            field(&node.fields, "m_822A9EA3")
+        } else if !field(&node.fields, "m_888BCD8B").is_null() {
+            field(&node.fields, "m_AA26E7DD")
         } else {
-            None
+            &Json::Null
         };
-        let position = match self.evaluate(id, node, field(&node.fields, "m_position"), Some(key)) {
-            Some(Value::Vector(pos)) if pos.iter().all(|c| c.is_finite()) => Some(pos),
-            Some(Value::Entity(entity)) if script_expr::valid_entity(entity) => {
-                self.world.position(entity)
-            }
+        let attach = match self.evaluate(id, node, parent, Some(key)) {
+            Some(Value::Entity(entity)) if script_expr::valid_entity(entity) => Some(entity),
             _ => None,
         };
+        let bone_attached = attach.is_some() && !field(&node.fields, "m_888BCD8B").is_null();
+        let (position, direction, up) = self.pet_transform(id, node, Some(key));
+        let bone = self.pet_bone(id, node, Some(key));
         let possessable = matches!(
             self.evaluate(id, node, field(&node.fields, "m_E5312022"), Some(key)),
             Some(Value::Bool(true)) | Some(Value::Integer(1))
@@ -1011,6 +1011,9 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                 pet_owner,
                 attach,
                 position,
+                direction,
+                up,
+                bone,
                 bone_attached,
                 possessable,
             },
@@ -1045,6 +1048,47 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             }
         }
         Ok(())
+    }
+
+    #[inline(never)]
+    pub(super) fn pet_bone(
+        &mut self,
+        id: u16,
+        node: &Node,
+        caller: Option<StateKey>,
+    ) -> Option<u64> {
+        match self.evaluate(id, node, field(&node.fields, "m_888BCD8B"), caller) {
+            Some(Value::Asset(bone)) if bone >> 48 == 0x0880 && bone as u32 != 0 => Some(bone),
+            _ => None,
+        }
+    }
+
+    #[allow(clippy::type_complexity)]
+    #[inline(never)]
+    pub(super) fn pet_transform(
+        &mut self,
+        id: u16,
+        node: &Node,
+        caller: Option<StateKey>,
+    ) -> (Option<[f64; 3]>, Option<[f64; 3]>, Option<[f64; 3]>) {
+        let position = match self.evaluate(id, node, field(&node.fields, "m_position"), caller) {
+            Some(Value::Vector(pos)) if pos.iter().all(|c| c.is_finite()) => Some(pos),
+            Some(Value::Entity(entity)) if script_expr::valid_entity(entity) => {
+                self.world.position(entity)
+            }
+            _ => None,
+        };
+        let axis = self.evaluate(id, node, field(&node.fields, "m_AD8E614B"), caller);
+        let direction = match axis.as_ref().and_then(script_expr::first_scalar) {
+            Some(Value::Vector(v)) if v.iter().all(|c| c.is_finite()) => Some(*v),
+            _ => None,
+        };
+        let axis = self.evaluate(id, node, field(&node.fields, "m_552BADA4"), caller);
+        let up = match axis.as_ref().and_then(script_expr::first_scalar) {
+            Some(Value::Vector(v)) if v.iter().all(|c| c.is_finite()) => Some(*v),
+            _ => None,
+        };
+        (position, direction, up)
     }
 
     // Publish on activation, dependency changes and explicit polling, rather

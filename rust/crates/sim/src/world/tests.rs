@@ -69,6 +69,7 @@ fn moving() -> Movement {
         spring: [-130, -3000],
         spring_speed: 1.625,
         fall: -3.5,
+        parent: None,
     }
 }
 

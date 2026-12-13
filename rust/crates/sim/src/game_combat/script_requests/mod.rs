@@ -13,7 +13,7 @@ use crate::{
     world::GAME_MODE_ENTITY,
 };
 use bevy_ecs::entity::Entity;
-use std::{collections::HashSet, time::Duration};
+use std::{collections::HashSet, sync::Arc, time::Duration};
 
 pub(super) const MAX_BODY_SCRIPT_REQUESTS: usize = 64;
 
@@ -240,10 +240,80 @@ impl RoomSpatialFrame {
 pub struct RoomScriptRequest {
     wire: u32,
     entity: Entity,
+    instigator: Option<SampledBody>,
+    message_sender: Option<SampledBody>,
     effect: ScriptEffect,
+    projectile_amplification: Option<Arc<crate::game_hitscan::RayAmplification>>,
 }
 
 impl RoomScriptRequest {
+    /// Apply the emitter's captured context, not its instigator's live position.
+    /// The authored tags decide eligibility independently for every effect.
+    pub(super) fn apply_projectile_amplification(&mut self) -> crate::game_hitscan::BoostSources {
+        use crate::game_hitscan::{BoostSources, Impact};
+        let Some(context) = self.projectile_amplification.take() else {
+            return BoostSources::default();
+        };
+        let (amount, healing, tags, loadout, impulse) = match &self.effect {
+            ScriptEffect::Health(HealthEffect::Heal(amount), tags, _) => {
+                (*amount, true, *tags, None, None)
+            }
+            ScriptEffect::Health(HealthEffect::Damage(amount), tags, _) => {
+                (*amount, false, *tags, None, None)
+            }
+            ScriptEffect::Contact {
+                damage,
+                tags,
+                loadout,
+                impulse,
+                ..
+            } => (*damage, false, *tags, *loadout, *impulse),
+            _ => return BoostSources::default(),
+        };
+        let mut impact = Impact {
+            entity: self.wire,
+            distance: 0.0,
+            damage: amount,
+            critical: false,
+            tags,
+            loadout,
+            impulse,
+            geometry: None,
+            boost_sources: BoostSources::default(),
+        };
+        context.apply(&mut impact, healing);
+        match &mut self.effect {
+            ScriptEffect::Health(effect, tags, _) => {
+                *effect = if healing {
+                    HealthEffect::Heal(impact.damage)
+                } else {
+                    HealthEffect::Damage(impact.damage)
+                };
+                *tags = impact.tags;
+            }
+            ScriptEffect::Contact { damage, tags, .. } => {
+                *damage = impact.damage;
+                *tags = impact.tags;
+            }
+            _ => {}
+        }
+        impact.boost_sources
+    }
+
+    pub(super) fn retain_authored_sender(&mut self, sender: SampledBody) {
+        if matches!(
+            &self.effect,
+            ScriptEffect::AuthoredMessage(_)
+                | ScriptEffect::SpawnPet { .. }
+                | ScriptEffect::AttachAuraStatus { .. }
+                | ScriptEffect::DetachAuraStatus { .. }
+                | ScriptEffect::PublishPersistentMessage(_)
+                | ScriptEffect::ClearPersistentMessage(_)
+        ) {
+            self.message_sender = Some(sender);
+        }
+    }
+
     fn for_target(frame: &RoomSpatialFrame, wire: u32, effect: ScriptEffect) -> Option<Self> {
         let target = frame.script_targets.get(&wire)?;
         let supported = match &effect {
@@ -270,7 +340,10 @@ impl RoomScriptRequest {
         supported.then_some(Self {
             wire,
             entity: target.entity,
+            instigator: None,
+            message_sender: None,
             effect,
+            projectile_amplification: None,
         })
     }
 }
@@ -310,6 +383,7 @@ enum ScriptEffect {
         yaw: i32,
         max_health: Option<f64>,
         local_offset: Option<Vec3>,
+        native_pose: Option<crate::world::Movement>,
     },
     DespawnPet {
         pet_id: u32,
@@ -863,7 +937,10 @@ impl RoomScriptRequests {
                     Some(RoomScriptRequest {
                         wire,
                         entity: body.entity,
+                        instigator: None,
+                        message_sender: None,
                         effect,
+                        projectile_amplification: None,
                     })
                 } else {
                     RoomScriptRequest::for_target(frame, wire, effect)
@@ -890,6 +967,7 @@ impl RoomScriptRequests {
         yaw: i32,
         max_health: Option<f64>,
         local_offset: Option<Vec3>,
+        native_pose: Option<crate::world::Movement>,
     ) -> bool {
         if definition == 0 || !position.iter().all(|c| c.is_finite()) {
             return false;
@@ -907,6 +985,7 @@ impl RoomScriptRequests {
                 yaw,
                 max_health,
                 local_offset,
+                native_pose,
             },
         )
     }
@@ -940,6 +1019,34 @@ impl RoomScriptRequests {
         };
         self.0.push(request);
         true
+    }
+
+    pub(crate) fn capture_last_projectile_context_for_owner(
+        &mut self,
+        frame: &RoomSpatialFrame,
+        context: Option<Arc<crate::game_hitscan::RayAmplification>>,
+        combat_owner: Option<u32>,
+    ) {
+        let instigator = combat_owner.and_then(|owner| {
+            frame.script_targets.get(&owner).map(|t| SampledBody {
+                wire: owner,
+                entity: t.entity,
+            })
+        });
+        self.capture_last_projectile_context(context, instigator);
+    }
+
+    pub(in crate::game_combat) fn capture_last_projectile_context(
+        &mut self,
+        context: Option<Arc<crate::game_hitscan::RayAmplification>>,
+        instigator: Option<SampledBody>,
+    ) {
+        if let Some(request) = self.0.last_mut() {
+            if let Some(instigator) = instigator {
+                request.instigator = Some(instigator);
+            }
+            request.projectile_amplification = context;
+        }
     }
 
     pub fn take(&mut self) -> Vec<RoomScriptRequest> {

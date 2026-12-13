@@ -1093,7 +1093,14 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         let site = self.site(id, node);
         match mode {
             1 => {
-                // `STU_C5D842D8`: Fortify / CC-immunity status (Orisa / Wrecking Ball)
+                // `STU_C5D842D8`: Fortify / CC-immunity / `.03B` crit override status
+                let enabled = field(&node.fields, "m_B3FF693E").is_null()
+                    || self
+                        .evaluate(id, node, field(&node.fields, "m_B3FF693E"), None)
+                        .is_none_or(|v| truthy(&v));
+                let critical_profile = enabled
+                    .then(|| asset_guid(field(&node.fields, "m_D3F2EBDE")))
+                    .flatten();
                 let _ = self.world.set_combat_mod(
                     site,
                     Some(crate::script_init::CombatModEntry {
@@ -1101,6 +1108,7 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                         multiplicative: true,
                         value: 1.0,
                         cc_immune: true,
+                        critical_profile,
                     }),
                 );
             }

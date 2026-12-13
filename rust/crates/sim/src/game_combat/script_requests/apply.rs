@@ -96,6 +96,7 @@ impl RoomSimulation {
                 self.settle_script_request(request, source, tick, now)?;
             }
         }
+        self.retire_requested_deployables();
         Ok(())
     }
 
@@ -230,20 +231,26 @@ impl RoomSimulation {
 
     pub(in super::super) fn settle_script_request(
         &mut self,
-        request: RoomScriptRequest,
+        mut request: RoomScriptRequest,
         source: SampledBody,
         tick: u32,
         now: Duration,
     ) -> Result<(), CombatError> {
+        let message_sender = request.message_sender.unwrap_or(source).wire;
+        let instigator = request.instigator.unwrap_or(source);
+        let boost_sources = request.apply_projectile_amplification();
         if !self.room_body_generation_current(request.wire, request.entity)
             || !self.room_body_generation_current(source.wire, source.entity)
+            || request.message_sender.is_some_and(|sender| {
+                !self.room_body_generation_current(sender.wire, sender.entity)
+            })
         {
             return Ok(());
         }
         let death = Death {
             time: now.as_secs_f64(),
             frame: tick,
-            killer: source.wire,
+            killer: instigator.wire,
         };
         let authored_message = matches!(&request.effect, ScriptEffect::AuthoredMessage(_));
         match request.effect {
@@ -273,10 +280,10 @@ impl RoomSimulation {
                 let is_heal = matches!(effect, HealthEffect::Heal(_));
                 let impact = match effect {
                     HealthEffect::Damage(damage) | HealthEffect::Heal(damage)
-                        if !tags.as_slice().is_empty() =>
+                        if !tags.as_slice().is_empty() || !boost_sources.as_slice().is_empty() =>
                     {
                         Some(crate::game_hitscan::Impact {
-                            boost_sources: Default::default(),
+                            boost_sources,
                             tags,
                             entity: request.wire,
                             distance: 0.0,
@@ -334,7 +341,7 @@ impl RoomSimulation {
                         .sample_health_body(request.wire)
                         .and_then(|body| body.health_target_facts(&self.world));
                     let contact_impact = crate::game_hitscan::Impact {
-                        boost_sources: Default::default(),
+                        boost_sources,
                         tags,
                         entity: request.wire,
                         distance: 0.0,
@@ -445,7 +452,7 @@ impl RoomSimulation {
                 self.route_room_message(
                     request.wire,
                     request.entity,
-                    source.wire,
+                    message_sender,
                     message,
                     authored_message,
                 );
@@ -466,10 +473,11 @@ impl RoomSimulation {
                 yaw,
                 max_health,
                 local_offset,
+                native_pose,
             } => {
                 let team = self.actor_team(source.wire).unwrap_or(0);
                 let already_exists = self.actors_index().pet_entities.contains_key(&pet_id);
-                self.spawn_room_pet_with_owner(
+                self.spawn_room_pet_with_native_pose(
                     source.wire,
                     team,
                     pet_id,
@@ -481,6 +489,7 @@ impl RoomSimulation {
                     local_offset,
                     tick,
                     pet_owner,
+                    native_pose,
                 );
                 #[cfg(feature = "inspector")]
                 if crate::owner_trace::playtest_enabled() {

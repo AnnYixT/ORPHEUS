@@ -464,6 +464,7 @@ impl RoomSimulation {
                             self.spawn_admitted_launches(connection, original_owner, vec![child]);
                         }
                     }
+                    self.refresh_projectile_amplification(entity);
                     let authored_continuation = self.finish_projectile_controller(
                         entity,
                         end.point,

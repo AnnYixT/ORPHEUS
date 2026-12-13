@@ -352,6 +352,39 @@ pub trait World {
         .map(|ids| ids.into_iter().map(Into::into).collect())
     }
 
+    /// Shape and visibility may have different authored world-space origins.
+    #[allow(clippy::too_many_arguments)]
+    fn cone_targets_with_sight_origin(
+        &self,
+        site: Site,
+        origin: u32,
+        offset: [f64; 3],
+        radius: f64,
+        angle: f64,
+        cylinder_radius: f64,
+        yaw_deg: Option<f64>,
+        pitch_deg: Option<f64>,
+        sight_origin: Option<[f64; 3]>,
+        visible: bool,
+        filter: &Json,
+    ) -> Option<Vec<TrackedTarget>> {
+        if visible && sight_origin.is_some() {
+            return None;
+        }
+        self.cone_targets_directed(
+            site,
+            origin,
+            offset,
+            radius,
+            angle,
+            cylinder_radius,
+            yaw_deg,
+            pitch_deg,
+            visible,
+            filter,
+        )
+    }
+
     fn entity_alive(&self, _site: Site, _entity: u32) -> bool {
         false
     }
@@ -897,6 +930,15 @@ pub trait World {
         _direction: [f64; 3],
         _length: f64,
     ) -> Option<Option<script_expr::SpatialRayHit>> {
+        None
+    }
+
+    /// None is unavailable, Some(None) is an available miss.
+    fn capsule_placement(
+        &self,
+        _site: Site,
+        _request: CapsulePlacement,
+    ) -> Option<Option<[f64; 3]>> {
         None
     }
 

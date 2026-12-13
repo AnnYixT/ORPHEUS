@@ -44,6 +44,11 @@ pub fn flight_motion(
     state_at(frame, position, Some(velocity), None)
 }
 
+/// Publish an authoritative mid-flight position update with zeroed velocity.
+pub fn flight_position(frame: u32, position: [f32; 3]) -> Result<BitWriter, BitError> {
+    state_at(frame, position, None, None)
+}
+
 fn state_at(
     frame: u32,
     position: [f32; 3],
@@ -259,6 +264,49 @@ mod tests {
             ),
         ] {
             check(&release(12345, count).unwrap(), bits, bytes);
+        }
+    }
+
+    #[test]
+    fn moving_corrections_supply_native_velocity_while_stopped_states_keep_blank_baseline() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../fixtures/behavior/projectile-native-motion-state-v1.json"
+        ))
+        .unwrap();
+        for case in fixture["cases"].as_array().unwrap() {
+            let frame = case["frame"].as_u64().unwrap() as u32;
+            let point = std::array::from_fn(|i| case["point"][i].as_f64().unwrap() as f32);
+            let velocity = std::array::from_fn(|i| case["velocity"][i].as_f64().unwrap() as f32);
+            for moving in [false, true] {
+                let payload = if moving {
+                    flight_motion(frame, point, velocity)
+                } else {
+                    flight_position(frame, point)
+                }
+                .unwrap();
+                let mut input =
+                    crate::bits::BitReader::with_range(payload.as_bytes(), 0, payload.bit_len())
+                        .unwrap();
+                assert!(!input.bit().unwrap());
+                assert!(input.bit().unwrap());
+                assert_eq!(input.var_b().unwrap(), u32::MAX);
+                assert_eq!(input.var_b().unwrap(), frame + 1);
+                assert_eq!(input.bits(2).unwrap(), 0);
+                assert_eq!(
+                    std::array::from_fn::<_, 3, _>(|_| input.f32().unwrap()),
+                    point
+                );
+                let decoded = if input.bit().unwrap() {
+                    std::array::from_fn(|_| input.f32().unwrap())
+                } else {
+                    [0.0; 3]
+                };
+                assert_eq!(decoded, if moving { velocity } else { [0.0; 3] });
+                assert_eq!(input.bits(4).unwrap(), 0);
+                assert!(!input.bit().unwrap());
+                assert_eq!(input.bits(6).unwrap(), 0);
+                assert_eq!(input.position(), payload.bit_len());
+            }
         }
     }
 

@@ -305,6 +305,15 @@ impl RoomScriptWorld<'_> {
         self.tags_mods_mut()?
             .pet_positions
             .insert(pet_id, (pos, cached_hp));
+        let native_pose = spawn
+            .bone_local_offset(self)
+            .zip(spawn.attach)
+            .zip(spawn.bone)
+            .map(|((position, parent), bone)| crate::world::Movement {
+                position,
+                parent: Some((parent, bone as u32)),
+                ..crate::world::Movement::default()
+            });
         let frame = self.env().spatial_frame.clone();
         if let (Some(frame), Some(outbox)) = (frame.as_deref(), self.requests_mut()) {
             let _ = outbox.script_requests.queue_spawn_pet(
@@ -318,6 +327,7 @@ impl RoomScriptWorld<'_> {
                 yaw,
                 max_health,
                 local_offset,
+                native_pose,
             );
         }
         Some(pet_id)

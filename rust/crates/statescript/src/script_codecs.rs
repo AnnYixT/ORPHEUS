@@ -653,12 +653,12 @@ fn project(
                 "counter",
                 Value::Integer(vm.integer("counter", 0)? & 7).into(),
             );
-            if !owner {
-                if let Some(time) = vm.optional_int("time")? {
-                    fields.insert("has_time", Value::Bool(true).into());
-                    fields.insert("time_set", Value::Bool(time != 0).into());
-                    fields.insert("time", Value::Integer(time).into());
-                }
+            // The retail animation reader uses the same optional elapsed
+            // field in both layouts. An explicit zero resets a previous seek.
+            if let Some(time) = vm.optional_int("time")? {
+                fields.insert("has_time", Value::Bool(true).into());
+                fields.insert("time_set", Value::Bool(time != 0).into());
+                fields.insert("time", Value::Integer(time).into());
             }
         }
         Family::Button | Family::Counter2 => {

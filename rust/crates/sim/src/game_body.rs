@@ -172,6 +172,7 @@ mod tests {
             spring: [125, 73],
             spring_speed: 2.0,
             fall: 0.25,
+            parent: None,
         };
         let pose = owner_pose(source);
         assert_eq!(

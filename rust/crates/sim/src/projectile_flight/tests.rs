@@ -994,3 +994,45 @@ fn terrain_response_applies_authored_directional_loss_and_retention() {
         }
     }
 }
+
+#[test]
+fn nullable_aim_uses_default_channel_zero_and_rejects_other_non_null() {
+    let contract: Json = serde_json::from_str(include_str!(
+        "../../../../../fixtures/behavior/projectile-nullable-aim-v1.json"
+    ))
+    .unwrap();
+    assert_eq!(contract["case_id"], "projectile.nullable-aim.v1");
+
+    let node: crate::script_graph::Node = serde_json::from_value(serde_json::json!({
+        "pos": 0,
+        "rid": 1,
+        "uid": 1,
+        "client_only": false,
+        "server_only": false,
+        "class": "STUStatescriptStateWeaponVolley",
+        "remote": 0,
+        "fields": {
+            "m_aimID": { "$": "STUConfigVarDynamic", "m_identifier": 1 }
+        }
+    }))
+    .unwrap();
+    let dir = [0.0, 0.0, 1.0];
+    assert_eq!(
+        posed_projectile_direction(&node, dir, |_| Ok(Value::Null)),
+        Some(dir)
+    );
+    for ch in 0..=3 {
+        assert_eq!(
+            posed_projectile_direction(&node, dir, |_| Ok(Value::Integer(ch))),
+            Some(dir)
+        );
+    }
+    assert_eq!(
+        posed_projectile_direction(&node, dir, |_| Ok(Value::Integer(4))),
+        None
+    );
+    assert_eq!(
+        posed_projectile_direction(&node, dir, |_| Ok(Value::Bool(true))),
+        None
+    );
+}

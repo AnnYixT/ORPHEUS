@@ -413,6 +413,7 @@ impl StockBotScript {
                 ScriptAiControlComponent::default(),
                 ScriptRequestsOutboxComponent {
                     script_requests: RoomScriptRequests::default(),
+                    ..Default::default()
                 },
             ))
             .id();

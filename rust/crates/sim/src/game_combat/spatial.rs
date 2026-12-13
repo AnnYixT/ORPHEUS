@@ -105,7 +105,7 @@ impl RoomSpatialFrame {
     }
 
     pub(crate) fn dead_position(&self, wire: u32) -> Option<Vec3> {
-        self.dead_positions.get(&wire).copied()
+        self.dead_bodies.get(&wire).map(|body| body.position)
     }
 
     pub(crate) fn body_generation(&self, wire: u32) -> Option<u64> {
@@ -225,11 +225,21 @@ impl RoomSpatialFrame {
     }
 
     pub(crate) fn actor_variable(&self, entity: u32, id: u32) -> Option<crate::script_wire::Value> {
-        let target = self.script_targets.get(&entity)?;
-        target
-            .script_state
-            .read(id)
-            .or(Some(crate::script_wire::Value::Null))
+        if let Some(target) = self.script_targets.get(&entity) {
+            return target
+                .script_state
+                .read(id)
+                .or(Some(crate::script_wire::Value::Null));
+        }
+        if let Some(body) = self.dead_bodies.get(&entity) {
+            return body
+                .script_state
+                .read(id)
+                .or(Some(crate::script_wire::Value::Null));
+        }
+        self.retired
+            .contains(&entity)
+            .then_some(crate::script_wire::Value::Null)
     }
 
     pub(crate) fn actor_alive(&self, entity: u32) -> bool {
@@ -365,6 +375,32 @@ impl RoomSpatialFrame {
         relation: u64,
     ) -> Option<Vec<u32>> {
         let own_team = self.actor_sample(source)?.0.team;
+        self.cone_targets_from(
+            source,
+            own_team,
+            origin,
+            forward,
+            radius,
+            angle,
+            cylinder_radius,
+            visible,
+            relation,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn cone_targets_from(
+        &self,
+        source: u32,
+        own_team: Option<u8>,
+        origin: Vec3,
+        forward: Vec3,
+        radius: f64,
+        angle: f64,
+        cylinder_radius: f64,
+        visible: bool,
+        relation: u64,
+    ) -> Option<Vec<u32>> {
         let check_cone = angle < 359.999;
         // Retail `m_A30B383E` is already authored as a half-angle in degrees
         // (e.g. Winston Tesla Cannon = 40 deg each side = 80 deg total cone;
@@ -892,5 +928,69 @@ impl RoomSpatialFrame {
                 vm_frame,
             }),
         });
+    }
+}
+
+impl RoomSimulation {
+    #[cfg(any(test, feature = "inspector", feature = "test-support"))]
+    pub fn debug_actors(&self) -> Result<impl ExactSizeIterator<Item = Actor>, CombatError> {
+        let states = self.states().collect::<Result<Vec<_>, _>>()?;
+        let players = self.player_debug_actors();
+        Ok(states
+            .into_iter()
+            .map(|state| {
+                let bot = &state.bot;
+                Actor {
+                    entity: bot.entity,
+                    generation: None,
+                    kind: ActorKind::Bot,
+                    team: bot.spawn.team,
+                    position: bot.position,
+                    velocity: bot.velocity,
+                    alive: !bot.dead,
+                    health: Some(if self.config().combat_active {
+                        state.vitals.total()
+                    } else {
+                        bot.spawn.health
+                    }),
+                    script_active: bot.patrol_active(),
+                    last_contact_clip: bot.last_contact_clip(),
+                }
+            })
+            .chain(players)
+            .collect::<Vec<_>>()
+            .into_iter())
+    }
+
+    pub fn set_junkenstein_defenders(&mut self, defenders: Arc<[u32]>) {
+        let handles: Vec<Entity> = self.actors_index().by_wire.values().copied().collect();
+        for handle in handles {
+            let mut state = self
+                .world
+                .get_mut::<BotState>(handle)
+                .expect("live bot handle");
+            if let Some(enemy) = &mut state.enemy {
+                enemy.scripts.set_defenders(Arc::clone(&defenders));
+            }
+        }
+    }
+
+    pub fn take_defender_sightings(
+        &mut self,
+    ) -> Vec<crate::pve_encounter::messages::DefenderSighting> {
+        let handles: Vec<Entity> = self.actors_index().by_wire.values().copied().collect();
+        handles
+            .into_iter()
+            .filter_map(|handle| {
+                self.world
+                    .get_mut::<BotState>(handle)
+                    .expect("live bot handle")
+                    .into_inner()
+                    .enemy
+                    .as_mut()
+                    .map(|enemy| enemy.scripts.take_sightings())
+            })
+            .flatten()
+            .collect()
     }
 }

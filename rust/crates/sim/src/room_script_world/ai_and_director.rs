@@ -285,6 +285,9 @@ impl RoomScriptWorld<'_> {
         if self.owner_input().is_some() {
             return self.owner_request_corpse_retirement(site, entity);
         }
+        if crate::game_combat::request_deployable_retirement(self.world, self.subject) {
+            return true;
+        }
         let Some(sub) = self.subject_comp() else {
             return false;
         };

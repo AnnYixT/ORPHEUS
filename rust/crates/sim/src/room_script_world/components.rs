@@ -451,6 +451,8 @@ pub(crate) struct ScriptAiControlComponent {
 #[derive(Component, Clone, Default)]
 pub(crate) struct ScriptRequestsOutboxComponent {
     pub(crate) script_requests: RoomScriptRequests,
+    pub(crate) projectile_amplification: Option<Arc<crate::game_hitscan::RayAmplification>>,
+    pub(crate) projectile_combat_owner: Option<u32>,
 }
 
 /// Services needed by an objective director (`Encounter`) to spawn authored enemies directly

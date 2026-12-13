@@ -91,8 +91,8 @@ struct ObservedFlight {
 
 #[derive(Default)]
 pub(super) struct RoomProjectileReports {
-    next_id: u64,
-    events: Vec<ObservedProjectileEvent>,
+    pub(super) next_id: u64,
+    pub(super) events: Vec<ObservedProjectileEvent>,
 }
 
 impl RoomSimulation {

@@ -6,6 +6,7 @@ use std::{
 };
 
 use crate::script_codecs::{Codec, PayloadError, StatePayload};
+use crate::script_expr::Scope;
 use crate::script_graph::{Graph, Node};
 use crate::script_init::{Issue, Snapshot, StackBinding, State, StateKind};
 use crate::script_wire::{Binding, Value, Variables};
@@ -125,7 +126,7 @@ impl<'a> SnapshotEncoder<'a> {
         self.project_with_exclusions(
             snapshot,
             baseline.view,
-            Some(&baseline.entity_exclusions),
+            Some(baseline),
             None,
             Some(&baseline.instances),
         )
@@ -137,20 +138,14 @@ impl<'a> SnapshotEncoder<'a> {
         instances: &[u16],
         baseline: Option<&ProjectedSnapshot>,
     ) -> Result<ProjectedSnapshot, SnapshotError> {
-        self.project_with_exclusions(
-            snapshot,
-            View::Observer,
-            baseline.map(|base| &base.entity_exclusions),
-            Some(instances),
-            None,
-        )
+        self.project_with_exclusions(snapshot, View::Observer, baseline, Some(instances), None)
     }
 
     fn project_with_exclusions(
         &self,
         snapshot: &Snapshot,
         view: View,
-        frozen: Option<&BTreeSet<u32>>,
+        frozen: Option<&ProjectedSnapshot>,
         selected: Option<&[u16]>,
         reuse: Option<&BTreeMap<u16, Arc<ProjectedInstance>>>,
     ) -> Result<ProjectedSnapshot, SnapshotError> {
@@ -185,10 +180,14 @@ impl<'a> SnapshotEncoder<'a> {
             });
         }
         let mut entity_exclusions = frozen
-            .cloned()
+            .map(|baseline| baseline.entity_exclusions.clone())
             .unwrap_or_else(|| BTreeSet::from([OWNER_HEALTH]));
-        let mut owner_syncs_health = false;
-        let mut server_only_health = false;
+        let mut default_health_exclusion =
+            frozen.is_none_or(|baseline| baseline.default_health_exclusion);
+        let mut syncs_health = false;
+        let mut server_only_health = frozen.is_some_and(|baseline| {
+            baseline.entity_exclusions.contains(&OWNER_HEALTH) && !baseline.default_health_exclusion
+        });
         let mut instances = BTreeMap::new();
         for (&id, instance) in &snapshot.instances {
             if instance.is_server_only() || selected.is_some_and(|ids| !ids.contains(&id)) {
@@ -213,23 +212,40 @@ impl<'a> SnapshotEncoder<'a> {
                 }
             }
             let graph = self.graph(id, instance.graph)?;
+            let omitted: Vec<_> = if selected.is_some() {
+                snapshot
+                    .diagnostics
+                    .iter()
+                    .filter(|diagnostic| diagnostic.site.instance == id)
+                    .filter_map(|diagnostic| Self::isolated_failed_scene_stack(graph, diagnostic))
+                    .collect()
+            } else {
+                Vec::new()
+            };
             let exclusions: BTreeSet<u32> = graph.server_only_variables().collect();
-            let variables =
-                self.project_variables(snapshot, id, &instance.variables, &exclusions, view)?;
+            let mut instance_exclusions = exclusions.clone();
+            instance_exclusions.extend(omitted.iter().map(|(_, variable)| *variable));
+            let variables = self.project_variables(
+                snapshot,
+                id,
+                &instance.variables,
+                &instance_exclusions,
+                view,
+            )?;
             if frozen.is_none() {
                 if exclusions.contains(&OWNER_HEALTH) {
                     server_only_health = true;
                 }
-                if view == View::Owner
-                    && graph
-                        .sync_vars
-                        .iter()
-                        .any(|var| var.0 == Some(OWNER_HEALTH) && var.1 == 1)
-                {
-                    owner_syncs_health = true;
-                }
                 entity_exclusions.extend(exclusions);
+            } else {
+                server_only_health |= exclusions.contains(&OWNER_HEALTH);
             }
+            // A presentation script can start after the entity's first tree.
+            // Its authored remote declaration can lift the default health
+            // exclusion, but never an explicit server-only exclusion.
+            syncs_health |= graph.sync_vars.iter().any(|var| {
+                var.0 == Some(OWNER_HEALTH) && var.1 == 1 && (view == View::Owner || var.2 == 1)
+            });
             let mut states = BTreeMap::new();
             for (&raw, state) in &instance.states {
                 let site = StateSite {
@@ -240,7 +256,8 @@ impl<'a> SnapshotEncoder<'a> {
                 let node = graph
                     .state(usize::from(raw))
                     .ok_or(SnapshotError::MissingState(site))?;
-                if !node.is_networked()
+                if omitted.iter().any(|(pos, _)| *pos == node.pos)
+                    || !node.is_networked()
                     || (view == View::Observer
                         && (presenter(node) || !graph.remote_positions().contains(&node.pos)))
                 {
@@ -345,8 +362,12 @@ impl<'a> SnapshotEncoder<'a> {
                 }),
             );
         }
-        if frozen.is_none() && owner_syncs_health && !server_only_health {
+        if server_only_health {
+            entity_exclusions.insert(OWNER_HEALTH);
+            default_health_exclusion = false;
+        } else if syncs_health {
             entity_exclusions.remove(&OWNER_HEALTH);
+            default_health_exclusion = false;
         }
         let variables = if let Some(ids) = selected {
             let mut related = BTreeSet::new();
@@ -384,7 +405,17 @@ impl<'a> SnapshotEncoder<'a> {
                 if owner == 0 {
                     !entity_exclusions.contains(&variable)
                 } else {
-                    owner == id && private.is_none_or(|vars| vars.binary_search(&variable).is_err())
+                    owner == id
+                        && private.is_none_or(|vars| vars.binary_search(&variable).is_err())
+                        && (selected.is_none()
+                            || !snapshot
+                                .diagnostics
+                                .iter()
+                                .filter(|diagnostic| diagnostic.site.instance == id)
+                                .filter_map(|diagnostic| {
+                                    Self::isolated_failed_scene_stack(graph, diagnostic)
+                                })
+                                .any(|(_, omitted)| omitted == variable))
                 }
             });
             callouts.push(action);
@@ -394,6 +425,7 @@ impl<'a> SnapshotEncoder<'a> {
             view,
             variables,
             entity_exclusions,
+            default_health_exclusion,
             instances,
             callout: 0,
             callouts,
@@ -532,6 +564,182 @@ impl<'a> SnapshotEncoder<'a> {
             }
         }
         Ok(links)
+    }
+
+    fn project_bindings_at_shot(
+        &self,
+        snapshot: &Snapshot,
+        owner: u16,
+        variable: u32,
+        bindings: &[StackBinding],
+        captured: &[(u16, u16, State)],
+    ) -> Result<Vec<Binding>, SnapshotError> {
+        let mut links = Vec::with_capacity(bindings.len());
+        for &binding in bindings {
+            let invalid = || SnapshotError::InvalidBinding {
+                owner,
+                variable,
+                binding,
+            };
+            let source = snapshot
+                .instances
+                .get(&binding.instance)
+                .ok_or_else(invalid)?;
+            if source.is_server_only() {
+                continue;
+            }
+            let provider = captured
+                .iter()
+                .find(|(instance, raw, _)| {
+                    *instance == binding.instance && *raw == binding.raw_state
+                })
+                .map(|(_, _, state)| state)
+                .or_else(|| source.states.get(&binding.raw_state));
+            if !provider.is_some_and(|state| {
+                state.active
+                    && matches!(
+                        (state.kind, binding.slot),
+                        (StateKind::Stack { .. }, 0) | (StateKind::Ability { .. }, 1)
+                    )
+            }) {
+                return Err(invalid());
+            }
+            let graph = self.graph(binding.instance, source.graph)?;
+            let node = graph
+                .state(usize::from(binding.raw_state))
+                .ok_or_else(invalid)?;
+            if node.is_networked() {
+                links.push(Binding {
+                    instance: binding.instance,
+                    state: binding.raw_state,
+                    state_bits: graph.header.states_bits,
+                    slot: binding.slot,
+                    priority: binding.priority.level,
+                    above: binding.priority.above_equals,
+                });
+            }
+        }
+        Ok(links)
+    }
+
+    /// Encode the minimal live presentation captured before a volley exits its
+    /// subgraph. Current pose-time snapshots may have already removed providers.
+    pub(crate) fn capture_owner_volley_at_shot(
+        &self,
+        snapshot: &Snapshot,
+        captured: &crate::script_init::ShotOwnerPresentation,
+        volley: &mut super::FrozenVolley,
+    ) -> Result<bool, SnapshotError> {
+        let event = volley.event;
+        if snapshot.entity != event.entity {
+            return Ok(false);
+        }
+        let Some(_source) = snapshot
+            .instances
+            .get(&event.instance)
+            .filter(|instance| instance.graph == event.graph && instance.parent == volley.parent)
+        else {
+            return Ok(false);
+        };
+        let mut main = None;
+        let mut extras = Vec::new();
+        for (id, raw, state) in &captured.states {
+            let Some(instance) = snapshot
+                .instances
+                .get(id)
+                .filter(|instance| !instance.is_server_only())
+            else {
+                return Ok(false);
+            };
+            let graph = self.graph(*id, instance.graph)?;
+            let site = StateSite {
+                instance: *id,
+                graph: graph.index,
+                state: *raw,
+            };
+            let node = graph
+                .state(usize::from(*raw))
+                .ok_or(SnapshotError::MissingState(site))?;
+            if !node.is_networked() {
+                continue;
+            }
+            let Some(codec) = self
+                .codecs
+                .codec(&node.class)
+                .filter(|codec| codec.projected())
+            else {
+                return Err(SnapshotError::UnsupportedState {
+                    site,
+                    class: node.class.clone(),
+                    kind: Box::new(state.kind),
+                });
+            };
+            let payload = state_payload(state, codec, captured.now_ms).ok_or_else(|| {
+                SnapshotError::UnsupportedState {
+                    site,
+                    class: node.class.clone(),
+                    kind: Box::new(state.kind),
+                }
+            })?;
+            let projected = ProjectedState {
+                active: state.active,
+                payload,
+                link: None,
+                volley: match state.kind {
+                    StateKind::WeaponVolley {
+                        ammo_var, ammo0, ..
+                    } => Some(VolleyActivation {
+                        identity: (state.activation, state.start_ms),
+                        ammo: ammo_var.map(|variable| (variable, ammo0)),
+                    }),
+                    _ => None,
+                },
+            };
+            if *id == event.instance && *raw == event.raw_state {
+                main = Some(projected);
+            } else {
+                extras.push(super::OwnerVolleyState {
+                    instance: *id,
+                    raw: *raw,
+                    graph: graph.index,
+                    parent: instance.parent,
+                    state: projected,
+                });
+            }
+        }
+        let Some(main) = main.filter(|state| {
+            state.volley.map(|v| v.identity) == Some((event.activation, event.activation_ms))
+        }) else {
+            return Ok(false);
+        };
+        let mut presentation = Vec::new();
+        for (variable, value, bindings) in &captured.variables {
+            let owner = match variable.scope {
+                Scope::Entity => 0,
+                Scope::Instance => event.instance,
+            };
+            let links = self.project_bindings_at_shot(
+                snapshot,
+                owner,
+                variable.id,
+                bindings,
+                &captured.states,
+            )?;
+            if matches!(value, Value::Map(_) | Value::IdentifierMap(_)) {
+                if !links.is_empty() {
+                    return Err(SnapshotError::UnsupportedMap {
+                        owner,
+                        variable: variable.id,
+                    });
+                }
+                continue;
+            }
+            let value = (!matches!(value, Value::Null) || !links.is_empty()).then(|| value.clone());
+            let links = (!links.is_empty()).then_some(links);
+            presentation.push((*variable, value, links));
+        }
+        volley.owner = Some(super::OwnerVolley::new(main, extras, presentation));
+        Ok(true)
     }
 
     pub(crate) fn is_mission_notification_graph(graph: &Graph) -> bool {
@@ -715,6 +923,7 @@ impl<'a> SnapshotEncoder<'a> {
             entity: snapshot.entity,
             view: View::Observer,
             entity_exclusions: BTreeSet::new(),
+            default_health_exclusion: false,
             variables,
             instances,
             callout: 0,
@@ -948,10 +1157,22 @@ fn state_payload(state: &State, codec: &Codec, now_ms: u64) -> Option<StatePaylo
             }
             payload
         }
-        (StateKind::Anim, Some("anim")) => StatePayload::from([(
-            "counter".into(),
-            Value::Integer(i64::from(state.activation & 7)),
-        )]),
+        (StateKind::Anim, Some("anim")) => {
+            let mut payload = StatePayload::from([(
+                "counter".into(),
+                Value::Integer(i64::from(state.activation & 7)),
+            )]);
+            if state.active {
+                // Retail CBD370 leaves the previous seek offset untouched when
+                // time is absent. CBEDA0 supplies elapsed milliseconds, including
+                // an explicit zero for a new activation; CC5810 applies that
+                // offset to playback and to the animation's start clock.
+                let elapsed =
+                    u32::try_from(now_ms.saturating_sub(state.start_ms)).unwrap_or(u32::MAX);
+                payload.insert("time".into(), Value::Integer(i64::from(elapsed)));
+            }
+            payload
+        }
         (StateKind::Effect, Some("counter2")) => StatePayload::from([(
             "counter".into(),
             Value::Integer(i64::from(state.activation & 3)),

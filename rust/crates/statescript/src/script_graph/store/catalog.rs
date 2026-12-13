@@ -296,18 +296,7 @@ impl GraphStore {
             });
         }
         compile_directed_numeric_messages(directed_numeric_messages, &mut graphs)?;
-        let mut static_ray_profiles = keyed_by_guid(bundle.static_ray_profiles)?;
-        if static_ray_profiles.is_empty()
-            && graphs.values().any(|graph| {
-                graph
-                    .nodes
-                    .iter()
-                    .any(|node| value_contains_guid(&node.fields, 0x0690_0000_0000_002b))
-            })
-        {
-            // Retail 104319 quick-melee / contact sweep collision profile (0x18 = world mover/static ray mask).
-            static_ray_profiles.insert(0x0690_0000_0000_002b, 24);
-        }
+        let static_ray_profiles = keyed_by_guid(bundle.static_ray_profiles)?;
         let static_sight_masks = keyed_by_guid(bundle.static_sight_masks)?;
         if [&static_ray_profiles, &static_sight_masks]
             .into_iter()
@@ -373,6 +362,7 @@ impl GraphStore {
         let uses_host_health_events = graphs
             .values()
             .any(|graph| graph.entry_handlers.contains_key(&health_topic));
+        let critical_profiles = keyed_by_guid(bundle.critical_profiles)?;
         let bodies = keyed_by_guid(bundle.bodies)?;
         let mut entities = keyed_by_guid(bundle.entities)?;
         let references_multikill_exclusion_tag = graphs.values().any(|graph| {
@@ -410,6 +400,14 @@ impl GraphStore {
                     raycast_receiver: None,
                     rigid_sphere: None,
                     model_hardpoints: BTreeMap::new(),
+                    critical_profile: None,
+                    boolean_settings: BTreeMap::new(),
+                    numeric_settings: BTreeMap::new(),
+                    default_scale: None,
+                    skin_override_supported: false,
+                    mover_capsule: None,
+                    model_flags: 0,
+                    pet_component_absent: None,
                 },
             );
         }
@@ -464,6 +462,7 @@ impl GraphStore {
             graphs,
             asset_categories,
             asset_textures,
+            critical_profiles,
             view_sight_profiles,
             projected_message_topics,
             room_spatial_needs: room_spatial_requirements.needs,
@@ -717,6 +716,7 @@ impl GraphStore {
             flags = flags.merge(EntityCreateComponents::from_component_names(
                 body.components.iter().map(String::as_str),
             ));
+            flags.has_pet |= body.pet_component_absent == Some(false);
         }
         if let Some(proj) = self.persistent_projectiles.get(&definition) {
             flags = flags.merge(EntityCreateComponents::from_component_names(
@@ -1011,6 +1011,23 @@ impl GraphStore {
 
     /// Authored per-body overrides take precedence over mode defaults,
     /// falling back to global `.0C6` hero schema defaults when a mode has no entry.
+    pub fn critical_multiplier(&self, profile: u64) -> Option<f64> {
+        Some(self.0.critical_profiles.get(&profile)?.multiplier)
+    }
+
+    pub fn entity_critical_multiplier(&self, definition: u64) -> Option<f64> {
+        let body = self
+            .0
+            .bodies
+            .get(&definition)
+            .or_else(|| self.0.entities.get(&definition))?;
+        let profile = body
+            .critical_profile
+            .as_deref()
+            .and_then(|s| u64::from_str_radix(s.strip_prefix("0x")?, 16).ok())?;
+        self.critical_multiplier(profile)
+    }
+
     pub fn mode_ruleset_value(
         &self,
         mode: u64,

@@ -37,6 +37,7 @@ enum MessageDestination {
         message: u64,
     },
     BodyDeath,
+    ConfirmedElimination,
     Room(u64),
     AuthoredEntity(u64),
     Host(HostEventKind),
@@ -51,6 +52,9 @@ impl MessageDestination {
             | Self::Room(message)
             | Self::AuthoredEntity(message) => EntryTopic::Message(message),
             Self::Host(kind) => EntryTopic::Host(kind),
+            Self::ConfirmedElimination => {
+                EntryTopic::Message(super::ELIMINATION_PRESENTATION_MESSAGE)
+            }
             Self::BodyDeath => EntryTopic::Message(0x0240_0000_0000_003e),
         }
     }
@@ -768,6 +772,22 @@ impl Machine {
         )
     }
 
+    pub(super) fn queue_confirmed_elimination_entries(
+        &mut self,
+        graphs: &GraphStore,
+        parameters: Variables,
+        health_context: HostHealthContext,
+    ) -> Result<usize, InitFault> {
+        self.queue_message_entries(
+            graphs,
+            MessageDestination::ConfirmedElimination,
+            Some(self.snapshot.entity),
+            parameters,
+            self.now_ms,
+            health_context,
+        )
+    }
+
     pub(super) fn queue_local_game_message(
         &mut self,
         graphs: &GraphStore,
@@ -894,7 +914,8 @@ impl Machine {
                     | MessageDestination::AuthoredEntity(_)
                     | MessageDestination::BodyDeath
                     | MessageDestination::Command(_, _)
-                    | MessageDestination::SettledDamage { .. } => {
+                    | MessageDestination::SettledDamage { .. }
+                    | MessageDestination::ConfirmedElimination => {
                         !node.declares_room_message_entry()
                             && (node.is_message_entry()
                                 || node.state.is_some_and(|raw| {
@@ -905,6 +926,22 @@ impl Machine {
                     }
                 })
             {
+                if matches!(destination, MessageDestination::ConfirmedElimination) {
+                    let complete = match node.field("m_params") {
+                        None | Some(serde_json::Value::Null) => true,
+                        Some(serde_json::Value::Array(rows)) => rows.iter().all(|row| {
+                            row.get("m_B5051BCE")
+                                .and_then(crate::script_graph::asset_guid)
+                                .filter(|guid| guid >> 48 == 0x0a40)
+                                .and_then(|guid| u32::try_from(guid & 0x0000_ffff_ffff_ffff).ok())
+                                .is_some_and(|key| parameters.contains_key(&key))
+                        }),
+                        _ => false,
+                    };
+                    if !complete {
+                        continue;
+                    }
+                }
                 // A receiver outside this instance's scope cannot consume a
                 // delivery or count as a successful local route.
                 if self
@@ -935,7 +972,11 @@ impl Machine {
                     sender,
                     parameters: Arc::clone(&parameters),
                     health_context: health_context.clone(),
-                    settled_damage: matches!(destination, MessageDestination::SettledDamage { .. }),
+                    settled_damage: matches!(
+                        destination,
+                        MessageDestination::SettledDamage { .. }
+                            | MessageDestination::ConfirmedElimination
+                    ),
                     room_directed: matches!(
                         destination,
                         MessageDestination::Room(_) | MessageDestination::AuthoredEntity(_)

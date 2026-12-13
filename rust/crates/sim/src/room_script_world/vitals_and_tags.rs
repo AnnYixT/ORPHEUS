@@ -124,7 +124,7 @@ impl RoomScriptWorld<'_> {
         let Some(outbox) = self.requests_mut() else {
             return false;
         };
-        if delta < 0.0 || (delta == 0.0 && impulse.is_some()) {
+        let queued = if delta < 0.0 || (delta == 0.0 && impulse.is_some()) {
             outbox.script_requests.queue_contact_damage_with_meta(
                 frame,
                 tick,
@@ -137,7 +137,15 @@ impl RoomScriptWorld<'_> {
             outbox.script_requests.queue_health(frame, target, delta)
         } else {
             false
+        };
+        if queued {
+            let context = outbox.projectile_amplification.clone();
+            let combat_owner = outbox.projectile_combat_owner;
+            outbox
+                .script_requests
+                .capture_last_projectile_context_for_owner(frame, context, combat_owner);
         }
+        queued
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -877,11 +885,50 @@ impl RoomScriptWorld<'_> {
             }
             return self.spatial_frame().is_some().then_some(false);
         }
-        if self.env().free_for_all {
-            return Some(source != target);
+        let own = if let Some(sub) = self.subject_comp() {
+            if site.entity != sub.entity {
+                return None;
+            }
+            sub.entity
+        } else if let Some((wire, _)) =
+            crate::game_combat::deployable_pet_wire_and_team(self.world, self.subject)
+        {
+            if site.entity != wire {
+                return None;
+            }
+            wire
+        } else {
+            return None;
+        };
+        if source == 0 || target == 0 || source == target {
+            return Some(false);
         }
-        let source_team = self.resolve_entity_team(source)?;
-        let target_team = self.resolve_entity_team(target)?;
+        if self.env().free_for_all {
+            let known = |entity: u32| {
+                entity == own
+                    || self.spatial_frame().is_some_and(|frame| {
+                        frame.actor_alive(entity)
+                            || frame.candidates().iter().any(|c| c.entity == entity)
+                    })
+            };
+            return (known(source) && known(target)).then_some(source != target);
+        }
+        let source_team = self.resolve_entity_team(source).or_else(|| {
+            (source == own)
+                .then(|| {
+                    crate::game_combat::deployable_pet_wire_and_team(self.world, self.subject)
+                        .map(|(_, team)| team)
+                })
+                .flatten()
+        })?;
+        let target_team = self.resolve_entity_team(target).or_else(|| {
+            (target == own)
+                .then(|| {
+                    crate::game_combat::deployable_pet_wire_and_team(self.world, self.subject)
+                        .map(|(_, team)| team)
+                })
+                .flatten()
+        })?;
         Some(if option {
             source_team != target_team
         } else {
@@ -896,8 +943,7 @@ impl RoomScriptWorld<'_> {
         target: u32,
         option: bool,
     ) -> Option<bool> {
-        if self.owner_input().is_none()
-            || !self.is_owner_site(site)
+        if (self.owner_input().is_some() && !self.is_owner_site(site))
             || self
                 .vitals_comp()
                 .is_some_and(|v| v.vitals.death().is_some())
@@ -906,6 +952,9 @@ impl RoomScriptWorld<'_> {
             return None;
         }
         let own = self.subject_comp()?.entity;
+        if site.entity != own {
+            return None;
+        }
         let known_actor = |entity: u32| {
             entity == own
                 || self.spatial_frame().is_some_and(|frame| {

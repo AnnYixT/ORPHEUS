@@ -30,7 +30,7 @@ use serde_json::Value as Json;
 
 use self::components::*;
 use crate::{
-    game_combat::{RoomActorsIndexResource, RoomSpatialFrame, dynamic_definitions},
+    game_combat::{RoomSpatialFrame, dynamic_definitions},
     script_expr::{
         AngleQuery, EngineSetting, EntityRelation, EquippedCosmetic, HealthQuery, OnFire,
         RoomEntityFacts, SceneFilterPolicy, SpatialActorRayHit, SpatialCandidate, SpatialRayHit,
@@ -90,30 +90,6 @@ impl<'w> RoomScriptWorld<'w> {
         self
     }
 
-    fn capture_placement_dispatch(
-        &mut self,
-        source: Site,
-        target: Option<u32>,
-        id: u64,
-        parameters: &Variables,
-    ) -> bool {
-        if self.publication_subject().map(|subject| subject.wire) != Some(source.entity) {
-            return false;
-        }
-        let Some(dispatches) = self.placement_dispatches.as_deref_mut() else {
-            return false;
-        };
-        dispatches.push(PlacementDispatch {
-            source,
-            target,
-            message: RoomMessage {
-                id,
-                parameters: parameters.clone(),
-            },
-        });
-        true
-    }
-
     pub(crate) fn with_healing_allowed(mut self, allowed: bool) -> Self {
         self.healing_allowed = allowed;
         self
@@ -146,25 +122,6 @@ impl<'w> RoomScriptWorld<'w> {
             .get::<components::RoomPublicationSample>(self.subject)
             .map(|sample| sample.spatial.as_ref())
             .or_else(|| self.env().spatial_frame.as_deref())
-    }
-
-    fn admits_dynamic_definition_source(&self, site: Site) -> bool {
-        self.world.contains_resource::<RoomActorsIndexResource>()
-            && self.world.contains_resource::<ScriptEnvResource>()
-            && ((site.entity == crate::world::GAME_MODE_ENTITY
-                && self
-                    .publication_subject()
-                    .is_some_and(|subject| subject.wire == site.entity))
-                || dynamic_definitions::subject_matches(self.world, site.entity, self.subject))
-    }
-
-    fn placement_sample(&self, source: Site) -> Option<&components::RoomPublicationSample> {
-        self.publication_subject().filter(|subject| {
-            subject.wire == source.entity
-                && subject.wire != crate::world::GAME_MODE_ENTITY
-                && subject.wire & crate::room_primitives::MAP_ENTITY_BIT != 0
-        })?;
-        self.world.get::<RoomPublicationSample>(self.subject)
     }
 
     pub(super) fn publication_subject(&self) -> Option<&RoomPublicationSubject> {
@@ -530,6 +487,43 @@ impl World for RoomScriptWorld<'_> {
             filter,
         )
     }
+    #[allow(clippy::too_many_arguments)]
+    fn cone_targets_with_sight_origin(
+        &self,
+        site: Site,
+        origin: u32,
+        offset: [f64; 3],
+        radius: f64,
+        angle: f64,
+        cylinder_radius: f64,
+        yaw_deg: Option<f64>,
+        pitch_deg: Option<f64>,
+        sight_origin: Option<[f64; 3]>,
+        visible: bool,
+        filter: &Json,
+    ) -> Option<Vec<TrackedTarget>> {
+        self.ecs_cone_targets_with_sight_origin(
+            site,
+            origin,
+            offset,
+            radius,
+            angle,
+            cylinder_radius,
+            yaw_deg,
+            pitch_deg,
+            sight_origin,
+            visible,
+            filter,
+        )
+    }
+    fn capsule_placement(
+        &self,
+        site: Site,
+        request: crate::script_init::CapsulePlacement,
+    ) -> Option<Option<[f64; 3]>> {
+        self.spatial_frame()?
+            .capsule_placement(site.entity, request)
+    }
     fn entity_alive(&self, site: Site, entity: u32) -> bool {
         self.ecs_entity_alive(site, entity)
     }
@@ -660,21 +654,7 @@ impl World for RoomScriptWorld<'_> {
         self.ecs_entity_hero(site, entity)
     }
     fn hero_definition(&self, _site: Site, hero: u64) -> Option<u64> {
-        // Reverse of the frame hero query over the pack's body records: the
-        // body definition authored to deploy as this hero. The query names
-        // only the hero, so two declarations of the same hero cannot be
-        // told apart and an ambiguous pack resolves to no definition.
-        let mut definition = None;
-        for (candidate, body) in self.graphs().bodies() {
-            if body.hero.as_deref().and_then(orpheus_core::parse_guid) != Some(hero) {
-                continue;
-            }
-            if definition.is_some() {
-                return None;
-            }
-            definition = Some(*candidate);
-        }
-        definition
+        self.ecs_hero_definition(hero)
     }
     fn entity_knockback_scale(&self, site: Site, entity: u32) -> f64 {
         self.ecs_entity_knockback_scale(site, entity)

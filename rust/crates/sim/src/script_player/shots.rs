@@ -43,11 +43,24 @@ impl PlayerBodyRuntime {
             })
             .as_ref()?;
         let shot = report.event;
-        let volley = snapshot.freeze_volley_with_states(
+        let mut volley = snapshot.freeze_volley_with_states(
             shot,
             report.presentation,
             &report.presentation_states,
         )?;
+        let captured = if let Some(context) = &report.owner_presentation {
+            self.encoder()
+                .capture_owner_volley_at_shot(self.component.snapshot()?, context, &mut volley)
+                .unwrap_or(false)
+        } else {
+            self.encoder()
+                .project(self.component.snapshot()?, View::Owner)
+                .ok()
+                .is_some_and(|owner| owner.capture_owner_volley(&mut volley))
+        };
+        if !captured {
+            // Best-effort H1 capture; observer-only tests may omit H1 stack providers.
+        }
         Some(Arc::new(
             ObservedShot::new(
                 volley,
@@ -107,10 +120,10 @@ impl PlayerBodyRuntime {
                         .cloned()
                 })
                 .flatten();
-            // In retail 104319 data, every non-headshotting weapon explicitly sets
-            // `m_A872C70E = 1`, while headshotting weapons omit it and default to 2.0x.
-            let default_critical = 2.0;
             let graphs_ref = Arc::clone(&self.env().graphs);
+            let default_critical = graphs_ref
+                .entity_critical_multiplier(self.subject_comp().body_definition)
+                .unwrap_or(2.0);
             let deadeye_has_targets = self.owner_input().deadeye_scene.collision.is_some()
                 || !self.owner_input().deadeye_scene.targets.is_empty();
             let deadeye_targets_non_empty = !self.owner_input().deadeye_scene.targets.is_empty();

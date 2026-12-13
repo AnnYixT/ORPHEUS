@@ -469,6 +469,18 @@ fn static_part(wrapper: &Object, holder: &Object) -> bool {
     !(holder_class == 0x897B_ADC9 && byte_stored(holder, SENSOR, 0) != 0)
 }
 
+pub(crate) fn pack_domino_flags(flags: &Object) -> u16 {
+    let mut mask = 0u16;
+    for (&field, &bit) in FLAG_FIELDS.iter().zip(FLAG_BITS.iter()) {
+        if let Some(val) = flags.stored(field).and_then(as_u8) {
+            if val != 0 {
+                mask |= 1u16 << bit;
+            }
+        }
+    }
+    mask
+}
+
 fn holder_mask(stu: &Asset, holder: &Object) -> u16 {
     let flags_obj = holder.stored(FLAGS).and_then(|v| stu.resolve(v));
     let mut mask = DEFAULT_MASK;

@@ -519,10 +519,13 @@ pub fn write_movement(
         }
     }
     out.bits(0, 9)?;
+    // Legacy Create attachments use the entity root. An authored relative
+    // model control additionally preserves the named bone for animated lookup.
+    let parent = state.parent.or_else(|| parent.map(|entity| (entity, 0)));
     out.bit(parent.is_some());
-    if let Some(parent) = parent {
-        out.bits(u64::from(parent), 32)?;
-        out.bits(0, 32)?; // Scene-node matrix index.
+    if let Some((entity, bone)) = parent {
+        out.bits(u64::from(entity), 32)?;
+        out.bits(u64::from(bone), 32)?;
     }
     delta(out, i64::from(state.spring[0]), &[8, 12, 17])?;
     delta(out, speed, &[8, 10, 24])?;
