@@ -20,6 +20,102 @@ fn swept_fixture() -> serde_json::Value {
 }
 
 #[test]
+fn airborne_mover_recovers_when_its_capsule_is_supported_by_the_floor() {
+    use crate::{
+        collision_cache::{Mesh, Triangle},
+        collision_index::SceneTriangle,
+        contact_mesh::ContactMesh,
+        contact_world::{StaticGeometry, StaticShape},
+    };
+
+    #[derive(serde::Deserialize)]
+    struct Landing {
+        vertices: [[f64; 3]; 3],
+        initial_position: [f64; 3],
+        descending_speed: f64,
+        settle_ticks: u32,
+    }
+
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../fixtures/behavior/ground-support-v1.json"
+    ))
+    .unwrap();
+    let case: Landing = serde_json::from_value(fixture["capsule_landing"].clone()).unwrap();
+    let category = 0x18;
+    let rays = TriangleIndex::new([SceneTriangle {
+        vertices: case.vertices,
+        mask: category,
+        surface: 0,
+    }])
+    .unwrap();
+    let mesh = ContactMesh::new(
+        Mesh {
+            vertices: case
+                .vertices
+                .map(|point| point.map(|axis| axis as f32))
+                .to_vec(),
+            triangles: vec![Triangle {
+                corners: [0, 1, 2],
+                wings: [-1; 3],
+                mask: category,
+                surface: 0,
+            }],
+        },
+        [1.0; 3],
+        category,
+    )
+    .unwrap();
+    let floor = StaticShape::new(StaticGeometry::Mesh(Arc::new(mesh)), None).unwrap();
+    let world = Arc::new(ContactWorld::new(vec![floor]).unwrap());
+    let mut mover = Mover::new(
+        MoverSettings::default(),
+        world,
+        case.initial_position,
+        0,
+        category,
+    )
+    .unwrap();
+    mover.posture.begin_velocity_launch();
+    mover.pose.velocity[1] = case.descending_speed;
+
+    for frame in 1..=case.settle_ticks {
+        let previous_y = mover.pose().position[1];
+        mover
+            .step(
+                &rays,
+                Command {
+                    frame,
+                    ..Command::default()
+                },
+                0.016,
+                |_, _| {},
+            )
+            .unwrap();
+        let pose = mover.pose();
+        if frame == 1 {
+            assert_ne!(pose.flags & crate::mover_posture::IN_AIR, 0);
+            assert!(
+                mover
+                    .body
+                    .last_move_planes()
+                    .iter()
+                    .any(|plane| plane.normal[1] > 0.99)
+            );
+        } else {
+            assert_eq!(
+                pose.flags & crate::mover_posture::IN_AIR,
+                0,
+                "{frame}: {pose:?}"
+            );
+            assert_eq!(pose.velocity[1], 0.0, "{frame}: {pose:?}");
+            assert!(pose.position[1] - previous_y <= 0.02, "{frame}: {pose:?}");
+        }
+    }
+    assert!(mover.pose().position[1].abs() <= SCRIPT_STEP);
+    assert!(mover.landing_recovery.is_none());
+}
+
+#[test]
 fn grounded_crouch_release_waits_for_clearance_from_other_actors() {
     #[derive(serde::Deserialize)]
     struct Case {

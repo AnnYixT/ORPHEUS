@@ -26,7 +26,7 @@ use crate::{
     game_projectiles::ProjectileLeases,
     game_replication::OwnerRoomActivity,
     script_codecs::CodecTable,
-    script_graph::GraphStore,
+    script_graph::{Graph, GraphStore, Node},
     script_init::{Component, InitFault, MAX_INIT_WORK, Root, TargetTagEffects},
     script_wire::Variables,
     vitals::Vitals,
@@ -269,6 +269,83 @@ pub enum OwnerBodyStartupError {
     ProjectileLeases(io::Error),
     #[error(transparent)]
     ChargeAdmission(io::Error),
+}
+
+fn mode_body_listener(graph: &Graph) -> Option<Root> {
+    use crate::pvp_mode::cart_progress::{PLAYER_ADVANCE, PLAYER_RETREAT};
+
+    let linked = |node: &Node, output, input| {
+        let mut links = node.links(output);
+        let (position, port) = links.next()?;
+        if port != input || links.next().is_some() {
+            return None;
+        }
+        graph.node(position?).filter(|node| node.server_only)
+    };
+    let mut nodes = BTreeSet::new();
+    for topic in [PLAYER_ADVANCE, PLAYER_RETREAT] {
+        let mut listeners = graph.nodes.iter().filter_map(|entry| {
+            if !entry.server_only
+                || entry.class != "STUStatescriptEntryGameMessage"
+                || entry.literal_game_message_id() != Some(topic)
+            {
+                return None;
+            }
+            let wait = linked(entry, "m_outPlug", "m_beginPlug")?;
+            let criterion = linked(wait, "m_onFinishedPlug", "m_inPlug")?;
+            (wait.class == "STUStatescriptStateWait"
+                && criterion.class == "STUStatescriptActionCriteria")
+                .then_some([entry.pos, wait.pos, criterion.pos])
+        });
+        if let Some(path) = listeners.next().filter(|_| listeners.next().is_none()) {
+            nodes.extend(path);
+        }
+    }
+    for entry in graph
+        .entries
+        .iter()
+        .flatten()
+        .filter_map(|&pos| graph.node(pos))
+    {
+        if entry.class != "STUStatescriptEntry" || !entry.runs_on_server() {
+            continue;
+        }
+        let children = |node: &Node, output| {
+            node.links(output)
+                .filter(|&(_, port)| port == "m_beginPlug")
+                .filter_map(|(pos, _)| graph.node(pos?))
+                .filter(|node| node.runs_on_server())
+                .collect::<Vec<_>>()
+        };
+        for listener in children(entry, "m_outPlug") {
+            if listener.class != "STUStatescriptStateGameMessageEntry" {
+                continue;
+            }
+            match listener.literal_game_message_id() {
+                Some(crate::pvp_mode::BODY_PHASE_TOPIC) => {
+                    nodes.extend([entry.pos, listener.pos]);
+                    nodes.extend(
+                        children(listener, "m_452862E6")
+                            .into_iter()
+                            .map(|node| node.pos),
+                    );
+                }
+                Some(crate::pvp_mode::BODY_ROUND_ENDED_TOPIC)
+                    if entry.server_only && listener.server_only =>
+                {
+                    let actions = ["m_452862E6", "m_33DA5163"].map(|plug| {
+                        linked(listener, plug, "m_inPlug")
+                            .filter(|node| node.class == "STUStatescriptActionSetVar")
+                    });
+                    if let [Some(present), Some(absent)] = actions {
+                        nodes.extend([entry.pos, listener.pos, present.pos, absent.pos]);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    (!nodes.is_empty()).then(|| Root::scoped_server_only(graph.index, Arc::new(nodes)))
 }
 
 impl PlayerBodyFactory {
@@ -559,11 +636,20 @@ impl PlayerBodyFactory {
                 ScriptRequestsOutboxComponent::default(),
             ))
             .id();
+        let mut roots = self.roots.clone();
+        if let Some(listener) = crate::match_scene::team_from_spawn_filter(spawn.body_filter)
+            .and_then(|team| self.graphs.mode_scripts(self.mode)?.teams.get(&team)?.body)
+            .filter(|&graph| !roots.iter().any(|root| root.graph == graph))
+            .and_then(|graph| self.graphs.graph(graph))
+            .and_then(mode_body_listener)
+        {
+            roots.push(listener);
+        }
         let mut component = Component::start_with_public_schema_policy(
             Arc::clone(&self.graphs),
             spawn.entity,
             self.variables.clone(),
-            self.roots.clone(),
+            roots,
             spawn.frame,
             &mut crate::room_script_world::RoomScriptWorld::new(&mut ecs, subject),
             (MAX_INIT_WORK, self.strict),
@@ -603,6 +689,7 @@ impl PlayerBodyFactory {
         .map_err(OwnerBodyStartupError::ProjectileLeases)?;
         let mut runtime = PlayerBodyRuntime {
             component,
+            room_membership: None,
             ecs,
             subject,
             codecs: Arc::clone(&self.codecs),
@@ -618,6 +705,45 @@ impl PlayerBodyFactory {
             .sync_charge_admission(true)
             .map_err(OwnerBodyStartupError::ChargeAdmission)?;
         Ok(runtime)
+    }
+}
+
+impl PlayerBodyRuntime {
+    fn advance_room_membership(
+        &mut self,
+        publications: &[crate::script_init::RoomPublication],
+        frame: u32,
+        healing_allowed: bool,
+    ) -> Result<(), InitFault> {
+        if self.subject_comp().dead {
+            self.room_membership = None;
+            return Ok(());
+        }
+        if self.room_membership.is_none() {
+            let Some(team) = self.subject_comp().team else {
+                return Ok(());
+            };
+            let entity = self.subject_comp().entity;
+            let mode = self.env().mode;
+            let graphs = self.env().graphs.clone();
+            self.room_membership = crate::room_membership::BodyMembership::start(
+                &graphs,
+                mode,
+                team,
+                entity,
+                frame,
+                &mut crate::room_script_world::RoomScriptWorld::new(&mut self.ecs, self.subject),
+            )?;
+        }
+        if let Some(membership) = self.room_membership.as_mut() {
+            membership.advance(
+                publications,
+                frame,
+                &mut crate::room_script_world::RoomScriptWorld::new(&mut self.ecs, self.subject)
+                    .with_healing_allowed(healing_allowed),
+            )?;
+        }
+        Ok(())
     }
 }
 
@@ -760,7 +886,10 @@ fn fixture_volley_factory(
                 "state":1,"client_only":false,"server_only":!networked,"fields":volley}
         ]
     });
-    let bundle = json!({"version":1,"missing":[],"graphs":[graph],"bodies":{}});
+    let controller = format!("0x{:016X}", crate::match_scene::PLAYER_DEFINITION);
+    let bundle = json!({"version":1,"missing":[],"graphs":[graph],"bodies":{},"entities":{
+        controller: {"name":"Player Controller","graphs":[],"weapons":[],"component92_present":false}
+    }});
     let mut factory = fixture_body_factory().0;
     factory.graphs =
         Arc::new(GraphStore::from_json(&serde_json::to_vec(&bundle).unwrap()).unwrap());

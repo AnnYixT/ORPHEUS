@@ -379,6 +379,9 @@ impl RoomSimulation {
     ) -> Result<Vec<BotReplacement>, CombatError> {
         self.prepare_movement_frame(tick)?;
         self.prepare_spatial_frame(tick)?;
+        self.step_room_membership(tick)?;
+        definition_messages::advance(&mut self.world, now.as_millis() as u64)
+            .map_err(CombatError::DefinitionScript)?;
         let motion_frame = self.movement_contact_frame();
         self.states().try_for_each(|state| state.map(|_| ()))?;
         self.validate_gate_and_encounter_handles()?;
@@ -396,7 +399,7 @@ impl RoomSimulation {
             self.collect_local_health_events();
             self.settle_authored_requests(tick, now)?;
             self.settle_environment(tick, now)?;
-            self.step_interactive_props_and_pvp(tick, now)?;
+            self.step_interactive_props_and_pvp(tick, now, queries.ground_triangles())?;
             self.flush_health_events();
             return self.respawn_due(tick, now);
         }
@@ -854,7 +857,7 @@ impl RoomSimulation {
             self.collect_local_health_events();
         }
         self.settle_environment(tick, now)?;
-        self.step_interactive_props_and_pvp(tick, now)?;
+        self.step_interactive_props_and_pvp(tick, now, queries.ground_triangles())?;
         let replacements = self.respawn_due(tick, now);
         self.record_poses(queries, tick)?;
         let replacements = replacements?;

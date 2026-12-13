@@ -720,6 +720,12 @@ impl RoomScriptWorld<'_> {
                 Some(0)
             }
             EntityRelation::AiControlEntity
+                if entity == sub.controller
+                    || (entity == sub.entity && !sub.in_transfer_startup) =>
+            {
+                Some(sub.controller)
+            }
+            EntityRelation::AiControlEntity
                 if entity == sub.entity || self.spatial_frame().is_some() =>
             {
                 Some(0)

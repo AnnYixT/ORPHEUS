@@ -16,7 +16,7 @@ use super::super::{
     machine::{Event, ObservationInput, ObservedSample, Startup, StateKey, UnavailableSample},
     shapes::{
         array_field, configured, field, is_unlinked_plug, parent_owned_graph_duration, pool_number,
-        same, source_key, stored,
+        required_target_operands, same, source_key, stored,
     },
     types::{InitFault, Issue, StateKind},
     world::Site,
@@ -59,6 +59,9 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                 {
                     Some(StateKind::BooleanSwitch(_)) => {
                         self.check_switch(key, 0)?;
+                    }
+                    Some(StateKind::Stack { .. }) => {
+                        self.update_stack(key)?;
                     }
                     Some(StateKind::DelayedSwitch { .. }) => {
                         let node = self
@@ -202,6 +205,13 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                             .state(usize::from(raw))
                             .expect("constant accel state");
                         self.tick_constant_accel(key, node, elapsed_ms)?;
+                    }
+                    Some(StateKind::RailDrive) => {
+                        let node = self
+                            .graph(id)
+                            .state(usize::from(raw))
+                            .expect("rail drive state");
+                        self.refresh_rail_speed(key, node);
                     }
                     Some(StateKind::WallClimb) => {
                         let node = self
@@ -1050,6 +1060,18 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                     .state(usize::from(key.raw))
                     .expect("movement modifier");
                 self.refresh_movement_modifier(key, node)?;
+            } else if state.active && matches!(state.kind, StateKind::TargetAura { .. }) {
+                let node = self
+                    .graph(key.instance)
+                    .state(usize::from(key.raw))
+                    .expect("active target aura");
+                self.refresh_target_aura(key, node, 0)?;
+            } else if state.active && state.kind == StateKind::RailDrive {
+                let node = self
+                    .graph(key.instance)
+                    .state(usize::from(key.raw))
+                    .expect("rail drive state");
+                self.refresh_rail_speed(key, node);
             } else if state.active && matches!(state.kind, StateKind::LogicalButton { .. }) {
                 let node = self
                     .graph(key.instance)
@@ -1072,6 +1094,18 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                 self.check_watch(key)?;
             } else if state.active && state.kind == StateKind::LivingBodyArray {
                 self.refresh_living_body_array(key)?;
+            } else if state.active && state.kind == StateKind::FilterArray {
+                let node = self
+                    .graph(key.instance)
+                    .state(usize::from(key.raw))
+                    .expect("active filter array");
+                if self
+                    .world
+                    .entity_array_sample(self.site(key.instance, node), self.machine.now_ms)
+                    == Some(true)
+                {
+                    self.refresh_filter_array(key, node)?;
+                }
             } else if state.active && matches!(state.kind, StateKind::HealthPool { pool: Some(_) })
             {
                 let node = self
@@ -1090,7 +1124,15 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         if let Some(state) = self.state(key).filter(|state| state.active) {
             let graph = self.graph(key.instance);
             if let Some(node) = graph.state(usize::from(key.raw)) {
-                if state.kind == StateKind::Anim
+                let kind = state.kind;
+                if kind == StateKind::Plain
+                    && node.class == "STU_160F2578"
+                    && required_target_operands(node).is_some()
+                    && !self.begin_static_target(key, node)?
+                {
+                    return Ok(());
+                }
+                if kind == StateKind::Anim
                     || !array_field(&node.fields, "m_transitionPlug").is_empty()
                 {
                     self.try_complete(key, node, 0)?;

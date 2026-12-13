@@ -236,7 +236,7 @@ impl RoomScriptRequest {
     fn for_target(frame: &RoomSpatialFrame, wire: u32, effect: ScriptEffect) -> Option<Self> {
         let target = frame.script_targets.get(&wire)?;
         let supported = match &effect {
-            ScriptEffect::Health(_) | ScriptEffect::Contact { .. } | ScriptEffect::Stun { .. } => {
+            ScriptEffect::Health(..) | ScriptEffect::Contact { .. } | ScriptEffect::Stun { .. } => {
                 target.health
             }
             ScriptEffect::Message(_) | ScriptEffect::SetEntityVariable { .. } => target.messages,
@@ -262,7 +262,7 @@ impl RoomScriptRequest {
 
 #[derive(Clone)]
 enum ScriptEffect {
-    Health(HealthEffect),
+    Health(HealthEffect, Option<u32>),
     Contact {
         source_frame: u32,
         instigator: Option<u32>,
@@ -362,10 +362,20 @@ impl RoomScriptRequests {
     }
 
     pub fn queue_health(&mut self, frame: &RoomSpatialFrame, wire: u32, delta: f64) -> bool {
+        self.queue_health_from(frame, wire, delta, None)
+    }
+
+    pub(crate) fn queue_health_from(
+        &mut self,
+        frame: &RoomSpatialFrame,
+        wire: u32,
+        delta: f64,
+        scene_source: Option<u32>,
+    ) -> bool {
         let Some(effect) = HealthEffect::from_delta(delta) else {
             return false;
         };
-        self.queue(frame, wire, ScriptEffect::Health(effect))
+        self.queue(frame, wire, ScriptEffect::Health(effect, scene_source))
     }
 
     pub fn queue_attach_aura_status(
@@ -397,7 +407,10 @@ impl RoomScriptRequests {
         self.queue_batch(
             frame,
             changes.iter().map(|&(wire, delta)| {
-                Some((wire, ScriptEffect::Health(HealthEffect::from_delta(delta)?)))
+                Some((
+                    wire,
+                    ScriptEffect::Health(HealthEffect::from_delta(delta)?, None),
+                ))
             }),
         )
     }
@@ -535,6 +548,29 @@ impl RoomScriptRequests {
             return false;
         }
         self.queue(frame, wire, ScriptEffect::Message(message))
+    }
+
+    pub(crate) fn queue_placement_message(
+        &mut self,
+        frame: &RoomSpatialFrame,
+        wire: u32,
+        message: RoomMessage,
+    ) -> bool {
+        if message.id == 0 {
+            return false;
+        }
+        // A selected entity can lack a server message receiver. Continue the
+        // authored send so subsequent targets can still receive the message.
+        let Some(request) =
+            RoomScriptRequest::for_target(frame, wire, ScriptEffect::Message(message))
+        else {
+            return true;
+        };
+        if self.0.len() >= MAX_BODY_SCRIPT_REQUESTS {
+            return false;
+        }
+        self.0.push(request);
+        true
     }
 
     pub fn queue_broadcast_others(
@@ -746,4 +782,4 @@ impl RoomScriptRequests {
 
 mod apply;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

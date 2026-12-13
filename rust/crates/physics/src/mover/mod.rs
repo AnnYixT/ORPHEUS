@@ -3,7 +3,7 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use crate::{
-    collision_index::TriangleIndex,
+    collision_index::{GroundHit, TriangleIndex},
     commands::Command,
     contact_body::CharacterBody,
     contact_cache::CapsulePose,
@@ -27,6 +27,7 @@ use crate::{
 const ABYSS: f64 = 100.0;
 const EPSILON: f64 = 1.1754943508222875e-36;
 
+mod room_contacts;
 mod velocity;
 pub use velocity::{VelocityChange, sample_movement_flags};
 
@@ -36,7 +37,9 @@ pub struct Mover {
     category: u16,
     probe: GroundProbe,
     body: CharacterBody,
+    room_carry_remainder: [f64; 3],
     posture: Posture,
+    landing_recovery: Option<GroundHit>,
     modifiers: ModifierTimeline,
     cinematic_aim: Option<[i32; 2]>,
     pitch_lock: Option<i32>,
@@ -89,7 +92,9 @@ impl Mover {
             category,
             probe: GroundProbe::new(&base)?,
             body: standing_body(&base, world, position, category),
+            room_carry_remainder: [0.0; 3],
             posture: Posture::new(&base),
+            landing_recovery: None,
             modifiers: ModifierTimeline::default(),
             cinematic_aim: None,
             pitch_lock: None,
@@ -445,6 +450,7 @@ impl Mover {
     }
 
     pub fn clear_pending_motion(&mut self) {
+        self.landing_recovery = None;
         self.tether = None;
         self.velocity_changes.clear();
         self.script_velocity_changes.clear();
@@ -667,7 +673,7 @@ impl Mover {
                 match motion {
                     ScriptedMotion::Sweep(displacement) => {
                         swept_actor_contact =
-                            self.apply_swept_displacement(displacement, dt, blockers)?;
+                            self.apply_swept_displacement(displacement, dt, blockers)?.0;
                     }
                     ScriptedMotion::Relocate(relocation) => {
                         self.apply_relocation(relocation, blockers)?;
@@ -677,6 +683,9 @@ impl Mover {
                     }
                 }
                 scripted_motion_changed = self.pose.position != before;
+                if scripted_motion_changed {
+                    self.landing_recovery = None;
+                }
             }
         }
         let mut launched = false;
@@ -749,9 +758,9 @@ impl Mover {
             input.pitch = pitch;
             input.pitch_held = false;
         }
-        let mut probe = self.probe.probe(
+        let mut probe = self.probe.probe_body(
             rays,
-            self.body.world(),
+            &self.body,
             &settings,
             ProbePose {
                 feet: self.pose.position,
@@ -762,6 +771,7 @@ impl Mover {
             },
             dt,
             self.category,
+            self.landing_recovery,
         )?;
         // Allow standing solidly on top of an enemy actor's head capsule.
         let mut standing_on_actor = false;
@@ -795,6 +805,7 @@ impl Mover {
                         mask: self.category,
                         surface: 0,
                     });
+                    probe.landing_recovery = None;
                     standing_on_actor = true;
                 }
             }
@@ -927,6 +938,12 @@ impl Mover {
         let _ = tether_limited;
         scripted_motion_changed |= self.drive_pose_moved;
         self.posture.finish_fall(settings.gravity_scale, vertical);
+        self.landing_recovery =
+            if self.posture.ground() == Ground::Standing && self.surface_target_mode.is_none() {
+                probe.landing_recovery
+            } else {
+                None
+            };
 
         if input.throttles != [0; 2] {
             self.last_input = Some(command.frame);
@@ -978,17 +995,25 @@ impl Mover {
         let try_step = |ox: f64, oy: f64, oz: f64, nx: f64, nz: f64| -> Option<f64> {
             let mut ceiling_y = oy + mode.max_climb_height;
             if mode.stay_under_roof {
-                if let Ok(Some(roof)) = rays.cast_ray(
+                if let Ok(Some(roof)) = rays.cast_ray_with_breakables(
                     [ox, oy + 0.5, oz],
                     [0.0, 1.0, 0.0],
                     mode.max_climb_height + 2.0,
                     self.category,
+                    self.body.breakables(),
                 ) {
                     ceiling_y = ceiling_y.min((oy + 0.5 + roof.distance - 0.35).max(oy + 1.0));
                 }
             }
             let min_y = mode.min_y.max(oy - 30.0);
-            let floor_hit = rays.ground(nx, nz, ceiling_y, min_y, self.category)?;
+            let floor_hit = rays.ground_with_breakables(
+                nx,
+                nz,
+                ceiling_y,
+                min_y,
+                self.category,
+                self.body.breakables(),
+            )?;
             let ddx = nx - ox;
             let ddz = nz - oz;
             let dist = ddx.hypot(ddz);
@@ -998,9 +1023,13 @@ impl Mover {
                 // perimeter/room walls block and slide cleanly.
                 let probe_y = oy.max(floor_hit.y) + 0.8;
                 let dir = [ddx / dist, 0.0, ddz / dist];
-                if let Ok(Some(wall)) =
-                    rays.cast_ray([ox, probe_y, oz], dir, dist + 0.25, self.category)
-                {
+                if let Ok(Some(wall)) = rays.cast_ray_with_breakables(
+                    [ox, probe_y, oz],
+                    dir,
+                    dist + 0.25,
+                    self.category,
+                    self.body.breakables(),
+                ) {
                     if wall.normal[1].abs() < 0.5 && wall.distance < dist + 0.05 {
                         return None;
                     }
@@ -1046,41 +1075,6 @@ impl Mover {
         } else {
             self.pose.velocity = [velocity[0], 0.0, velocity[2]];
         }
-    }
-
-    fn apply_swept_displacement(
-        &mut self,
-        displacement: SweptDisplacement,
-        dt: f64,
-        actor_capsules: &[CapsulePose],
-    ) -> Result<bool, HullContactError> {
-        let start = self.body.position();
-        let mut staged = self.body.fresh_at(start);
-        let movement =
-            staged.move_capsule_against(displacement.delta(), dt as f32, actor_capsules)?;
-        let actor_contact = movement.actor_contact;
-        let end = movement.position;
-        let feet = std::array::from_fn(|axis| {
-            self.pose.position[axis] + f64::from(end[axis]) - f64::from(start[axis])
-        })
-        .map(snap);
-        staged.teleport(self.capsule_origin(feet));
-        self.body = staged;
-        self.pose.position = feet;
-        Ok(actor_contact)
-    }
-
-    pub fn set_room_contacts(
-        &mut self,
-        world: Arc<ContactWorld>,
-        carry: Option<[f64; 3]>,
-        dt: f64,
-    ) -> Result<(), HullContactError> {
-        if let Some(displacement) = carry.and_then(SweptDisplacement::new) {
-            self.apply_swept_displacement(displacement, dt, &[])?;
-        }
-        self.body.set_contact_layer(world);
-        Ok(())
     }
 
     fn apply_relocation(
@@ -1238,12 +1232,13 @@ impl Mover {
             let start_foot_y = f64::from(start[1] - lift);
             if foot_y < start_foot_y {
                 let max_slope = settings.max_slope.to_radians().clamp(0.0, 1.5707845).cos();
-                if let Some(hit) = rays.ground(
+                if let Some(hit) = rays.ground_with_breakables(
                     f64::from(end_x),
                     f64::from(end_z),
                     start_foot_y + SCRIPT_STEP,
                     foot_y - SCRIPT_STEP,
                     self.category,
+                    self.body.breakables(),
                 ) {
                     if hit.surface & NOT_GROUND == 0 && hit.normal[1] > max_slope && hit.y > foot_y
                     {
@@ -1296,7 +1291,7 @@ impl Mover {
             if grounded && self.drive_pose_moved && y > 0.0 && py > previous_feet[1] {
                 // Check the committed feet without the standing step-down band
                 // that can reseat the mover on the old floor.
-                let support = self.probe.probe(
+                let support = self.probe.probe_with_breakables(
                     rays,
                     self.body.world(),
                     settings,
@@ -1309,6 +1304,7 @@ impl Mover {
                     },
                     f64::from(dt),
                     self.category,
+                    self.body.breakables(),
                 )?;
                 // Keep upstream crown support if it still reaches the feet.
                 let crown_support = standing_on_actor
@@ -1357,17 +1353,19 @@ impl Mover {
                 && [destination, self.pose.position]
                     .into_iter()
                     .all(|[px, py, pz]| {
-                        rays.ground(px, pz, py + SCRIPT_STEP, py - SCRIPT_STEP, self.category)
-                            .is_some_and(|hit| {
-                                hit.surface & NOT_GROUND == 0
-                                    && hit.normal[1]
-                                        > self
-                                            .base
-                                            .max_slope
-                                            .to_radians()
-                                            .clamp(0.0, 1.5707845)
-                                            .cos()
-                            })
+                        rays.ground_with_breakables(
+                            px,
+                            pz,
+                            py + SCRIPT_STEP,
+                            py - SCRIPT_STEP,
+                            self.category,
+                            self.body.breakables(),
+                        )
+                        .is_some_and(|hit| {
+                            hit.surface & NOT_GROUND == 0
+                                && hit.normal[1]
+                                    > self.base.max_slope.to_radians().clamp(0.0, 1.5707845).cos()
+                        })
                     })
             {
                 let axis = delta.map(|v| v / whole);

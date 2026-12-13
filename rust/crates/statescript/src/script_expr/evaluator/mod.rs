@@ -974,6 +974,14 @@ impl Evaluator {
                     i64::from(integer(team)? as i32)
                 })
             }
+            "STU_47703870" if native_shape(config, class, Some("m_team")) => {
+                let team = self.config(child(config, "m_team"), context, nested)?;
+                let team = to_int(&team, -1);
+                let viewer = context
+                    .viewer_team()
+                    .ok_or_else(|| EvalError::UnsupportedConfig(class.into()))?;
+                Value::Bool(viewer >= 0 && team >= 0 && i64::from(viewer) != team)
+            }
             "STU_038C32E8" if native_shape(config, class, Some("m_3CE40E49")) => {
                 let variant = child(config, "m_3CE40E49");
                 Value::Integer(if variant.is_null() {
@@ -1069,6 +1077,34 @@ impl Evaluator {
                     rounded(origin[2] + rz * offset[0] + fz * offset[2]),
                 ])
             }
+            "STU_EB216A0B"
+                if native_fields(
+                    config,
+                    &["m_filter", "m_9C7BD8B8", "m_B486603E", "m_8B2A4DF3"],
+                ) && ["m_9C7BD8B8", "m_B486603E", "m_8B2A4DF3"]
+                    .iter()
+                    .all(|key| child(config, key).is_null())
+                    && context
+                        .scene_filter_policy(child(config, "m_filter"))
+                        .is_some_and(|policy| {
+                            policy.relation == FilterRelation::Any
+                                && policy.predicate == FilterPredicate::Target
+                        }) =>
+            {
+                let filter = child(config, "m_filter");
+                let unsupported = || EvalError::UnsupportedConfig(class.into());
+                let candidates = context.combat_targets(config).ok_or_else(unsupported)?;
+                let mut selected = Vec::new();
+                for entity in candidates {
+                    self.charge()?;
+                    match self.filter_entity(filter, entity, context, nested, class)? {
+                        Value::Bool(true) => selected.push(Value::Entity(entity)),
+                        Value::Bool(false) => (),
+                        _ => return Err(unsupported()),
+                    }
+                }
+                Value::Array(selected)
+            }
             "STU_B3E67A36" | "STU_EB216A0B"
                 if native_fields(
                     config,
@@ -1138,10 +1174,43 @@ impl Evaluator {
                 let operand = match (primary.is_null(), required.is_null()) {
                     (false, true) => primary,
                     (true, false) => required,
+                    (false, false) if class == "STU_B3E67A36" => {
+                        let unsupported = || EvalError::UnsupportedConfig(class.into());
+                        let Value::Asset(tag) = self.config(primary, context, nested)? else {
+                            return Err(unsupported());
+                        };
+                        let Value::Asset(required) = self.config(required, context, nested)? else {
+                            return Err(unsupported());
+                        };
+                        if tag >> 48 != 0x0d60 || required >> 48 != 0x0d60 {
+                            return Err(unsupported());
+                        }
+                        for entity in context.live_tag_targets(tag).ok_or_else(unsupported)? {
+                            self.charge()?;
+                            if context
+                                .has_target_tag(entity, required)
+                                .ok_or_else(unsupported)?
+                            {
+                                return Ok(Value::Entity(entity));
+                            }
+                        }
+                        return Ok(Value::Entity(0));
+                    }
                     _ => return Err(EvalError::UnsupportedConfig(class.into())),
                 };
                 match self.config(operand, context, nested)? {
                     Value::Asset(tag) if tag >> 48 == 0x0d60 => {
+                        if let Some(targets) = context.live_tag_targets(tag) {
+                            if class == "STU_B3E67A36" {
+                                return Ok(Value::Entity(targets.into_iter().next().unwrap_or(0)));
+                            }
+                            let mut values = Vec::new();
+                            for entity in targets {
+                                self.charge()?;
+                                values.push(Value::Entity(entity));
+                            }
+                            return Ok(Value::Array(values));
+                        }
                         let entity = context
                             .static_target(tag)
                             .ok_or_else(|| EvalError::UnsupportedConfig(class.into()))?;

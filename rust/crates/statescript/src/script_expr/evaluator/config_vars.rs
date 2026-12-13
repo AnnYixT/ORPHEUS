@@ -49,6 +49,45 @@ impl Evaluator {
             "STU_919FD47C" | "STUConfigVarExpression" => {
                 return self.expression(config, context, nested);
             }
+            "STU_CBF6FF14" => {
+                if !native_shape(config, class, None) {
+                    return Err(EvalError::UnsupportedConfig(class.into()));
+                }
+                Value::Integer(
+                    context
+                        .fixed_random_index()
+                        .ok_or_else(|| EvalError::UnsupportedConfig(class.into()))?,
+                )
+            }
+            "STU_4EC41E8A" => {
+                if !native_fields(config, &["m_1C002272", "m_52CAFE20", "m_index"]) {
+                    return Err(EvalError::UnsupportedConfig(class.into()));
+                }
+                let mut operand = |field| {
+                    let value = self.config(child(config, field), context, nested)?;
+                    match first_scalar(&value) {
+                        Some(Value::Integer(value)) => Ok(*value),
+                        Some(Value::Float(value)) if value.is_finite() => {
+                            Ok(i64::from(round_half_away(*value)))
+                        }
+                        _ => Err(EvalError::MalformedConfig("fixed random integer operand")),
+                    }
+                };
+                let low = i32::try_from(operand("m_1C002272")?)
+                    .map_err(|_| EvalError::MalformedConfig("fixed random minimum"))?;
+                let high = i32::try_from(operand("m_52CAFE20")?)
+                    .map_err(|_| EvalError::MalformedConfig("fixed random maximum"))?;
+                if low > high {
+                    return Err(EvalError::MalformedConfig("fixed random bounds"));
+                }
+                let index = operand("m_index")?;
+                Value::Integer(i64::from(
+                    context
+                        .fixed_random(index, low, high)
+                        .filter(|value| (low..=high).contains(value))
+                        .ok_or_else(|| EvalError::UnsupportedConfig(class.into()))?,
+                ))
+            }
             "STU_B70476F3" => literal_asset(config, class, "m_548E5344", 0x0a90)
                 .ok_or_else(|| EvalError::UnsupportedConfig(class.into()))?,
             "STU_3E7F59D8" | "STU_955C40AE" | "STU_2E708EC1"
@@ -331,6 +370,17 @@ impl Evaluator {
                         .ok_or_else(|| EvalError::UnsupportedConfig(class.into()))?
                 }
             }
+            "STU_81A9AB10" | "STU_A5B9EAAD" => {
+                let ready = loaded_seat_query(config, class, context)
+                    .ok_or_else(|| EvalError::UnsupportedConfig(class.into()))?;
+                Value::Bool(ready)
+            }
+            // This fieldless retail predicate queries rule membership, even for zero values.
+            "STU_BEDA850F" if native_shape(config, class, None) => Value::Bool(
+                context
+                    .ruleset_present(2548)
+                    .ok_or_else(|| EvalError::UnsupportedConfig(class.into()))?,
+            ),
             // Fixed simulation step duration in seconds (16ms retail tick = 0.016s).
             // Verified in Moira 0F76 (`3.0 * STU_4B02509E() / 0.016`) and Brigitte 1248
             // (`Wait(var[10349] + STU_4B02509E())`).
@@ -480,6 +530,52 @@ impl Evaluator {
             }
             "STU_7757D403" => self.authored_pairs(config, context, nested)?,
             "STU_B5A0CAF0" => context.owner(),
+            "STU_73E1C5F0" if native_fields(config, &["m_entity", "m_A8D12F28"]) => {
+                let area = self.config(child(config, "m_entity"), context, nested)?;
+                let Value::Entity(area) = area else {
+                    return Ok(Value::Bool(false));
+                };
+                if !valid_entity(area) {
+                    return Ok(Value::Bool(false));
+                }
+                let unavailable = || EvalError::UnsupportedConfig(class.into());
+                let operand = child(config, "m_A8D12F28");
+                let subject = if helpers::class(operand) == Some("STU_FC99C77E")
+                    && !child(operand, "m_hardPoint").is_null()
+                {
+                    // A named attachment must never fall back to the eye or body origin.
+                    self.charge()?;
+                    let target = self.config(child(operand, "m_entity"), context, nested)?;
+                    let key = self.config(child(operand, "m_hardPoint"), context, nested)?;
+                    match (target, key) {
+                        (Value::Entity(entity), Value::Asset(key))
+                            if valid_entity(entity) && key >> 48 == 0x0dc0 =>
+                        {
+                            context
+                                .body_hardpoint_position(entity, key)
+                                .map_or(Value::Null, Value::Vector)
+                        }
+                        _ => Value::Null,
+                    }
+                } else {
+                    self.config(operand, context, nested)?
+                };
+                let point = match subject {
+                    Value::Entity(entity) if valid_entity(entity) => context
+                        .authored_position(entity)
+                        .ok_or(EvalError::UnavailableEntityPosition(entity))?,
+                    Value::Vector(point) => point,
+                    _ => return Ok(Value::Bool(false)),
+                };
+                if !point.iter().all(|coordinate| coordinate.is_finite()) {
+                    return Ok(Value::Bool(false));
+                }
+                Value::Bool(
+                    context
+                        .point_in_placement_area(area, point)
+                        .ok_or_else(unavailable)?,
+                )
+            }
             "STU_25ECB55F" => {
                 let unsupported = || EvalError::UnsupportedConfig(class.into());
                 let (tag, entity) = native_target_tag_operand(config).ok_or_else(unsupported)?;
@@ -668,16 +764,16 @@ impl Evaluator {
                     _ => return Err(unsupported()),
                 }
             }
-            "STU_E72F6348" if native_shape(config, class, Some("m_entity")) => {
-                if let Some(value @ Value::Bool(_)) = context.native(config) {
-                    return Ok(value);
-                }
-                let target = self.config_with_initial(
-                    child(config, "m_entity"),
-                    context,
-                    nested,
-                    Value::Entity(0),
-                )?;
+            "STU_E68F6FB0" | "STU_E72F6348" if native_shape(config, class, Some("m_entity")) => {
+                let operand = child(config, "m_entity");
+                let target = if class == "STU_E72F6348" {
+                    if let Some(value @ Value::Bool(_)) = context.native(config) {
+                        return Ok(value);
+                    }
+                    self.config_with_initial(operand, context, nested, Value::Entity(0))?
+                } else {
+                    self.config(operand, context, nested)?
+                };
                 Value::Bool(match first_scalar(&target) {
                     Some(Value::Entity(entity)) if valid_entity(*entity) => context
                         .entity_exists(*entity)

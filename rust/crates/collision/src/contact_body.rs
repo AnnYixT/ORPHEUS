@@ -84,6 +84,10 @@ impl CharacterBody {
         self.breakables = Some(breakables);
     }
 
+    pub fn breakables(&self) -> Option<&BreakableState> {
+        self.breakables.as_deref()
+    }
+
     pub fn set_contact_layer(&mut self, world: Arc<ContactWorld>) {
         if Arc::ptr_eq(&self.world, &world) {
             return;
@@ -102,6 +106,11 @@ impl CharacterBody {
 
     pub fn capsule_pose(&self) -> CapsulePose {
         self.pose
+    }
+
+    /// Planes that constrained the last capsule move.
+    pub fn last_move_planes(&self) -> &[ContactPlane] {
+        &self.planes
     }
 
     pub fn radius(&self) -> f32 {

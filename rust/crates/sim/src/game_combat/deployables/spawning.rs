@@ -637,6 +637,7 @@ impl RoomSimulation {
             }
             out.push(BarrierProbeEntry {
                 wire,
+                definition: pet.definition,
                 is_pet: true,
                 team: pet.team,
                 solid_wall: pet.solid_wall,
@@ -657,6 +658,7 @@ impl RoomSimulation {
             }
             out.push(BarrierProbeEntry {
                 wire,
+                definition: dep.definition,
                 is_pet: false,
                 team: dep.team,
                 solid_wall: false,
@@ -691,12 +693,24 @@ impl RoomSimulation {
         direction: Vec3,
         max_dist: f64,
     ) -> Option<(u32, bool, f64, Vec3)> {
+        Self::probe_barrier_ray_entries_matching(entries, origin, direction, max_dist, |entry| {
+            entry.solid_wall || ffa || attacker_team != Some(entry.team)
+        })
+    }
+
+    pub(in crate::game_combat) fn probe_barrier_ray_entries_matching(
+        entries: &[BarrierProbeEntry],
+        origin: Vec3,
+        direction: Vec3,
+        max_dist: f64,
+        mut admits: impl FnMut(&BarrierProbeEntry) -> bool,
+    ) -> Option<(u32, bool, f64, Vec3)> {
         if max_dist <= 0.0 || !max_dist.is_finite() {
             return None;
         }
         let mut best: Option<(u32, bool, f64, Vec3)> = None;
         for entry in entries {
-            if !entry.solid_wall && !ffa && attacker_team == Some(entry.team) {
+            if !admits(entry) {
                 continue;
             }
             let hit = if entry.is_pet && entry.attached_barrier {

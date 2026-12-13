@@ -18,6 +18,135 @@ fn env_path(key: &str) -> PathBuf {
 }
 
 #[test]
+#[ignore = "requires a freshly derived ORPHEUS_RUNTIME_DIR"]
+fn prepared_lobby_config_includes_subtitle_option() {
+    let contract: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../fixtures/behavior/lobby-subtitle-config-v1.json"
+    ))
+    .unwrap();
+    let runtime = env_path("ORPHEUS_RUNTIME_DIR");
+    let templates: serde_json::Value =
+        serde_json::from_slice(&fs::read(runtime.join(lobby_templates::RETAIL_TEMPLATES)).unwrap())
+            .unwrap();
+    let mut messages = templates["server"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| {
+            row[0] == contract["input"]["group"] && row[1] == contract["input"]["message"]
+        });
+    let entries = messages.next().expect("expected the login config message")[2]["+0x78"]
+        .as_array()
+        .expect("expected the config entry array");
+    assert!(messages.next().is_none(), "duplicate login config message");
+
+    for expected in contract["expected"]["entries"].as_array().unwrap() {
+        let matches: Vec<_> = entries
+            .iter()
+            .filter(|entry| entry["+0x0"] == expected["+0x0"])
+            .collect();
+        assert_eq!(matches, [expected]);
+    }
+}
+
+#[test]
+#[ignore = "requires a freshly derived ORPHEUS_RUNTIME_DIR"]
+fn prepared_route_gate_notification_placements_keep_authored_bindings() {
+    let runtime = env_path("ORPHEUS_RUNTIME_DIR");
+    let catalog: serde_json::Value =
+        serde_json::from_slice(&fs::read(runtime.join(maps::GAME_MAPS)).unwrap()).unwrap();
+    let graphs =
+        orpheus_statescript::script_graph::GraphStore::load(runtime.join(graphs::GAME_GRAPHS))
+            .unwrap();
+    let placements = |map, mode| {
+        catalog[map]["route_gate_notification_placements_by_mode"][mode]
+            .as_array()
+            .map_or(&[][..], Vec::as_slice)
+    };
+    let tagged = |rows: &[serde_json::Value], tag: u64| {
+        rows.iter()
+            .filter(|row| {
+                row["target_tags"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|value| value == tag)
+            })
+            .map(|row| row["placeable"].as_u64().unwrap())
+            .collect::<Vec<_>>()
+    };
+    const HYBRID: &str = "0x0230000000000016";
+    const ESCORT: &str = "0x0230000000000015";
+    let normal = placements("0x08000000000000D4", HYBRID);
+    let winter = placements("0x08000000000006B1", HYBRID);
+    let junkertown = placements("0x0800000000000756", ESCORT);
+    assert_eq!(
+        tagged(normal, 0x0d60_0000_0000_04bd),
+        [492, 529, 585, 774, 1077, 1504]
+    );
+    assert_eq!(tagged(normal, 0x0d60_0000_0000_04c6), [824]);
+    assert_eq!(tagged(winter, 0x0d60_0000_0000_04c6), [1128]);
+    assert_eq!(tagged(junkertown, 0x0d60_0000_0000_04bb), [2044]);
+    assert_eq!(tagged(junkertown, 0x0d60_0000_0000_04bc), [1341]);
+    for (rows, label) in [
+        (winter, 0x04bd),
+        (placements("0x08000000000002AF", HYBRID), 0x04bd),
+        (placements("0x08000000000006AB", HYBRID), 0x04bd),
+        (junkertown, 0x0627),
+        (junkertown, 0x0628),
+    ] {
+        assert!(tagged(rows, 0x0d60_0000_0000_0000 | label).is_empty());
+    }
+
+    let variable_override =
+        |rows: &[serde_json::Value], placeable: u64, graph: u32, variable: &str| {
+            let row = rows
+                .iter()
+                .find(|row| row["placeable"] == placeable)
+                .unwrap();
+            let bindings = row["script_bindings"].as_array().unwrap();
+            assert_eq!(bindings.len(), 1);
+            assert_eq!(bindings[0]["graph"], graph);
+            bindings[0]["variables"][variable].clone()
+        };
+    for (graph, topics) in [
+        (0x123c, &[0x0240_0000_0000_0939u64][..]),
+        (0x123d, &[0x0240_0000_0000_0939, 0x0240_0000_0000_093a][..]),
+        (0x0c20, &[0x0240_0000_0000_0939][..]),
+    ] {
+        let graph = graphs.graph(graph).unwrap();
+        for &topic in topics {
+            assert!(graph.nodes.iter().any(|node| {
+                node.runs_on_server()
+                    && node.class == "STUStatescriptStateGameMessageEntry"
+                    && node.literal_game_message_id() == Some(topic)
+            }));
+        }
+    }
+    for (rows, placeable, graph, variable, effect) in [
+        (normal, 492, 0x123d, "261", "0x0300000000000472"),
+        (normal, 529, 0x123d, "261", "0x0300000000000472"),
+        (normal, 774, 0x123d, "261", "0x0300000000000472"),
+        (normal, 1077, 0x123d, "261", "0x0300000000000472"),
+        (normal, 1504, 0x123d, "261", "0x0300000000000472"),
+        (normal, 585, 0x123c, "264", "0x0300000000000471"),
+        (normal, 824, 0x123c, "264", "0x030000000000039A"),
+        (winter, 1128, 0x123c, "264", "0x0300000000001C16"),
+    ] {
+        assert_eq!(
+            variable_override(rows, placeable, graph, variable),
+            serde_json::json!({"$": "STUConfigVarEffect", "m_effect": effect})
+        );
+    }
+    for (placeable, stimulus) in [(1341, "0x0EE00000000008C6"), (2044, "0x0EE00000000008C5")] {
+        assert_eq!(
+            variable_override(junkertown, placeable, 0x0c20, "10122"),
+            serde_json::json!({"$": "STUConfigVarVoiceStimulus", "m_voiceStimulus": stimulus})
+        );
+    }
+}
+
+#[test]
 #[ignore = "requires ORPHEUS_GAME_DIR and ORPHEUS_RUNTIME_DIR"]
 fn pure_rust_derivations_match_runtime_104319_oracle() {
     let game_dir = env_path("ORPHEUS_GAME_DIR");
@@ -269,7 +398,7 @@ fn pure_rust_derivations_match_runtime_104319_oracle() {
         );
     }
 
-    // Verify collision_props_174.json: `_source`, `maps`, `defs`, `modes` match 100%,
+    // Verify the movement and expanded-ray catalogs in collision_props_174.json,
     // and every model in `models` has identical `ckey` and `size` (allowing an alternate
     // equivalent unencrypted `09C` bundle slice when the same model exists in multiple bundles,
     // since TACTLib's ConcurrentDictionary picks arbitrarily while orpheus-casc is deterministic).
@@ -278,7 +407,11 @@ fn pure_rust_derivations_match_runtime_104319_oracle() {
             .unwrap();
     let oracle_props: serde_json::Value =
         serde_json::from_slice(&fs::read(oracle_dir.join(maps::COLLISION_PROPS)).unwrap()).unwrap();
-    for key in ["_source", "maps", "defs", "modes"] {
+    assert!(
+        oracle_props["ray_defs"].is_object(),
+        "use a 104319 oracle with an expanded-ray root catalog"
+    );
+    for key in ["_source", "maps", "defs", "ray_defs", "modes"] {
         assert_eq!(
             first_difference(&derived_props[key], &oracle_props[key], key),
             None,

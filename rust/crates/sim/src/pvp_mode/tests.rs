@@ -730,13 +730,6 @@ fn contract_control_round_v1() {
     let inp = &fixture["input"];
     let exp = &fixture["expected"];
     let half = f32_3(&inp["area_half_extents"]);
-    let room_boxes: Vec<ObbTrigger> = inp["room"]["boxes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|b| ObbTrigger::from_raw(f64_10(b)))
-        .collect();
-
     let stages: Vec<ControlStageSpec> = inp["points"]
         .as_array()
         .unwrap()
@@ -754,11 +747,6 @@ fn contract_control_round_v1() {
                     round_seconds: 0.0,
                     capture_seconds: 8.0,
                     segments: 3,
-                },
-                healing_rooms: if i == 1 {
-                    [Some(ObbZone::new(room_boxes.clone())), None]
-                } else {
-                    [None, None]
                 },
             }
         })
@@ -934,11 +922,11 @@ fn contract_control_round_v1() {
             value_type: r[2].as_u64().unwrap() as u32,
         })
         .collect();
-    let settings = CustomModeRules {
+    let rules = CustomModeRules {
         map_overrides: map_ov,
         mode_overrides: mode_ov,
-    }
-    .control_settings();
+    };
+    let settings = rules.control_settings();
     assert_eq!(
         settings.capture_scale(),
         exp["custom_rules"]["capture_scale"].as_f64().unwrap()
@@ -947,9 +935,11 @@ fn contract_control_round_v1() {
         settings.score_scale(),
         exp["custom_rules"]["score_scale"].as_f64().unwrap()
     );
-    assert_eq!(
-        settings.fixed_stage,
-        Some(exp["custom_rules"]["fixed_stage"].as_u64().unwrap() as usize)
+    assert_eq!(settings.fixed_stage, None);
+    control_hud::tests::assert_stage_selection(
+        &cr["stage_selection"],
+        &rules,
+        exp["custom_rules"]["fixed_stage"].as_u64().unwrap() as usize,
     );
 }
 
@@ -974,21 +964,18 @@ fn contract_match_audio_v1() {
         _ => panic!("unknown phase {s}"),
     };
 
+    let escort = inp["escort"].as_array().unwrap();
     for (team, key) in [(0u8, "escort_defense"), (1u8, "escort_attack")] {
+        let expected = exp[key].as_array().unwrap();
+        assert_eq!(escort.len(), expected.len(), "team {team} cue rows");
         let mut prev: Option<AudioTimeline> = None;
-        for (row, want) in inp["escort"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .zip(exp[key].as_array().unwrap())
-        {
+        for (row, want) in escort.iter().zip(expected) {
             let cur = AudioTimeline {
                 phase: parse_phase(row["phase"].as_str().unwrap()),
                 seconds: row["seconds"].as_i64().unwrap(),
                 stage: row["stage"].as_u64().unwrap_or(0) as usize,
                 overtime: row["overtime"].as_bool().unwrap_or(false),
                 winner: row["winner"].as_u64().map(|v| v as u8),
-                near_finish: row["near_finish"].as_bool().unwrap_or(false),
                 control_wins: None,
                 round_winner: None,
             };
@@ -996,23 +983,21 @@ fn contract_match_audio_v1() {
                 .into_iter()
                 .map(|c| format!("{:04X}", c.line))
                 .collect();
-            let want_cues: Vec<String> = want
+            let want_cues: Vec<&str> = want
                 .as_array()
                 .unwrap()
                 .iter()
-                .map(|v| v.as_str().unwrap().to_string())
+                .map(|v| v.as_str().unwrap())
                 .collect();
             assert_eq!(cues, want_cues, "team {team} row {row}");
             prev = Some(cur);
         }
     }
 
-    for (row, want) in inp["mode_deltas"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .zip(exp["mode_actions"].as_array().unwrap())
-    {
+    let deltas = inp["mode_deltas"].as_array().unwrap();
+    let actions = exp["mode_actions"].as_array().unwrap();
+    assert_eq!(deltas.len(), actions.len(), "mode action rows");
+    for (row, want) in deltas.iter().zip(actions) {
         let phase = parse_phase(row[0].as_str().unwrap());
         let got = mode_action(
             ModeActionSnapshot {
@@ -1150,7 +1135,12 @@ fn from_game_map_auto_mounts_all_four_pvp_modes() {
         position: pos,
         rotation: None,
         objective: None,
+        attack_tag: None,
+        defense_tag: None,
         escort_seconds: None,
+        initialization_script: None,
+        script_bindings: Vec::new(),
+        target_tags: Vec::new(),
         casual_seconds: None,
         unlock_delay: 0.0,
         unlock_seconds: 0.0,
@@ -1161,6 +1151,7 @@ fn from_game_map_auto_mounts_all_four_pvp_modes() {
         decay_seconds: None,
         capture_boxes: Vec::new(),
         outline: None,
+        outline_script_bindings: Vec::new(),
         collision: Vec::new(),
         scale: [1.0; 3],
     };

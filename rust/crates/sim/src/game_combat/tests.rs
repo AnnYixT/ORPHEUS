@@ -12,17 +12,26 @@ const SCRIPT_RAY_SITE: crate::script_init::Site = crate::script_init::Site {
 };
 
 pub(super) fn fixture_bots() -> Vec<Bot> {
-    crate::game_bots::BotCatalog::from_json(
-        r#"{
-        "heroes":{"0x01":{"name":"Test bot","body":"0x02","health":100}},
-        "maps":{"0x03":{"hints":{},"spawners":[
-            {"hero":"0x01","team":1,"position":[1,0,0],"rotation":[0,0,0,1],"graphs":[]},
-            {"hero":"0x01","team":1,"position":[2,0,0],"rotation":[0,0,0,1],"graphs":[]}
-        ]}}
-    }"#,
-    )
-    .unwrap()
-    .make(3, |_| crate::game_bots::BotWalk::default())
+    fixture_bots_at([(1, [1.0, 0.0, 0.0]), (1, [2.0, 0.0, 0.0])])
+}
+
+fn fixture_bots_at(spawns: impl IntoIterator<Item = (u8, [f64; 3])>) -> Vec<Bot> {
+    let spawners: Vec<_> = spawns
+        .into_iter()
+        .map(|(team, position)| {
+            serde_json::json!({
+                "hero": "0x01", "team": team, "position": position,
+                "rotation": [0, 0, 0, 1], "graphs": []
+            })
+        })
+        .collect();
+    let catalog = serde_json::json!({
+        "heroes": {"0x01": {"name": "Test bot", "body": "0x02", "health": 100}},
+        "maps": {"0x03": {"hints": {}, "spawners": spawners}}
+    });
+    crate::game_bots::BotCatalog::from_json(&catalog.to_string())
+        .unwrap()
+        .make(3, |_| crate::game_bots::BotWalk::default())
 }
 
 #[test]
@@ -1688,6 +1697,9 @@ mod aim_samples;
 mod encounter_ecs;
 mod faulted_owner_vitals;
 mod junkenstein;
+mod placed_radius;
+mod placement_recipients;
+mod profiled_radius;
 mod settled_bonus;
 mod swept_displacement;
 
@@ -4389,10 +4401,11 @@ fn spatial_frame_honors_weapon_terrain_category() {
         player_wires: HashMap::new(),
         ground,
         breakables: None,
+        sight_breakables: None,
+        sight_receivers: Vec::new(),
         actor_voice: None,
         map_guid: None,
         retired: Arc::default(),
-        #[cfg(any(test, feature = "inspector", feature = "test-support"))]
         captured_tick: 1,
         #[cfg(any(test, feature = "inspector", feature = "test-support"))]
         debug_rays: Arc::default(),
@@ -4434,6 +4447,14 @@ fn hitscan_pierces_and_breaks_breakable_placement_then_clears_projectile_sweeps(
     use crate::mover_settings::{MoverCatalog, MoverSettings};
     use std::collections::BTreeSet;
 
+    let contract: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../fixtures/behavior/map-breakable-placement-v1.json"
+    ))
+    .unwrap();
+    let placement = contract["movement_support"]["placement"].as_u64().unwrap() as usize;
+    let movement_ids = &contract["movement"]["breakable_placement_ids"];
+    let ray_ids = &contract["weapon_rays"]["breakable_placement_ids"];
+
     let map = 0x0800_0000_0000_4242;
     let identity = RayCacheIdentity {
         map_guid: map,
@@ -4455,7 +4476,7 @@ fn hitscan_pierces_and_breaks_breakable_placement_then_clears_projectile_sweeps(
             "meshes": [],
             "hulls": 0,
             "models": 1,
-            "placements": 1,
+            "placements": 3,
             "identifiers": [],
             "geometry": RAY_GEOMETRY,
             "category_mask": 0xffff,
@@ -4464,6 +4485,7 @@ fn hitscan_pierces_and_breaks_breakable_placement_then_clears_projectile_sweeps(
             "chunk": format!("0x{:016X}", chunk_guid(map)),
             "ckey": "synthetic-map",
             "breakable_model_shapes": { "0": [0] },
+            "breakable_placement_ids": ray_ids,
         }))
         .unwrap(),
         meshes: vec![],
@@ -4480,6 +4502,24 @@ fn hitscan_pierces_and_breaks_breakable_placement_then_clears_projectile_sweeps(
             rotation: [0.0, 0.0, 0.0, 1.0],
         }],
     };
+    let mut cache = cache;
+    let panel = cache.placements[0];
+    cache.placements.insert(0, Placement { model: 1, ..panel });
+    cache.models.push(Vec::new());
+    cache.header.models = cache.models.len();
+    cache.placements.push(Placement {
+        translation: [5.0, 0.0, 2.0],
+        ..panel
+    });
+    let mut movement_cache = cache.clone();
+    movement_cache.placements.remove(0);
+    movement_cache.header.source.remove("geometry");
+    movement_cache.header.placements = movement_cache.placements.len();
+    movement_cache.header.breakable_placement_ids =
+        serde_json::from_value(movement_ids.clone()).unwrap();
+    let contacts =
+        crate::contact_world::ContactWorld::from_movement_cache(movement_cache, &BTreeSet::new())
+            .unwrap();
     let rays = Arc::new(CollisionScene::expanded_rays(&cache, &BTreeSet::new(), identity).unwrap());
     let sweeps = Arc::new(
         crate::contact_world::ContactWorld::from_expanded_ray_cache(
@@ -4536,7 +4576,24 @@ fn hitscan_pierces_and_breaks_breakable_placement_then_clears_projectile_sweeps(
             .unwrap()
             .is_some()
     );
-    assert!(breakables.is_broken(0));
+    assert!(breakables.is_broken(placement));
+    let sweep = |x: f32, breaks| {
+        contacts
+            .scene_sweep_with_breakables(
+                crate::contact_gjk::sweep::MeshProbe {
+                    points: &[[0.0; 3]],
+                    start: [x, 1.0, 0.0],
+                    end: [x, 1.0, 5.0],
+                    radius: 0.05,
+                    category: MOVER_CATEGORY,
+                },
+                breaks,
+            )
+            .unwrap()
+    };
+    assert!(sweep(0.0, None).is_some());
+    assert!(sweep(0.0, Some(&breakables)).is_none());
+    assert!(sweep(5.0, Some(&breakables)).is_some());
     assert!(
         queries
             .projectile_wall([0.0, 1.0, 0.0], [0.0, 0.0, 1.0], 5.0, 0.0)
@@ -4546,7 +4603,7 @@ fn hitscan_pierces_and_breaks_breakable_placement_then_clears_projectile_sweeps(
 
     // Reset breakable state, then verify hitscan pierces the intact panel, hits the bot, and breaks it.
     breakables.clear();
-    assert!(!breakables.is_broken(0));
+    assert!(!breakables.is_broken(placement));
     let shot = PosedHitscan {
         source: owner.entity,
         origin: [0.0, 1.0, 0.0],
@@ -4579,7 +4636,7 @@ fn hitscan_pierces_and_breaks_breakable_placement_then_clears_projectile_sweeps(
         )
         .unwrap();
     assert!(hit.is_some());
-    assert!(breakables.is_broken(0));
+    assert!(breakables.is_broken(placement));
     assert_eq!(room.body_healths().unwrap()[&bot_entity], 180.0);
 }
 
@@ -5495,28 +5552,11 @@ fn retail_104319_practice_range_barriers_health_packs_target_and_breakables() {
 
     let (graphs, codecs) = scene.practice_presentation().unwrap();
     let encoder = crate::script_snapshot_wire::SnapshotEncoder::new(graphs, codecs);
-    for (idx, &placeable) in scene.practice_health_packs().iter().enumerate() {
-        let mega = idx % 2 == 0;
-        let ready = crate::game_combat::HealthPackVisual {
-            mega,
-            ready: true,
-            picker: 0,
-            generation: 1,
-            cooldown_secs: if mega { 15.0 } else { 10.0 },
-            remaining_ms: 0,
-        };
-        let snap = crate::pvp_mode::presentation::health_pack(graphs, placeable, ready).unwrap();
-        assert!(encoder.full(&snap).unwrap().bit_len() > 0);
-        let cd_vis = crate::game_combat::HealthPackVisual {
-            mega,
-            ready: false,
-            picker: 0xa000_0100,
-            generation: 1,
-            cooldown_secs: if mega { 15.0 } else { 10.0 },
-            remaining_ms: if mega { 15000 } else { 10000 },
-        };
-        let cd = crate::pvp_mode::presentation::health_pack(graphs, placeable, cd_vis).unwrap();
-        assert!(encoder.full(&cd).unwrap().bit_len() > 0);
+    for snapshot in scene.simulation().placed_pickup_snapshots() {
+        let projected = encoder
+            .project(snapshot, crate::script_snapshot_wire::View::Observer)
+            .unwrap();
+        assert!(encoder.full(&projected).unwrap().bit_len() > 0);
     }
     let console =
         crate::pvp_mode::presentation::practice_target_console(graphs, 267, None, 0, false)

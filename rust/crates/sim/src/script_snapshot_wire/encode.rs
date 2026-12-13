@@ -313,6 +313,38 @@ impl<'a> SnapshotEncoder<'a> {
             .map(Some)
     }
 
+    /// Advance a reliable mounted baseline using VM actions in dispatch order.
+    pub(crate) fn mounted_vm_delta(
+        &self,
+        base: &ProjectedSnapshot,
+        current: &mut ProjectedSnapshot,
+        stamp: u32,
+        actions: &[(u16, u16)],
+    ) -> Result<Option<BitWriter>, SnapshotError> {
+        let known = base.instances.keys().copied().collect();
+        let touched = BTreeSet::new();
+        let mut delta = self.differences(base, current, &touched, &known)?;
+        let action = apply_callout(base, current, &touched, stamp, &mut delta);
+        delta.mounted_actions.extend(
+            actions
+                .iter()
+                .map(|&(instance, position)| (stamp, instance, position)),
+        );
+        if delta.keys.is_empty() && actions.is_empty() {
+            return Ok(None);
+        }
+        let mut delivered = current.clone();
+        delivered.callout = base.callout;
+        if let Some(action) = action {
+            delivered.callout = action.callout.serial;
+            delta.seed_callout(current, &mut delivered, action);
+        }
+        delivered.callouts.clear();
+        let frame = self.delta_frame(current, &delta, DeltaKind::Observer { resend: true }, 16)?;
+        *current = delivered;
+        Ok(Some(frame))
+    }
+
     pub fn post_match_delta(
         &self,
         previous: Option<&ProjectedSnapshot>,
@@ -475,10 +507,7 @@ impl<'a> SnapshotEncoder<'a> {
                 inst.revision = 0;
             }
         }
-        if let Some(action) = baseline.callouts.last() {
-            baseline.callout = baseline.callout.max(action.callout.serial);
-        }
-        baseline.callouts.clear();
+        baseline.skip_past_actions();
         let chunk = stream.full(&payload, baseline)?;
         #[cfg(any(test, feature = "test-support"))]
         let chunk = {

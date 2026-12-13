@@ -266,6 +266,11 @@ pub enum EquippedCosmetic {
 }
 
 pub trait Context {
+    /// Connection's playing team, -1 for no playing team, or None without a viewer context.
+    fn viewer_team(&mut self) -> Option<i8> {
+        None
+    }
+
     /// Record an unresolved native config expression handled via `UnknownsPolicy::Tolerate`.
     fn note_tolerated_config(&mut self, _class: &str) {}
 
@@ -330,6 +335,17 @@ pub trait Context {
     /// A position read by an authored room operand.
     fn authored_position(&mut self, entity: u32) -> Option<[f64; 3]> {
         self.position(entity)
+    }
+
+    /// World-space position of a named attachment on the current body.
+    fn body_hardpoint_position(&mut self, _entity: u32, _hardpoint: u64) -> Option<[f64; 3]> {
+        None
+    }
+
+    /// Point membership in the authored AREA attached to a placement.
+    /// `None` means the placement's geometry is unavailable.
+    fn point_in_placement_area(&mut self, _area: u32, _point: [f64; 3]) -> Option<bool> {
+        None
     }
 
     /// A forward vector read by an authored room operand.
@@ -412,11 +428,26 @@ pub trait Context {
         None
     }
 
+    /// Ordered live matches. An unavailable inventory is distinct from an empty one.
+    fn live_tag_targets(&mut self, _tag: u64) -> Option<Vec<u32>> {
+        None
+    }
+
     fn static_target(&mut self, _tag: u64) -> Option<u32> {
         None
     }
 
     fn random_u64(&mut self) -> Option<u64> {
+        None
+    }
+
+    /// Base index of the host's fixed random sequence, when available.
+    fn fixed_random_index(&mut self) -> Option<i64> {
+        None
+    }
+
+    /// Read an indexed sample in the inclusive bounds without advancing a stream.
+    fn fixed_random(&mut self, _index: i64, _low: i32, _high: i32) -> Option<i32> {
         None
     }
 
@@ -519,12 +550,27 @@ pub trait Context {
         None
     }
 
+    /// Whether a playing seat has loaded. Spectators do not count.
+    fn has_loaded_players(&mut self) -> Option<bool> {
+        None
+    }
+
+    /// Loaded playing seats and capacity for the requested team.
+    fn team_slots(&mut self, _team: u8) -> Option<(usize, usize)> {
+        None
+    }
+
     fn team_members(&mut self, _team: u8) -> Option<u32> {
         None
     }
 
     fn ruleset(&mut self, _id: u32) -> Value {
         Value::Null
+    }
+
+    /// None means the host has no complete ruleset for this context.
+    fn ruleset_present(&mut self, _id: u32) -> Option<bool> {
+        None
     }
 
     /// A rule explicitly qualified by an entity. Only a host with its mode and
@@ -847,7 +893,7 @@ pub fn body_space_point(
     world.iter().all(|v| v.is_finite()).then_some(world)
 }
 
-fn first_scalar(mut value: &Value) -> Option<&Value> {
+pub(crate) fn first_scalar(mut value: &Value) -> Option<&Value> {
     while let Value::Array(items) = value {
         value = items.first()?;
     }

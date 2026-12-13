@@ -1,4 +1,5 @@
 use super::*;
+use crate::script_init::PhysicsExplosion;
 
 impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
     #[inline(never)]
@@ -178,31 +179,53 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         if self.world.has_dynamic_map_rigid_bodies(site) == Some(false) {
             return Ok(());
         }
+        // A missing dynamic operand must not turn into a hit at the origin
+        // or a radial push in place of a directed one.
+        let dynamic = self.world.admits_dynamic_physics_explosion(site);
         let center = match self.evaluate(id, node, field(&node.fields, "m_position"), None) {
-            Some(Value::Vector(v)) if v.iter().all(|c| c.is_finite()) => v,
-            Some(Value::Entity(e)) if script_expr::valid_entity(e) => {
-                self.world.position(e).unwrap_or([0.0; 3])
-            }
-            _ => self.world.position(site.entity).unwrap_or([0.0; 3]),
+            Some(Value::Vector(v)) if v.iter().all(|c| c.is_finite()) => Some(v),
+            Some(Value::Entity(e)) if script_expr::valid_entity(e) => self.world.position(e),
+            _ if dynamic => None,
+            _ => self.world.position(site.entity),
+        };
+        let center = match center {
+            Some(value) => value,
+            None if dynamic => return Ok(()),
+            None => [0.0; 3],
         };
         let radius = self
             .evaluate(id, node, field(&node.fields, "m_radius"), None)
             .and_then(pool_number)
-            .filter(|r| r.is_finite() && *r > 0.0)
-            .unwrap_or(4.0)
-            .clamp(0.25, 40.0);
-        let impulse = self
-            .evaluate(id, node, field(&node.fields, "m_65438EEB"), None)
-            .and_then(pool_number)
-            .filter(|v| v.is_finite())
-            .unwrap_or(0.0);
+            .filter(|r| r.is_finite() && *r > 0.0);
+        if dynamic && radius.is_none() {
+            return Ok(());
+        }
+        let radius = radius.unwrap_or(4.0).clamp(0.25, 40.0);
+        let mut scalar = |name| {
+            let raw = field(&node.fields, name);
+            self.evaluate(id, node, raw, None)
+                .and_then(pool_number)
+                .filter(|v| v.is_finite())
+                .or_else(|| (!dynamic || raw.is_null()).then_some(0.0))
+        };
+        let (Some(impulse), Some(strength)) = (scalar("m_65438EEB"), scalar("m_6EFD110C")) else {
+            return Ok(());
+        };
         let direction = match self.evaluate(id, node, field(&node.fields, "m_direction"), None) {
             Some(Value::Vector(v)) if v.iter().all(|c| c.is_finite()) => Some(v),
+            _ if dynamic && !field(&node.fields, "m_direction").is_null() => return Ok(()),
             _ => None,
         };
-        let _ = self
-            .world
-            .apply_physics_explosion(site, center, radius, impulse, direction);
+        let _ = self.world.apply_physics_explosion(
+            site,
+            PhysicsExplosion {
+                center,
+                radius,
+                direction,
+                strength,
+                impulse,
+            },
+        );
         Ok(())
     }
 

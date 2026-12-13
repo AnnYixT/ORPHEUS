@@ -15,10 +15,27 @@ pub enum PvpObjectiveRuntime {
 }
 
 impl PvpObjectiveRuntime {
+    pub(crate) fn room_barriers_mut(&mut self) -> &mut DynamicBarrierRegistry {
+        match self {
+            Self::Assault(round) => &mut round.barriers,
+            Self::Escort(round) => &mut round.barriers,
+            Self::Hybrid(round) => &mut round.escort.barriers,
+            Self::Control(round) => &mut round.barriers,
+        }
+    }
+
     pub(crate) fn escort_round(&self) -> Option<&EscortRound> {
         match self {
             Self::Escort(round) => Some(round),
             Self::Hybrid(round) => Some(&round.escort),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn escort_round_mut(&mut self) -> Option<&mut EscortRound> {
+        match self {
+            Self::Escort(round) => Some(round),
+            Self::Hybrid(round) => Some(&mut round.escort),
             _ => None,
         }
     }
@@ -170,8 +187,7 @@ impl PvpObjectiveRuntime {
             goals.sort_by_key(|goal| goal.stage);
             let stages: Vec<_> = goals
                 .into_iter()
-                .enumerate()
-                .map(|(stage, goal)| {
+                .map(|goal| {
                     let zone = |boxes: &[[f64; 10]]| {
                         ObbZone::new(
                             boxes
@@ -191,18 +207,6 @@ impl PvpObjectiveRuntime {
                             segments: 1,
                             ..capture_spec(goal, 120.0, 8.0)
                         },
-                        healing_rooms: std::array::from_fn(|team| {
-                            let rooms: Vec<_> = control
-                                .into_iter()
-                                .flat_map(|course| &course.healing_rooms)
-                                .filter(|room| {
-                                    room.stage == goal.stage.unwrap_or(stage)
-                                        && usize::from(room.team) == team
-                                })
-                                .flat_map(|room| room.boxes.iter().copied())
-                                .collect();
-                            (!rooms.is_empty()).then(|| zone(&rooms))
-                        }),
                     }
                 })
                 .collect();
@@ -460,6 +464,24 @@ impl PvpObjectiveRuntime {
         crate::script_wire::Variables::from([(1303, crate::script_wire::Value::Float(rem))])
     }
 
+    pub(crate) fn membership_objective(&self) -> crate::room_membership::ModeFacts {
+        use crate::room_membership::ModeFacts;
+        let attacking_team = super::FIRST_ATTACKING_TEAM;
+        let defending_team = super::FIRST_DEFENDING_TEAM;
+        match self {
+            Self::Control(round) => ModeFacts::Submap(round.stage()),
+            Self::Assault(round) => {
+                ModeFacts::Objective(round.stage, attacking_team, defending_team)
+            }
+            Self::Hybrid(round) => {
+                ModeFacts::Objective(round.room_stage(), attacking_team, defending_team)
+            }
+            Self::Escort(round) => {
+                ModeFacts::Objective(round.room_stage(), attacking_team, defending_team)
+            }
+        }
+    }
+
     pub fn mode_guid(&self) -> u64 {
         match self {
             Self::Assault(_) => MODE_ASSAULT,
@@ -494,19 +516,39 @@ impl PvpObjectiveRuntime {
         }
     }
 
-    pub fn in_healing_room(&self, team: u8, pos: [f64; 3]) -> bool {
-        match self {
-            Self::Control(round) => round.in_healing_room(team, pos),
-            _ => false,
-        }
-    }
-
     pub fn advance(&mut self, now: f64, actors: &[ActorSample]) {
         match self {
             Self::Assault(round) => round.advance(now, actors),
             Self::Escort(round) => round.advance(now, actors),
             Self::Hybrid(round) => round.advance(now, actors),
             Self::Control(round) => round.advance(now, actors),
+        }
+    }
+
+    pub(crate) fn advance_with_cart_sample<C, E>(
+        &mut self,
+        now: f64,
+        actors: &[ActorSample],
+        context: &mut C,
+        sample_cart: impl FnOnce(&mut C, &mut EscortRound, &[ActorSample]) -> Result<CartStep, E>,
+        resolve_arrival: impl FnMut(
+            &mut C,
+            &SplineTrack,
+            usize,
+            RailDrive,
+        ) -> Result<Option<WaypointArrival>, E>,
+    ) -> Result<(), E> {
+        match self {
+            Self::Escort(round) => {
+                round.advance_with_cart_sample(now, actors, context, sample_cart, resolve_arrival)
+            }
+            Self::Hybrid(round) => {
+                round.advance_with_cart_sample(now, actors, context, sample_cart, resolve_arrival)
+            }
+            _ => {
+                self.advance(now, actors);
+                Ok(())
+            }
         }
     }
 }
@@ -523,17 +565,8 @@ pub(super) fn positive_seconds(value: Option<f64>, fallback: f64) -> f64 {
 
 pub const CUE_SELECT_HERO: VoiceCue = VoiceCue::new(0x1B3, 0x0646);
 pub const CUE_PREPARE: [VoiceCue; 2] = [VoiceCue::new(0x168, 0x05DB), VoiceCue::new(0x167, 0x05DA)];
-pub const CUE_ATTACK_STARTS: [VoiceCue; 2] =
-    [VoiceCue::new(0x05D, 0x05F2), VoiceCue::new(0x06B, 0x05F1)];
-pub const CUE_PAYLOAD: [VoiceCue; 2] = [VoiceCue::new(0x19B, 0x0620), VoiceCue::new(0x194, 0x0619)];
-pub const CUE_OBJECTIVE_A: [VoiceCue; 2] =
-    [VoiceCue::new(0x17B, 0x05F8), VoiceCue::new(0x178, 0x05F5)];
-pub const CUE_OBJECTIVE_B: [VoiceCue; 2] =
-    [VoiceCue::new(0x17C, 0x05FA), VoiceCue::new(0x179, 0x05F6)];
 pub const CUE_POINT_A_TAKEN: [VoiceCue; 2] =
     [VoiceCue::new(0x061, 0x0613), VoiceCue::new(0x060, 0x060D)];
-pub const CUE_CHECKPOINT: VoiceCue = VoiceCue::new(0x198, 0x061D);
-pub const CUE_NEAR_FINISH: VoiceCue = VoiceCue::new(0x199, 0x061C);
 pub const CUE_OVERTIME: VoiceCue = VoiceCue::new(0x066, 0x0625);
 pub const CUE_RESULT: [VoiceCue; 2] = [VoiceCue::new(0x19F, 0x0628), VoiceCue::new(0x19E, 0x0627)];
 pub const CUE_MATCH_COMPLETE: VoiceCue = VoiceCue::new(0x6C2, 0x8B45);
@@ -608,7 +641,6 @@ pub struct AudioTimeline {
     pub stage: usize,
     pub overtime: bool,
     pub winner: Option<u8>,
-    pub near_finish: bool,
     pub control_wins: Option<[u8; 2]>,
     pub round_winner: Option<u8>,
 }
@@ -715,56 +747,29 @@ pub fn match_speech(
         }];
     }
 
-    let mut finish = Vec::new();
-    if current.near_finish && !prev.near_finish {
-        finish.push(CUE_NEAR_FINISH);
-    }
-
     if current.overtime && (!prev.overtime || prev.stage != current.stage) {
-        let mut out = vec![CUE_OVERTIME];
-        out.extend(finish);
-        return out;
+        return vec![CUE_OVERTIME];
     }
 
-    if current.phase == MatchPhase::Active
+    if mode == MODE_CONTROL
+        && current.phase == MatchPhase::Active
         && matches!(prev.phase, MatchPhase::Assemble | MatchPhase::Setup)
+        && !spectator
+        && current.stage == 0
     {
-        if spectator || current.stage > 0 {
-            return Vec::new();
-        }
-        if mode == MODE_CONTROL {
-            return vec![CUE_CONTROL_START];
-        }
-        let obj = if mode == MODE_ESCORT {
-            CUE_PAYLOAD[att]
-        } else {
-            CUE_OBJECTIVE_A[att]
-        };
-        return vec![CUE_ATTACK_STARTS[att], obj];
+        return vec![CUE_CONTROL_START];
     }
 
     if current.phase == MatchPhase::Active && prev.phase == MatchPhase::Active {
         if prev.stage < current.stage {
-            if mode == MODE_HYBRID && prev.stage == 0 {
-                return if spectator {
-                    Vec::new()
-                } else {
-                    vec![CUE_POINT_A_TAKEN[att], CUE_PAYLOAD[att]]
-                };
-            }
             if mode == MODE_ESCORT || mode == MODE_HYBRID {
-                let mut out = vec![CUE_CHECKPOINT];
-                out.extend(finish);
-                return out;
+                return Vec::new();
             }
             return if spectator {
                 Vec::new()
             } else {
-                vec![CUE_POINT_A_TAKEN[att], CUE_OBJECTIVE_B[att]]
+                vec![CUE_POINT_A_TAKEN[att]]
             };
-        }
-        if !finish.is_empty() {
-            return finish;
         }
         if !current.overtime && prev.stage == current.stage && current.seconds < prev.seconds {
             return round_clock_cue(current.seconds).into_iter().collect();

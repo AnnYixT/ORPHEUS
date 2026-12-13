@@ -146,7 +146,7 @@ fn room_cues_reach_only_selected_live_player_generations() {
     assert!(room.take_player_cues().is_empty());
 }
 
-fn request_frame(bodies: &[(u32, bool, bool)]) -> RoomSpatialFrame {
+pub(in crate::game_combat) fn request_frame(bodies: &[(u32, bool, bool)]) -> RoomSpatialFrame {
     let mut world = bevy_ecs::world::World::new();
     let mut target = |candidate_index, health, messages| RoomScriptTarget {
         entity: world.spawn_empty().id(),
@@ -187,6 +187,8 @@ fn request_frame(bodies: &[(u32, bool, bool)]) -> RoomSpatialFrame {
         player_wires: HashMap::new(),
         ground: Arc::new(fixture_ground()),
         breakables: None,
+        sight_breakables: None,
+        sight_receivers: Vec::new(),
         actor_voice: None,
         map_guid: None,
         retired: Arc::default(),
@@ -272,7 +274,7 @@ fn room_script_broadcast_is_ordered_and_atomic_at_capacity() {
             let requests = outbox.take();
             assert!(requests[..queued].iter().all(|request| {
                 request.wire == case.cue_only_listener
-                    && matches!(request.effect, ScriptEffect::Health(_))
+                    && matches!(request.effect, ScriptEffect::Health(..))
             }));
             let delivered: Vec<_> = requests[queued..]
                 .iter()

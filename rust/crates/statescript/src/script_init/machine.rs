@@ -1,7 +1,7 @@
 //! Internal StateScript machine storage, queues, stacks, and variable links.
 
 use std::{
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -341,6 +341,12 @@ pub fn component_random_at(entity: u32, frame: u32, draw: u64) -> u64 {
     next_sample(component_seed(entity, frame).wrapping_add(draw.wrapping_mul(SPLITMIX_STEP)))
 }
 
+#[derive(Clone)]
+pub(super) struct RoomSubscription {
+    pub(super) sources: Vec<(super::Site, u64)>,
+    pub(super) defaults: Vec<(VarKey, Value)>,
+}
+
 pub(super) struct Machine {
     pub(super) public_schemas: bool,
     /// The reference component policy (runtime.py `Component.strict`).
@@ -354,6 +360,8 @@ pub(super) struct Machine {
     pub(super) snapshot: Snapshot,
     pub(super) snapshot_dirty: bool,
     pub(super) registered: IndexMap<StateKey, RegisteredState>,
+    pub(super) room_subscriptions: BTreeMap<StateKey, RoomSubscription>,
+    pub(super) node_scopes: BTreeMap<u16, Arc<BTreeSet<u16>>>,
     pub(super) queues: Timeline<Event>,
     pub(super) watchers: BTreeMap<VarKey, Vec<StateKey>>,
     pub(super) state_watches: BTreeMap<StateKey, Vec<VarKey>>,
@@ -405,6 +413,8 @@ impl Clone for Machine {
             snapshot: self.snapshot.clone(),
             snapshot_dirty: self.snapshot_dirty,
             registered: self.registered.clone(),
+            room_subscriptions: self.room_subscriptions.clone(),
+            node_scopes: self.node_scopes.clone(),
             queues: self.queues.clone(),
             watchers: self.watchers.clone(),
             state_watches: self.state_watches.clone(),
@@ -504,6 +514,8 @@ impl Machine {
             snapshot_dirty: true,
             queues: Timeline::new(MAX_PENDING_EVENTS),
             registered: IndexMap::new(),
+            room_subscriptions: BTreeMap::new(),
+            node_scopes: BTreeMap::new(),
             watchers: BTreeMap::new(),
             state_watches: BTreeMap::new(),
             foreign_watchers: BTreeMap::new(),
@@ -857,6 +869,15 @@ impl Machine {
                     }
                 })
             {
+                // A receiver outside this instance's scope cannot consume a
+                // delivery or count as a successful local route.
+                if self
+                    .node_scopes
+                    .get(&id)
+                    .is_some_and(|nodes| !nodes.contains(&node.pos))
+                {
+                    continue;
+                }
                 // Bound the temporary batch as well as the VM queue. No
                 // receiver gets a partial delivery on a capacity failure.
                 self.queues.reserve(entries.len() + 1)?;

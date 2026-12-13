@@ -156,6 +156,31 @@ pub trait OwnerBodyRuntime: Send + Sync {
         sender: u32,
         message: RoomMessage,
     ) -> Result<usize, InitFault>;
+    fn receive_authored_room_message(
+        &mut self,
+        sender: u32,
+        message: RoomMessage,
+        _emitted_ms: Option<u64>,
+    ) -> Result<usize, InitFault> {
+        self.receive_room_message(sender, message)
+    }
+    fn reconcile_room_membership(
+        &mut self,
+        _publications: &[crate::script_init::RoomPublication],
+        _frame: u32,
+        _healing_allowed: bool,
+    ) -> Result<(), InitFault> {
+        Ok(())
+    }
+    fn reconcile_mode_publications(
+        &mut self,
+        _publications: &[crate::script_init::RoomPublication],
+    ) -> Result<(), InitFault> {
+        Ok(())
+    }
+    fn has_room_membership(&self) -> bool {
+        false
+    }
     fn set_entity_variable(
         &mut self,
         _variable: u32,
@@ -458,6 +483,7 @@ pub struct WorldDelivery {
     started: Option<u32>,
     pub presentation_due: bool,
     controller: Stream,
+    mode_phase_frame: u32,
     controller_pending: Option<ControllerFrame<'static>>,
     controller_skins: bool,
     controller_allow_select: bool,
@@ -467,12 +493,10 @@ pub struct WorldDelivery {
     payload_mode_view: Option<ProjectedSnapshot>,
     objective_views: BTreeMap<u32, ObjectiveView>,
     objective_placements: BTreeMap<u32, bool>,
-    health_pack_ready: BTreeMap<u32, bool>,
     practice_target_picker_open: bool,
     practice_console_pos: Option<[f64; 3]>,
     payload_pose: Option<crate::world::Movement>,
     payload_cart_phase: Option<MatchPhase>,
-    payload_cart_finish_music: bool,
     payload_progress_bound: bool,
     payload_viewer_team: Option<u8>,
     payload_refresh_rows: bool,
@@ -490,10 +514,13 @@ pub struct WorldDelivery {
     gate_team_sent: Option<i8>,
     select_open: bool,
     viewer_team: u8,
+    assembly_selection_reset: bool,
     assembly_choice: Option<u64>,
     assembly_confirmed: bool,
     refresh_selection: bool,
-    team_updates: HashMap<u32, (u64, bool)>,
+    picker: Option<crate::scene_assets::AssemblyPicker>,
+    team_controller_refresh: Option<delivery::TeamControllerRefresh>,
+    team_updates: HashMap<u32, delivery::TeamUpdate>,
     pub body: Option<Body>,
     bound: Option<BodyId>,
     generation: u64,

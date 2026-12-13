@@ -12,6 +12,7 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         node: &Node,
         kind: StateKind,
         depth: usize,
+        start_subgraph: bool,
         wave_bonus: bool,
         button_lock: Option<(u8, Option<NonZeroU32>)>,
         movement_scale: Option<(f64, Option<NonZeroU32>)>,
@@ -92,6 +93,7 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                 self.tick_constant_accel(key, node, 16)?;
                 self.register_tick(key, self.machine.now_ms);
             }
+            StateKind::RailDrive => self.refresh_rail_speed(key, node),
             StateKind::WallClimb => {
                 self.tick_wall_climb(key, node, 16)?;
                 self.register_tick(key, self.machine.now_ms);
@@ -543,7 +545,9 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             }
         }
         self.follow(id, node, "m_onBeginPlug", Some(key), depth)?;
-        self.follow(id, node, "m_subgraphPlug", Some(key), depth)?;
+        if start_subgraph {
+            self.follow(id, node, "m_subgraphPlug", Some(key), depth)?;
+        }
         if matches!(kind, StateKind::GenericTrackedTargets)
             && !self.should_try_tracked_targets_transition(key, node)
         {

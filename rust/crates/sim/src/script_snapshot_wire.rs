@@ -135,6 +135,29 @@ impl FrozenVolley {
 }
 
 impl ProjectedSnapshot {
+    pub(crate) fn preserve_pulse_delivery(&mut self, id: u16, previous: Option<&Self>) {
+        let Some(instance) = self.instances.get_mut(&id) else {
+            return;
+        };
+        for (&raw, state) in &mut Arc::make_mut(instance).states {
+            if let Some(prior) = previous
+                .and_then(|view| view.state_payload(id, raw))
+                .filter(|prior| prior.get("count") == state.payload.get("count"))
+            {
+                state.payload.clone_from(prior);
+            } else if previous.is_none() {
+                state.payload.insert("fresh".into(), Value::Bool(false));
+            }
+        }
+    }
+
+    pub(crate) fn skip_past_actions(&mut self) {
+        if let Some(action) = self.callouts.last() {
+            self.callout = self.callout.max(action.callout.serial);
+        }
+        self.callouts.clear();
+    }
+
     pub(crate) fn scene(entity: u32, values: Variables) -> Self {
         Self {
             entity,
@@ -567,6 +590,16 @@ impl ProjectedSnapshot {
                 .collect(),
         )
     }
+}
+
+pub(crate) fn client_pulse_payload(count: u8, fresh_at: Option<u64>, now_ms: u64) -> StatePayload {
+    StatePayload::from([
+        ("count".into(), Value::Integer(i64::from(count))),
+        (
+            "fresh".into(),
+            Value::Bool(fresh_at.is_some_and(|at| now_ms.saturating_sub(at) <= 500)),
+        ),
+    ])
 }
 
 #[derive(Clone, Debug)]

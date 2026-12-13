@@ -115,6 +115,8 @@ impl MovingPlatformSpec {
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HealthPackSpec {
+    #[serde(skip)]
+    pub(crate) placeable: Option<u32>,
     pub position: [f64; 3],
     #[serde(default)]
     pub mega: bool,
@@ -123,15 +125,6 @@ pub struct HealthPackSpec {
 impl HealthPackSpec {
     pub fn valid(&self) -> bool {
         self.position.into_iter().all(f64::is_finite)
-    }
-
-    pub fn heal_amount(&self) -> f64 {
-        if self.mega { 250.0 } else { 75.0 }
-    }
-
-    pub fn respawn_ticks(&self, hacked: bool) -> u32 {
-        let base = if self.mega { 62 * 15 } else { 62 * 10 };
-        if hacked { base / 4 } else { base }
     }
 }
 

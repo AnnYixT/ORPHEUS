@@ -11,6 +11,89 @@ mod direction_limits;
 mod entity_ray_cast;
 
 #[test]
+fn placement_area_accepts_the_authored_hardpoint_position() {
+    struct Area {
+        entity: u32,
+        point: [f64; 3],
+        contained: Option<bool>,
+        hardpoint_available: bool,
+    }
+
+    impl Context for Area {
+        fn owner(&mut self) -> Value {
+            Value::Entity(self.entity)
+        }
+
+        fn position(&mut self, entity: u32) -> Option<[f64; 3]> {
+            assert_eq!(entity, self.entity);
+            Some([20.0, 0.0, 0.0])
+        }
+
+        fn body_hardpoint_position(&mut self, entity: u32, hardpoint: u64) -> Option<[f64; 3]> {
+            assert_eq!(entity, self.entity);
+            assert_eq!(hardpoint, 0x0dc0_0000_0000_0004);
+            if !self.hardpoint_available {
+                return None;
+            }
+            Some(self.point)
+        }
+
+        fn point_in_placement_area(&mut self, area: u32, point: [f64; 3]) -> Option<bool> {
+            assert_eq!(area, self.entity);
+            assert_eq!(point, self.point);
+            self.contained
+        }
+    }
+
+    let fixture: Json = serde_json::from_str(include_str!(
+        "../../../../../fixtures/behavior/statescript-placement-area-v1.json"
+    ))
+    .unwrap();
+    let fixture = &fixture["input"]["attachment"];
+    let entity = u32::try_from(fixture["area_entity"].as_u64().unwrap()).unwrap();
+    let config = json!({
+        "$": "STU_73E1C5F0",
+        "m_entity": {"$": "STU_B5A0CAF0"},
+        "m_A8D12F28": {
+            "$": "STU_FC99C77E",
+            "m_hardPoint": {"$":"STUConfigVarHardPoint","m_hardPoint":"0x0DC0000000000004"},
+            "m_entity": {"$": "STU_B5A0CAF0"}
+        }
+    });
+    for case in fixture["cases"].as_array().unwrap() {
+        let point = std::array::from_fn(|axis| case["point"][axis].as_f64().unwrap());
+        let contained = case["contained"].as_bool();
+        let expected = contained
+            .map(Value::Bool)
+            .ok_or_else(|| EvalError::UnsupportedConfig("STU_73E1C5F0".into()));
+        assert_eq!(
+            evaluate(
+                &config,
+                &mut Area {
+                    entity,
+                    point,
+                    contained,
+                    hardpoint_available: true,
+                }
+            ),
+            expected
+        );
+    }
+    assert_eq!(
+        evaluate(
+            &config,
+            &mut Area {
+                entity,
+                point: [2.0, 1.0, 0.0],
+                contained: None,
+                hardpoint_available: false,
+            }
+        ),
+        Ok(Value::Bool(false))
+    );
+}
+
+#[test]
 fn charge_cone_atan2_uses_y_then_x_and_returns_degrees() {
     for (y, x, expected) in [(0.0, 1.0, 0.0), (1.0, 0.0, 90.0), (-1.0, 0.0, -90.0)] {
         let config = expression(json!([6, 0, 6, 1, 49, 0]), &[], &[y, x], &[]);
@@ -1976,6 +2059,47 @@ fn entity_filter_distinguishes_rejection_from_unavailable_facts() {
     let mut config = entity_filter(0);
     config["m_filter"]["m_84065FD1"] = json!(0);
     assert_eq!(evaluate(&config, &mut world), Ok(Value::Bool(true)));
+}
+
+#[test]
+fn dynamic_entity_presence_requires_a_live_world_answer() {
+    struct Host {
+        subject: Value,
+        exists: Option<bool>,
+    }
+    impl Context for Host {
+        fn variable(&mut self, _: Variable) -> Value {
+            self.subject.clone()
+        }
+
+        fn entity_exists(&mut self, entity: u32) -> Option<bool> {
+            assert_eq!(self.subject, Value::Entity(entity));
+            assert_ne!(entity, 0);
+            self.exists
+        }
+    }
+
+    let fixture: Json = serde_json::from_str(include_str!(
+        "../../../../../fixtures/behavior/statescript-entity-presence-v1.json"
+    ))
+    .unwrap();
+    let config = json!({
+        "$":"STU_E68F6FB0",
+        "m_entity":{"$":"STUConfigVarDynamic","m_identifier":41,"m_60DB8F99":0}
+    });
+    for case in fixture["cases"].as_array().unwrap() {
+        let mut host = Host {
+            subject: case["subject"]
+                .as_u64()
+                .map_or(Value::Null, |v| Value::Entity(v as u32)),
+            exists: case["exists"].as_bool(),
+        };
+        let expected = case["expected"]
+            .as_bool()
+            .map(Value::Bool)
+            .ok_or_else(|| EvalError::UnsupportedConfig("STU_E68F6FB0".into()));
+        assert_eq!(evaluate(&config, &mut host), expected, "{case}");
+    }
 }
 
 #[test]
@@ -4642,4 +4766,53 @@ fn play_script_single_element_array_vectors_work_in_arithmetic_and_negation() {
         evaluate(&negated, &mut ArrayVars),
         Ok(Value::Vector([-0.0, -0.0, 1.0]))
     );
+}
+
+#[test]
+#[ignore = "requires an authorized 104319 graph pack in ORPHEUS_RUNTIME_DIR"]
+fn authored_duration_checks_membership_before_reading_the_time_rule() {
+    struct Selected {
+        member: Option<bool>,
+        duration: Value,
+        reads: usize,
+    }
+    impl Context for Selected {
+        fn ruleset_present(&mut self, id: u32) -> Option<bool> {
+            assert_eq!(id, 2548);
+            self.member
+        }
+        fn ruleset(&mut self, id: u32) -> Value {
+            assert_eq!(id, 11024);
+            self.reads += 1;
+            self.duration.clone()
+        }
+    }
+
+    let dir = PathBuf::from(std::env::var_os("ORPHEUS_RUNTIME_DIR").unwrap());
+    let graphs = GraphStore::load(dir.join("data/game_graphs_174.json.gz")).unwrap();
+    let mode = 0x0230_0000_0000_0020;
+    let graph = graphs.mode_scripts(mode).unwrap().graph.unwrap();
+    let init = graphs.graph(graph).unwrap().by_rid(287).unwrap();
+    let assignment = &init.fields["m_143D4C5B"][0];
+    assert_eq!(assignment["m_out_Var"]["m_identifier"], 9265);
+    let value = &assignment["m_value"];
+    let mut selected = Selected {
+        member: Some(graphs.mode_ruleset_value(mode, 0, 2548).is_some()),
+        duration: graphs.mode_ruleset_value(mode, 0, 11024).unwrap(),
+        reads: 0,
+    };
+    assert_eq!(selected.member, Some(false));
+    assert_eq!(selected.duration, Value::Integer(240));
+    assert_eq!(evaluate(value, &mut selected), Ok(Value::Integer(240)));
+    assert_eq!(selected.reads, 1);
+
+    // Override membership alone. Neither branch may read a dormant operand.
+    selected.member = Some(true);
+    assert_eq!(evaluate(value, &mut selected), Ok(Value::Float(360.0)));
+    selected.member = None;
+    assert_eq!(
+        evaluate(value, &mut selected),
+        Err(EvalError::UnsupportedConfig("STU_BEDA850F".into()))
+    );
+    assert_eq!(selected.reads, 1);
 }

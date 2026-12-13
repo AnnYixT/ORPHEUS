@@ -61,6 +61,10 @@ impl<'a> BotQueries<'a> {
         self
     }
 
+    pub(crate) fn ground_triangles(&self) -> &TriangleIndex {
+        self.ground.triangles()
+    }
+
     pub fn free_for_all(&self) -> bool {
         self.free_for_all
     }

@@ -1032,16 +1032,10 @@ fn extract_wrapper_stun_seconds(
                 return None;
             }
             let vars = self.graphs.mode_variables(self.mode)?;
-            Some(match vars.get(&id).copied() {
-                Some(crate::script_graph::ModeValue::Bool(v)) => crate::script_wire::Value::Bool(v),
-                Some(crate::script_graph::ModeValue::Integer(v)) => {
-                    crate::script_wire::Value::Integer(v)
-                }
-                Some(crate::script_graph::ModeValue::Asset(v)) => {
-                    crate::script_wire::Value::Asset(v)
-                }
-                None => crate::script_wire::Value::Bool(false),
-            })
+            Some(vars.get(&id).copied().map_or(
+                crate::script_wire::Value::Bool(false),
+                crate::script_wire::Value::from,
+            ))
         }
     }
 

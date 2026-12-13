@@ -7,6 +7,16 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         key: StateKey,
         depth: usize,
     ) -> Result<(), InitFault> {
+        self.begin_with_subgraph(key, depth, true)
+    }
+
+    #[inline(never)]
+    pub(in crate::script_init) fn begin_with_subgraph(
+        &mut self,
+        key: StateKey,
+        depth: usize,
+        start_subgraph: bool,
+    ) -> Result<(), InitFault> {
         let id = key.instance;
         let Some(node) = self.graph(id).state(usize::from(key.raw)) else {
             self.report(
@@ -97,6 +107,7 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             node,
             kind,
             depth,
+            start_subgraph,
             wave_bonus,
             button_lock,
             movement_scale,
@@ -236,6 +247,9 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                 }
                 StateKind::Plain
             }
+            "STU_49FE0019" if self.world.admits_rail_speed(self.site(id, node)) => {
+                StateKind::RailDrive
+            }
             // These client presentation states use the base state lifecycle on the server.
             "STUStatescriptState"
             | "STU_0C3A5D53"
@@ -313,7 +327,11 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             }
             "STU_33A46033" => {
                 let site = self.site(id, node);
-                if let Some(entry) = registered_state(self.graph(id), node) {
+                if let Some(entry) = crate::script_init::shapes::registered_state_for_subject(
+                    self.graph(id),
+                    node,
+                    self.world.is_live_rigid_subject(site),
+                ) {
                     if entry.suppresses_model
                         && (self.machine.snapshot.instances[&id].is_server_only()
                             || !self.world.supports_static_model_protection(site))
@@ -493,7 +511,8 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                 if registration.shape(
                     static_target_operand(node).is_some()
                         || participant_filter(node).is_some()
-                        || excluded_target_tags(node).is_some(),
+                        || excluded_target_tags(node).is_some()
+                        || required_target_operands(node).is_some(),
                 ) =>
             {
                 StateKind::Plain
@@ -572,11 +591,13 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                 StateKind::Plain
             }
             "STUStatescriptStatePhysicsExplosion" => {
-                if generic_player && node.is_state() {
+                let site = self.site(id, node);
+                if node.is_state()
+                    && (generic_player || self.world.admits_dynamic_physics_explosion(site))
+                {
                     StateKind::PhysicsExplosion
                 } else if registration.shape(is_static_map_explosion(self.graph(id), node, key.raw))
                 {
-                    let site = self.site(id, node);
                     if self.world.has_dynamic_map_rigid_bodies(site) != Some(false) {
                         self.report(site, Issue::UnsupportedState(node.class.clone()));
                         return Some(None);
@@ -658,6 +679,22 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                         next_sample: self.machine.frame,
                     }
                 } else if registration.shape(
+                    node.tagged_placement_radius().is_some()
+                        || (node.radius_sight_profile().is_some()
+                            && self
+                                .world
+                                .admits_profiled_radius_targets(self.site(key.instance, node)))
+                        || (node.tracks_placed_actor_radius()
+                            && self
+                                .world
+                                .placed_radius_sample(
+                                    self.site(key.instance, node),
+                                    self.machine.now_ms,
+                                )
+                                .is_some()),
+                ) {
+                    StateKind::GenericTrackedTargets
+                } else if registration.shape(
                     node.contact_volume_bindings().is_some()
                         || (!generic_player
                             && !field(&node.fields, "m_1B89EA79").is_null()
@@ -733,6 +770,17 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                     return None;
                 }
             }
+            "STU_431F3FCC"
+                if registration.shape(
+                    node.field("m_A76A8CF6.m_A76A8CF6")
+                        .and_then(asset_guid)
+                        .is_some_and(|effect| {
+                            self.world.admits_target_status(self.site(id, node), effect)
+                        }),
+                ) =>
+            {
+                StateKind::TargetAura { effect: 0 }
+            }
             "STU_431F3FCC" => {
                 if node.server_only {
                     StateKind::Plain
@@ -798,7 +846,16 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                 }
                 StateKind::ProjectedSelfSend
             }
-            "STU_38EE1100" => StateKind::SendMessage,
+            "STU_38EE1100" => {
+                match sampled_room_publication(node, |topic| {
+                    self.world.samples_synchronized_room_publication(topic)
+                })
+                .filter(|_| self.world.samples_room_publications())
+                {
+                    Some(topic) => StateKind::PersistentSend(topic),
+                    None => StateKind::SendMessage,
+                }
+            }
             // The hook line's presentation attachment state (remote mirror;
             // the effect/hardpoint operands ride the ring): same no-server-
             // presentation behaviour as a plain cosmetic entity state, and
@@ -844,6 +901,9 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             "STU_BA2FCDEB" if node.is_state() => StateKind::SpawnSearch,
             "STU_5E805B5A" if node.is_state() => StateKind::RecentInput,
             "STU_0A6BE10E" if living_body_array_shape(node) => StateKind::LivingBodyArray,
+            "STU_0A6BE10E" if node.is_state() && self.world.samples_room_publications() => {
+                StateKind::FilterArray
+            }
             "STU_0A6BE10E" if node.is_state() => StateKind::Plain,
             "STUStatescriptStateWeaponVolley" => StateKind::WeaponVolley {
                 volleys: 1,

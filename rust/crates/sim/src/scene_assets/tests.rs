@@ -1,10 +1,19 @@
 use super::*;
 
+mod fixed_scene_collision;
+
 mod actor_startup;
 mod junkenstein;
+mod loading_sample;
+mod map_fracture;
 mod mode_presentation;
+mod payload_rider;
+mod placed_voice;
 #[cfg(feature = "inspector")]
 mod script_coverage;
+mod spawn_room_placements;
+mod tagged_placement_targets;
+mod tagged_scene_pose;
 
 #[test]
 fn weapon_queries_preserve_openings_in_the_prepared_combat_geometry() {
@@ -258,6 +267,7 @@ fn practice_only_omits_owner_runtime_when_all_owner_content_is_absent() {
             collision: PathBuf::new(),
             trace_contacts: false,
             shared: Arc::new(SharedSceneAssets {
+                maps: Default::default(),
                 environment: EnvironmentCatalog::default(),
                 status_scripts: crate::status_catalog::StatusScriptsCatalog::empty_shared(),
                 junkenstein_map_world: PathBuf::new(),
@@ -2045,7 +2055,8 @@ fn prepared_practice_railings_block_player_mover() {
         .iter()
         .enumerate()
         .filter_map(|(idx, shape)| {
-            let placement = shape.breakable_placement()?;
+            shape.breakable_placement()?;
+            let placement = shape.placement()?;
             let p = cache.placements[placement];
             let bounds = shape.fat_bounds()?;
             Some((

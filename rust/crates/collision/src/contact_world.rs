@@ -89,13 +89,14 @@ impl StaticGeometry {
     }
 }
 
+#[derive(Clone)]
 pub struct StaticShape {
     geometry: StaticGeometry,
     frame: Option<ContactFrame>,
     matrix: Option<CastFrame>,
     fat: Option<ContactBounds>,
     placement: Option<usize>,
-    breakable: bool,
+    breakable_placement: Option<usize>,
 }
 
 impl StaticShape {
@@ -128,13 +129,13 @@ impl StaticShape {
             matrix,
             fat,
             placement: None,
-            breakable: false,
+            breakable_placement: None,
         })
     }
 
-    pub fn with_breakable_placement(mut self, placement: usize, breakable: bool) -> Self {
+    fn with_placement(mut self, placement: usize, breakable: Option<u32>) -> Self {
         self.placement = Some(placement);
-        self.breakable = breakable;
+        self.breakable_placement = breakable.map(|id| id as usize);
         self
     }
 
@@ -143,7 +144,7 @@ impl StaticShape {
     }
 
     pub fn breakable_placement(&self) -> Option<usize> {
-        self.breakable.then_some(self.placement).flatten()
+        self.breakable_placement
     }
 
     pub fn geometry(&self) -> &StaticGeometry {
@@ -306,6 +307,10 @@ impl ContactWorld {
         self.base.as_ref().map_or(0, |base| base.shape_count())
     }
 
+    pub fn is_layer_shape(&self, id: u32) -> bool {
+        self.base.is_some() && (self.layer_start()..self.shape_count()).contains(&(id as usize))
+    }
+
     fn shape_count(&self) -> usize {
         self.layer_start() + self.shapes.len()
     }
@@ -379,10 +384,13 @@ impl ContactWorld {
                         expanded_rays,
                     )?),
                 };
-                let breakable = cache.header.is_breakable_shape(placement.model, slot);
+                let breakable =
+                    cache
+                        .header
+                        .breakable_placement(placement_index, placement.model, slot);
                 shapes.push(
                     StaticShape::new(geometry.clone(), Some(frame))?
-                        .with_breakable_placement(placement_index, breakable),
+                        .with_placement(placement_index, breakable),
                 );
             }
         }
@@ -421,6 +429,21 @@ impl ContactWorld {
         high: [f64; 3],
         breakables: Option<&BreakableState>,
     ) -> Vec<u32> {
+        let found = self.query_local_precise(low, high, breakables);
+        if let Some(base) = &self.base {
+            let mut both = base.query_precise(low, high, breakables);
+            both.extend(found);
+            return both;
+        }
+        found
+    }
+
+    fn query_local_precise(
+        &self,
+        low: [f64; 3],
+        high: [f64; 3],
+        breakables: Option<&BreakableState>,
+    ) -> Vec<u32> {
         if !valid_box(low, high) {
             return Vec::new();
         }
@@ -442,12 +465,8 @@ impl ContactWorld {
             }
         });
         found.sort_unstable();
-        if let Some(base) = &self.base {
-            let mut both = base.query_precise(low, high, breakables);
-            let offset = self.layer_start() as u32;
-            both.extend(found.into_iter().map(|id| id + offset));
-            return both;
-        }
+        let offset = self.layer_start() as u32;
+        found.iter_mut().for_each(|id| *id += offset);
         found
     }
 
@@ -462,7 +481,16 @@ impl ContactWorld {
         probe: MeshProbe<'_>,
         breakables: Option<&BreakableState>,
     ) -> Result<Option<WorldHit>, PointSetSize> {
-        self.sweep_with_skin(probe, SKIN, breakables)
+        self.sweep_with_skin(probe, SKIN, breakables, false)
+    }
+
+    /// Sweep only the current room layer. Map geometry is queried separately.
+    pub fn scene_layer_sweep(
+        &self,
+        probe: MeshProbe<'_>,
+        breakables: Option<&BreakableState>,
+    ) -> Result<Option<WorldHit>, PointSetSize> {
+        self.sweep_with_skin(probe, SKIN, breakables, true)
     }
 
     /// Sweep weapon geometry using its authored radius in place of movement padding.
@@ -476,7 +504,7 @@ impl ContactWorld {
         probe: MeshProbe<'_>,
         breakables: Option<&BreakableState>,
     ) -> Result<Option<WorldHit>, PointSetSize> {
-        self.sweep_with_skin(probe, 0.0, breakables)
+        self.sweep_with_skin(probe, 0.0, breakables, false)
     }
 
     fn sweep_with_skin(
@@ -484,9 +512,13 @@ impl ContactWorld {
         probe: MeshProbe<'_>,
         skin: f32,
         breakables: Option<&BreakableState>,
+        layer_only: bool,
     ) -> Result<Option<WorldHit>, PointSetSize> {
         if probe.points.is_empty() || probe.points.len() > usize::from(u8::MAX) {
             return Err(PointSetSize);
+        }
+        if layer_only && (self.base.is_none() || self.shapes.is_empty()) {
+            return Ok(None);
         }
         let translation = sub(probe.end, probe.start);
         let extent = probe
@@ -511,7 +543,12 @@ impl ContactWorld {
         };
         let mut nearest = None;
         let mut max_fraction = 1.0;
-        for id in self.query_precise(low, high, breakables) {
+        let candidates = if layer_only {
+            self.query_local_precise(low, high, breakables)
+        } else {
+            self.query_precise(low, high, breakables)
+        };
+        for id in candidates {
             let shape = self.shape(id).expect("shape from this world's query");
             if !crate::surface_mask::matches_category_mask(shape.geometry.mask(), probe.category) {
                 continue;

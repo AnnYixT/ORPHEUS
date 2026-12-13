@@ -173,10 +173,12 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                             state.kind,
                             StateKind::BooleanSwitch(_)
                                 | StateKind::Switch { .. }
+                                | StateKind::Stack { .. }
                                 | StateKind::Watch
                                 | StateKind::AiBehavior { .. }
                                 | StateKind::ExplosionContact
                                 | StateKind::MovementMod
+                                | StateKind::RailDrive
                                 | StateKind::LogicalButton { .. }
                         )
                 })

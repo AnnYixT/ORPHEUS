@@ -26,7 +26,7 @@ use crate::{
     script_expr::to_float,
     script_init::{
         Component, HostEvent, HostHealthContext, InitFault, MoveToKey, ReportedShot, RoomMessage,
-        ScriptedMotion, Snapshot,
+        RoomPublication, ScriptedMotion, Snapshot,
     },
     script_runtime::FRAME_MS,
     script_snapshot_wire::{ProjectedSnapshot, SnapshotEncoder, View},
@@ -36,8 +36,12 @@ use crate::{
     world::Component as EntityComponent,
 };
 
+#[cfg(test)]
+mod body_publications_tests;
+
 pub struct PlayerBodyRuntime {
     pub(super) component: Component,
+    pub(super) room_membership: Option<crate::room_membership::BodyMembership>,
     pub(super) ecs: bevy_ecs::world::World,
     pub(super) subject: bevy_ecs::entity::Entity,
     pub(super) codecs: Arc<CodecTable>,
@@ -216,11 +220,6 @@ impl PlayerBodyRuntime {
         }
     }
 
-    #[cfg(test)]
-    pub(super) fn script_world(&mut self) -> crate::room_script_world::RoomScriptWorld<'_> {
-        crate::room_script_world::RoomScriptWorld::new(&mut self.ecs, self.subject)
-    }
-
     /// Freeze the observer effect independently of the room's projectile flight.
     fn observer_projectile(
         &self,
@@ -341,12 +340,48 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
         )
     }
 
+    fn reconcile_room_membership(
+        &mut self,
+        publications: &[crate::script_init::RoomPublication],
+        frame: u32,
+        healing_allowed: bool,
+    ) -> Result<(), InitFault> {
+        self.advance_room_membership(publications, frame, healing_allowed)
+    }
+
+    fn reconcile_mode_publications(
+        &mut self,
+        publications: &[RoomPublication],
+    ) -> Result<(), InitFault> {
+        self.component.reconcile_room_topics(
+            &crate::pvp_mode::BODY_PUBLICATION_TOPICS,
+            publications,
+            &mut crate::room_script_world::RoomScriptWorld::new(&mut self.ecs, self.subject),
+        )
+    }
+
+    fn has_room_membership(&self) -> bool {
+        self.room_membership
+            .as_ref()
+            .is_some_and(|membership| membership.qualified())
+    }
+
     fn receive_room_message(
         &mut self,
         sender: u32,
         message: RoomMessage,
     ) -> Result<usize, InitFault> {
         self.component.queue_room_message_from(sender, message)
+    }
+
+    fn receive_authored_room_message(
+        &mut self,
+        sender: u32,
+        message: RoomMessage,
+        emitted_ms: Option<u64>,
+    ) -> Result<usize, InitFault> {
+        self.component
+            .queue_authored_room_message_from(sender, message, emitted_ms)
     }
 
     fn set_entity_variable(&mut self, variable: u32, value: Value) -> Result<(), InitFault> {

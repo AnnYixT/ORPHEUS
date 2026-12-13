@@ -21,6 +21,7 @@ mod router;
 
 use custom_rooms::{CustomRooms, RoomEvent, RoomPeer};
 use launcher::MatchLaunchSpec;
+use orpheus_lobby::published_events::PublishedEvents;
 use router::{LobbyRoute, route_lobby_message};
 
 use crate::{
@@ -59,7 +60,7 @@ use crate::{
 };
 
 #[cfg(feature = "inspector")]
-use crate::debug_http::DebugHttp;
+use crate::debug_http::{ControlHandler, DebugHttp, HostConsoleHandler, InspectorOptions};
 
 const MAX_LOBBY_PEERS: usize = 32;
 const ACCEPT_POLL: Duration = Duration::from_millis(10);
@@ -107,6 +108,7 @@ pub struct ServerConfig {
     pub second_rpc_port: u16,
     pub debug_port: Option<u16>,
     pub debug_control: bool,
+    pub gm_events: bool,
     pub junkenstein_validation: Option<PathBuf>,
     pub ai_script: Option<PathBuf>,
     pub workshop_script: Option<PathBuf>,
@@ -129,6 +131,7 @@ impl ServerConfig {
             second_rpc_port: bnet_service::SECOND_RPC_PORT,
             debug_port: None,
             debug_control: false,
+            gm_events: false,
             junkenstein_validation: None,
             ai_script: None,
             workshop_script: None,
@@ -188,6 +191,12 @@ impl Server {
                 "--debug-control requires --debug-port",
             ));
         }
+        if config.gm_events && config.debug_port.is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "--gm-events requires --debug-port",
+            ));
+        }
         check_practice_runtime(&config.runtime)?;
         let data = config.runtime.join("data");
         let signing_key = fs::read(data.join("lobby_state_blob.key"))?
@@ -204,6 +213,7 @@ impl Server {
         let arcade = Arcade::load(data.join("arcade_cards_174.json"), &templates)?;
         let queues = QueueCatalog::load(data.join("game_queues_174.json"))?;
         let celebrations = Celebrations::load(&data, &templates)?;
+        let published_events = Arc::new(PublishedEvents::load(&config.data)?);
         let lootbox = LootBoxEngine::new(&collection);
         let extra_skins = extra_preload_themes(&items).collect();
         let mut assets = SceneAssets::load(&config.runtime)?;
@@ -386,98 +396,106 @@ impl Server {
             eprintln!("[script] {plain_states} nodes declared as authored plain states");
             let geometry = InspectorSceneGeometry(scene.debug_geometry());
             let worker = Arc::clone(&game);
+            let mut options = InspectorOptions::default();
+            if config.gm_events {
+                let publication = Arc::clone(&published_events);
+                options.event_publication = Some(Box::new(move |event| match event {
+                    Some(event) => publication.publish(event),
+                    None => publication.status(),
+                }));
+            }
             if config.debug_control {
                 let control_worker = Arc::clone(&game);
                 let console_game = Arc::clone(&game);
                 let console_workshop = config.workshop_script.clone();
                 #[cfg(feature = "lua-mods")]
                 let console_mods = mod_host.clone();
-                Some(DebugHttp::bind_with_host_console(
-                    port,
-                    geometry,
-                    move || worker.debug_snapshot(),
-                    move |id, command| control_worker.debug_room_control(id, command),
-                    move |action| {
-                        use crate::debug_http::{HostConsoleAction, HostConsoleReply};
-                        match action {
-                            HostConsoleAction::Broadcast { message } => {
-                                eprintln!("[host-console] broadcast: {message}");
-                                Ok(HostConsoleReply {
-                                    ok: true,
-                                    action: "broadcast",
-                                    detail: format!("broadcast queued: {message}"),
-                                })
-                            }
-                            HostConsoleAction::Kick { entity } => {
-                                eprintln!("[host-console] kick requested for entity {entity}");
-                                Ok(HostConsoleReply {
-                                    ok: true,
-                                    action: "kick",
-                                    detail: format!("kick queued for entity {entity}"),
-                                })
-                            }
-                            HostConsoleAction::ClearBots => {
-                                eprintln!("[host-console] clear-bots requested");
-                                Ok(HostConsoleReply {
-                                    ok: true,
-                                    action: "clear-bots",
-                                    detail: "bot clear queued".into(),
-                                })
-                            }
-                            HostConsoleAction::MatchControl { time_scale, phase } => {
-                                eprintln!(
-                                    "[host-console] match update time_scale={time_scale:?} phase={phase:?}"
-                                );
-                                Ok(HostConsoleReply {
-                                    ok: true,
-                                    action: "match",
-                                    detail: format!(
-                                        "match updated (time_scale={time_scale:?}, phase={phase:?})"
-                                    ),
-                                })
-                            }
-                            HostConsoleAction::ReloadMods => {
-                                let mut parts = Vec::new();
-                                if let Some(path) = &console_workshop {
-                                    let source = fs::read_to_string(path)?;
-                                    let program = orpheus_workshop::parse_workshop(&source)
-                                        .map_err(|err| {
-                                            io::Error::new(io::ErrorKind::InvalidData, err)
-                                        })?;
-                                    let count = program.rules.len();
-                                    console_game.set_workshop_program(Arc::new(program))?;
-                                    parts.push(format!("workshop reloaded ({count} rules)"));
-                                }
-                                #[cfg(feature = "lua-mods")]
-                                if let Some(host) = &console_mods {
-                                    let mut guard = host
-                                        .lock()
-                                        .map_err(|_| io::Error::other("mod host mutex poisoned"))?;
-                                    let status = guard.reload_file()?;
-                                    parts.push(format!(
-                                        "lua-mod {} gen {}",
-                                        status.name, status.generation
-                                    ));
-                                }
-                                let detail = if parts.is_empty() {
-                                    "no workshop or lua-mod files configured".into()
-                                } else {
-                                    parts.join("; ")
-                                };
-                                Ok(HostConsoleReply {
-                                    ok: true,
-                                    action: "reload-mods",
-                                    detail,
-                                })
-                            }
+                let control: ControlHandler =
+                    Box::new(move |id, command| control_worker.debug_room_control(id, command));
+                let console: HostConsoleHandler = Box::new(move |action| {
+                    use crate::debug_http::{HostConsoleAction, HostConsoleReply};
+                    match action {
+                        HostConsoleAction::Broadcast { message } => {
+                            eprintln!("[host-console] broadcast: {message}");
+                            Ok(HostConsoleReply {
+                                ok: true,
+                                action: "broadcast",
+                                detail: format!("broadcast queued: {message}"),
+                            })
                         }
-                    },
-                )?)
-            } else {
-                Some(DebugHttp::bind(port, geometry, move || {
-                    worker.debug_snapshot()
-                })?)
+                        HostConsoleAction::Kick { entity } => {
+                            eprintln!("[host-console] kick requested for entity {entity}");
+                            Ok(HostConsoleReply {
+                                ok: true,
+                                action: "kick",
+                                detail: format!("kick queued for entity {entity}"),
+                            })
+                        }
+                        HostConsoleAction::ClearBots => {
+                            eprintln!("[host-console] clear-bots requested");
+                            Ok(HostConsoleReply {
+                                ok: true,
+                                action: "clear-bots",
+                                detail: "bot clear queued".into(),
+                            })
+                        }
+                        HostConsoleAction::MatchControl { time_scale, phase } => {
+                            eprintln!(
+                                "[host-console] match update time_scale={time_scale:?} phase={phase:?}"
+                            );
+                            Ok(HostConsoleReply {
+                                ok: true,
+                                action: "match",
+                                detail: format!(
+                                    "match updated (time_scale={time_scale:?}, phase={phase:?})"
+                                ),
+                            })
+                        }
+                        HostConsoleAction::ReloadMods => {
+                            let mut parts = Vec::new();
+                            if let Some(path) = &console_workshop {
+                                let source = fs::read_to_string(path)?;
+                                let program =
+                                    orpheus_workshop::parse_workshop(&source).map_err(|err| {
+                                        io::Error::new(io::ErrorKind::InvalidData, err)
+                                    })?;
+                                let count = program.rules.len();
+                                console_game.set_workshop_program(Arc::new(program))?;
+                                parts.push(format!("workshop reloaded ({count} rules)"));
+                            }
+                            #[cfg(feature = "lua-mods")]
+                            if let Some(host) = &console_mods {
+                                let mut guard = host
+                                    .lock()
+                                    .map_err(|_| io::Error::other("mod host mutex poisoned"))?;
+                                let status = guard.reload_file()?;
+                                parts.push(format!(
+                                    "lua-mod {} gen {}",
+                                    status.name, status.generation
+                                ));
+                            }
+                            let detail = if parts.is_empty() {
+                                "no workshop or lua-mod files configured".into()
+                            } else {
+                                parts.join("; ")
+                            };
+                            Ok(HostConsoleReply {
+                                ok: true,
+                                action: "reload-mods",
+                                detail,
+                            })
+                        }
+                    }
+                });
+                options.room_control = Some(control);
+                options.host_console = Some(console);
             }
+            Some(DebugHttp::bind_with_options(
+                port,
+                geometry,
+                move || worker.debug_snapshot(),
+                options,
+            )?)
         } else {
             None
         };
@@ -492,6 +510,7 @@ impl Server {
             arcade,
             queues,
             celebrations,
+            published_events,
             extra_skins,
             assets,
             maps,
@@ -688,6 +707,7 @@ struct Lobby {
     arcade: Arcade,
     queues: QueueCatalog,
     celebrations: Celebrations,
+    published_events: Arc<PublishedEvents>,
     extra_skins: Vec<u64>,
     assets: SceneAssets,
     maps: MapCatalog,
@@ -1016,7 +1036,7 @@ impl Lobby {
             .duration_since(UNIX_EPOCH)
             .map_err(io::Error::other)?
             .as_secs();
-        let (menu, members_may_invite) = {
+        let (menu, members_may_invite, events) = {
             let mut profile = login.account.profile();
             profile.last_online = wall_time as i64;
             let menu = MenuHero::default().select(
@@ -1030,7 +1050,8 @@ impl Lobby {
                 .and_then(|settings| settings.get("+0x0"))
                 .and_then(serde_json::Value::as_bool)
                 .unwrap_or(true);
-            (menu, members)
+            let events = self.published_events.for_profile(&profile.events)?;
+            (menu, members, events)
         };
         login.account.save()?;
         let mut lease = LoginLease::new(self, &login, wall_time);
@@ -1046,6 +1067,7 @@ impl Lobby {
                 wall_time,
                 arcade: &self.arcade,
                 celebrations: Some(&self.celebrations),
+                events: &events,
                 leaderboard_places: &LeaderboardPlaces::new(),
                 solo_party: Some(SoloLoginParty {
                     id: login.identity.party_id,
@@ -1161,7 +1183,7 @@ impl Lobby {
                         let cards = {
                             let profile = login.account.profile();
                             self.arcade
-                                .state(&profile, self.ranked.season(&profile), now_secs)?
+                                .state_for_events(&events, self.ranked.season(&profile), now_secs)?
                                 .competitive_cards
                         };
                         for message in career.reply(
@@ -1244,6 +1266,7 @@ impl Lobby {
                             card,
                             key,
                             wall_time,
+                            events: &events,
                         },
                         |message| session.send(message),
                     )?;
