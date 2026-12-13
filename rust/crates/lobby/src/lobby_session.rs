@@ -6,7 +6,7 @@
 use std::{
     collections::BTreeMap,
     io,
-    net::{SocketAddr, TcpStream},
+    net::{Ipv4Addr, SocketAddr, TcpStream},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -39,6 +39,8 @@ pub struct LobbySession<'a> {
     transport: LobbyTransport,
     schemas: &'a Schemas,
     local: bool,
+    local_ipv4: Ipv4Addr,
+    peer_ipv4: Ipv4Addr,
     authenticated: bool,
 }
 
@@ -75,7 +77,21 @@ pub struct SoloLoginParty {
     pub members_may_invite: bool,
 }
 
+fn extract_ipv4(addr: SocketAddr) -> Option<Ipv4Addr> {
+    match addr {
+        SocketAddr::V4(v4) => Some(*v4.ip()),
+        SocketAddr::V6(v6) => v6.ip().to_ipv4_mapped(),
+    }
+}
+
 impl<'a> LobbySession<'a> {
+    pub fn local_ipv4(&self) -> Ipv4Addr {
+        self.local_ipv4
+    }
+
+    pub fn peer_ipv4(&self) -> Ipv4Addr {
+        self.peer_ipv4
+    }
     /// Handle a launcher BattleTag query, or open the encrypted game connection.
     pub fn accept(
         stream: TcpStream,
@@ -100,13 +116,16 @@ impl<'a> LobbySession<'a> {
         accounts: &Accounts,
         schemas: &'a Schemas,
     ) -> io::Result<Option<Self>> {
-        let local = stream.peer_addr()?.ip().is_loopback();
+        let peer_addr = stream.peer_addr()?;
+        let local = peer_addr.ip().is_loopback();
+        let peer_ipv4 = extract_ipv4(peer_addr).unwrap_or(Ipv4Addr::LOCALHOST);
         let SocketAddr::V4(address) = stream.local_addr()? else {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "the lobby handshake requires IPv4",
             ));
         };
+        let local_ipv4 = *address.ip();
         stream.set_deadline(Some(Instant::now() + HELLO_TIMEOUT));
         if battle_tag_query::answer_peer(&mut stream, |name| resolve_battle_tag(accounts, name))? {
             return Ok(None);
@@ -118,6 +137,8 @@ impl<'a> LobbySession<'a> {
             transport,
             schemas,
             local,
+            local_ipv4,
+            peer_ipv4,
             authenticated: false,
         }))
     }
@@ -344,8 +365,11 @@ impl PreparedLogin {
 
 fn resolve_battle_tag(accounts: &Accounts, name: &str) -> String {
     let id = account_id_for(name);
+    let wanted = name.trim().to_lowercase();
     if let Ok(Some(account)) = accounts.by_id(id) {
-        return account.battle_tag();
+        if account.name.trim().to_lowercase() == wanted {
+            return account.battle_tag();
+        }
     }
     battle_tag(name, id)
 }
@@ -786,5 +810,17 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn resolve_battle_tag_verifies_normalized_name_on_id_match() {
+        let dir = tempfile::tempdir().unwrap();
+        let accounts = Accounts::new(dir.path().join("profiles"), dir.path().join("seed")).unwrap();
+        let alice = accounts.get("Alice").unwrap();
+        assert_eq!(resolve_battle_tag(&accounts, " alice "), alice.battle_tag());
+        assert_eq!(
+            resolve_battle_tag(&accounts, "UnknownPlayer"),
+            battle_tag("UnknownPlayer", account_id_for("UnknownPlayer"))
+        );
     }
 }

@@ -51,6 +51,7 @@ pub struct FrameRecords<'a, Queued = EntityUpdate> {
     pub queued: &'a [Queued],
     pub movements: &'a [EntityUpdate],
     pub owner_correction: bool,
+    pub priority_movements: usize,
     pub reliable_only: bool,
 }
 
@@ -219,6 +220,7 @@ impl<T> GameEgress<T> {
                 queued: records.queued,
                 movements: records.movements,
                 owner_correction: records.owner_correction,
+                priority_movements: records.priority_movements,
                 reliable_only: records.reliable_only,
             },
             ack_for_records,
@@ -230,30 +232,33 @@ impl<T> GameEgress<T> {
 
         let mut sent = Vec::with_capacity(entities.len());
         let mut tracked = Vec::new();
-        let owner_movement = records
-            .owner_correction
-            .then(|| records.movements.last())
-            .flatten();
         for (index, entity) in entities.into_iter().enumerate() {
-            let source = if owner_movement.is_some_and(|own| std::ptr::eq(entity, own)) {
-                RecordSource::Movement(records.movements.len() - 1)
-            } else {
-                match index.checked_sub(records.queued.len()) {
-                    None => RecordSource::Queued(index),
-                    Some(index) => {
-                        let index = if records
-                            .movements
-                            .get(index)
-                            .is_some_and(|candidate| std::ptr::eq(entity, candidate))
-                        {
-                            index
-                        } else {
-                            // Budget selection may replace the tail of the movement
-                            // prefix with the final record, the owner's correction.
-                            records.movements.len() - 1
-                        };
-                        RecordSource::Movement(index)
+            let source = match index.checked_sub(records.queued.len()) {
+                None => {
+                    if let Some(pos) = records
+                        .movements
+                        .iter()
+                        .position(|candidate| std::ptr::eq(entity, candidate))
+                    {
+                        RecordSource::Movement(pos)
+                    } else {
+                        RecordSource::Queued(index)
                     }
+                }
+                Some(index) => {
+                    let index = records
+                        .movements
+                        .get(index)
+                        .is_some_and(|candidate| std::ptr::eq(entity, candidate))
+                        .then_some(index)
+                        .or_else(|| {
+                            records
+                                .movements
+                                .iter()
+                                .position(|candidate| std::ptr::eq(entity, candidate))
+                        })
+                        .unwrap_or_else(|| records.movements.len().saturating_sub(1));
+                    RecordSource::Movement(index)
                 }
             };
             sent.push(source);
@@ -344,6 +349,7 @@ mod tests {
             queued,
             movements,
             owner_correction: false,
+            priority_movements: 0,
             reliable_only: false,
         }
     }

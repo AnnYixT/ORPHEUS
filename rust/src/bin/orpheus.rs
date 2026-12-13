@@ -18,7 +18,7 @@ use std::{
 use orpheus::{
     runtime::check_practice_runtime,
     script_graph::GraphStore,
-    server::{Server, ServerConfig, bind_host},
+    server::{Server, ServerConfig, bind_host, validate_game_host},
 };
 use orpheus_assets::{
     MANIFEST, StageProgress, TerminalProgress,
@@ -30,7 +30,8 @@ use orpheus_assets::{
 };
 use orpheus_casc::{BuildInfo, install_root};
 use orpheus_launcher::{
-    LaunchOptions, detect_tank_locale, find_existing_relay_dll, launch_and_inject_client,
+    LaunchOptions, MAX_174_FPS, MIN_174_FPS, detect_tank_locale, find_existing_relay_dll,
+    launch_and_inject_client,
 };
 
 const BUILD_VERSION: &str = env!("ORPHEUS_BUILD_VERSION");
@@ -53,7 +54,8 @@ Run `orpheus <subcommand> --help` for subcommand options.";
 const PLAY_USAGE: &str =
     "Usage: orpheus play [--game <ow1-dir-or-exe>] [--runtime <dir>] [--data-dir <dir>]
        [--relay-dll <dll>] [--locale <tag|auto|none>] [--region <XX>] [--windowed]
-       [--account <name>] [--second-account <name>] [--host <ipv4>]
+       [--unlimited-fps] [--max-fps <30..=300>] [--tournament]
+       [--account <name>] [--second-account <name>] [--host <ipv4>] [--game-host <host>]
        [--lobby-port <port>] [--game-port <port>] [--stall-port <port>]
        [--rpc-port <port>] [--second-rpc-port <port>] [--debug-port <port>]
        [--debug-control] [--gm-events] [--log-level <level>] [--workshop-script <ow-file>]
@@ -66,7 +68,7 @@ builds owwfd_relay.dll, and launches Overwatch.exe on Windows.";
 const SERVE_USAGE: &str =
     "Usage: orpheus serve [--game <ow1-dir-or-exe>] [--runtime <dir>] [--data-dir <dir>]
        [--locale <tag>] [--account <name>] [--second-account <name>] [--host <ipv4>]
-       [--lobby-port <port>] [--game-port <port>] [--stall-port <port>]
+       [--game-host <host>] [--lobby-port <port>] [--game-port <port>] [--stall-port <port>]
        [--rpc-port <port>] [--second-rpc-port <port>] [--debug-port <port>]
        [--debug-control] [--gm-events] [--log-level <level>] [--junkenstein-validation <json>]
        [--workshop-script <ow-file>] [--mod-script <lua-file>] [--ai-script <lua-file>]
@@ -143,8 +145,26 @@ struct ServerCliOptions {
     relay_dll: Option<PathBuf>,
     region: Option<String>,
     windowed: bool,
+    max_fps: Option<u16>,
+    tournament: bool,
     stall_port_explicit: bool,
     debug_port_explicit: bool,
+}
+
+pub(crate) fn parse_max_fps(value: OsString, usage: &str) -> io::Result<u16> {
+    let text = value
+        .into_string()
+        .map_err(|_| usage_error("invalid --max-fps", usage))?;
+    let fps: u16 = text
+        .parse()
+        .map_err(|_| usage_error("invalid --max-fps", usage))?;
+    if !(MIN_174_FPS..=MAX_174_FPS).contains(&fps) {
+        return Err(usage_error(
+            &format!("--max-fps must be within {MIN_174_FPS}..={MAX_174_FPS}"),
+            usage,
+        ));
+    }
+    Ok(fps)
 }
 
 fn parse_server_options(
@@ -162,6 +182,8 @@ fn parse_server_options(
         relay_dll: None,
         region: None,
         windowed: false,
+        max_fps: None,
+        tournament: false,
         stall_port_explicit: false,
         debug_port_explicit: false,
     };
@@ -181,6 +203,14 @@ fn parse_server_options(
         }
         if allow_play_flags && arg == "--windowed" {
             opts.windowed = true;
+            continue;
+        }
+        if allow_play_flags && arg == "--unlimited-fps" {
+            opts.max_fps = Some(MAX_174_FPS);
+            continue;
+        }
+        if allow_play_flags && arg == "--tournament" {
+            opts.tournament = true;
             continue;
         }
         let value = args
@@ -206,7 +236,18 @@ fn parse_server_options(
                         .map_err(|_| usage_error("invalid --region", usage))?,
                 );
             }
+            Some("--max-fps") if allow_play_flags => {
+                opts.max_fps = Some(parse_max_fps(value, usage)?);
+            }
             Some("--host") => opts.config.host = parse_host(value, usage)?,
+            Some("--game-host") => {
+                let raw = value
+                    .into_string()
+                    .map_err(|_| usage_error("invalid --game-host", usage))?;
+                opts.config.game_host = Some(
+                    validate_game_host(&raw).map_err(|err| usage_error(&err.to_string(), usage))?,
+                );
+            }
             Some("--account") => {
                 opts.config.account = Some(
                     value
@@ -435,6 +476,7 @@ fn cmd_play(args: impl Iterator<Item = OsString>) -> io::Result<()> {
         opts.config.stall_port = 1118;
     }
 
+    let lobby_port = opts.config.lobby_port;
     let stall_port = opts.config.stall_port;
     let rpc_port = opts.config.rpc_port;
     let ai_script_configured = opts.config.ai_script.is_some();
@@ -460,9 +502,12 @@ fn cmd_play(args: impl Iterator<Item = OsString>) -> io::Result<()> {
         server_host: None,
         stall_port,
         rpc_port,
+        lobby_port: Some(lobby_port),
         locale: opts.locale,
         region: opts.region,
         windowed: opts.windowed,
+        max_fps: opts.max_fps,
+        tournament: opts.tournament,
         repo_root,
     };
 

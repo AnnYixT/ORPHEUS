@@ -1062,6 +1062,7 @@ mod tests {
                     queued: remaining,
                     movements: &[],
                     owner_correction: false,
+                    priority_movements: 0,
                     reliable_only: false,
                 },
                 |_| 1234,

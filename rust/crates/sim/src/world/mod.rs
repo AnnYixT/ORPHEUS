@@ -574,6 +574,7 @@ pub struct Create {
     pub frame_lead: Option<u32>,
     pub skin: SkinTheme,
     pub movement_parent: Option<u32>,
+    pub scale: Option<[f32; 3]>,
 }
 
 impl Create {
@@ -589,6 +590,7 @@ impl Create {
             frame_lead: None,
             skin: SkinTheme::default(),
             movement_parent: None,
+            scale: None,
         }
     }
 }
@@ -620,8 +622,9 @@ fn create_at(origin: usize, entity: &Create, tick: Option<u32>) -> Result<BitWri
         }
     }
     if flags & (WITH_TRANSFORM | WITH_SCALE) != 0 {
-        for _ in 0..3 {
-            out.f32(1.0);
+        let scale = entity.scale.unwrap_or([1.0; 3]);
+        for axis in scale {
+            out.f32(axis);
         }
     }
     if let Some(movement) = &entity.movement {
@@ -779,6 +782,9 @@ pub struct FrameCandidates<'a, Queued = EntityUpdate> {
     pub movements: &'a [EntityUpdate],
     /// The final movement, if present, corrects the owner.
     pub owner_correction: bool,
+    /// Number of trailing `movements` entries (ending with `own` when present)
+    /// to rescue under `MAX_PAYLOAD` / `MAX_ENTITY_RECORDS` congestion.
+    pub priority_movements: usize,
     pub reliable_only: bool,
 }
 
@@ -813,6 +819,7 @@ pub(crate) fn select_frame_with_fractures<'a, Queued: Borrow<EntityUpdate>>(
         queued,
         movements,
         owner_correction,
+        priority_movements,
         reliable_only,
     } = candidates;
     let mut reliable = &reliable[..reliable.len().min(MAX_PER_KIND)];
@@ -872,25 +879,41 @@ pub(crate) fn select_frame_with_fractures<'a, Queued: Borrow<EntityUpdate>>(
             entities.truncate(entities.len() / 2);
         }
     }
-    let own = if owner_correction && !reliable_only {
-        movements.last()
+    let rescue_count = if reliable_only {
+        0
     } else {
-        None
+        priority_movements
+            .max(usize::from(owner_correction))
+            .min(movements.len())
     };
-    if let Some(own) = own {
+    if rescue_count > 0 {
         let prefix = queued.len();
-        if !entities.iter().any(|record| std::ptr::eq(*record, own)) {
-            if prefix <= entities.len() {
-                let mut keep = entities.len().min(MAX_ENTITY_RECORDS - 1);
+        let mut rescued_count = 0usize;
+        for priority in movements[movements.len() - rescue_count..].iter().rev() {
+            if entities
+                .iter()
+                .any(|record| std::ptr::eq(*record, priority))
+            {
+                continue;
+            }
+            let base_len = entities.len().saturating_sub(rescued_count);
+            if MAX_ENTITY_RECORDS <= rescued_count + 1 {
+                break;
+            }
+            let max_keep = base_len.min(MAX_ENTITY_RECORDS - 1 - rescued_count);
+            if prefix <= base_len {
+                let mut keep = max_keep;
                 while keep >= prefix {
                     let mut records = entities[..keep].to_vec();
-                    records.push(own);
+                    records.push(priority);
+                    records.extend_from_slice(&entities[base_len..]);
                     let Ok(attempt) = encode(reliable, unreliable, &records) else {
                         break; // Preserve the already validated packet.
                     };
                     if attempt.len() <= MAX_PAYLOAD {
                         entities = records;
                         payload = attempt;
+                        rescued_count += 1;
                         break;
                     }
                     if keep == prefix {
@@ -898,21 +921,22 @@ pub(crate) fn select_frame_with_fractures<'a, Queued: Borrow<EntityUpdate>>(
                     }
                     keep = prefix + (keep - prefix) / 2;
                 }
-            } else if entities.len() < MAX_ENTITY_RECORDS {
+            } else {
                 // Queued updates already overflowed MAX_PAYLOAD and were trimmed
                 // below `prefix`. Keep the trimmed FIFO prefix in order and use
-                // remaining datagram headroom (deferring at most one already-
-                // overflowing queued record when > 1 fit) so the local player's
-                // movement pose is never starved during minefield / AI bursts.
-                let min_keep = usize::from(entities.len() > 1);
-                let mut keep = entities.len();
+                // remaining datagram headroom so the local player's pose and any
+                // detached player-owned movers are not starved during bursts.
+                let min_keep = usize::from(base_len > 1);
+                let mut keep = max_keep;
                 loop {
                     let mut records = entities[..keep].to_vec();
-                    records.push(own);
+                    records.push(priority);
+                    records.extend_from_slice(&entities[base_len..]);
                     if let Ok(attempt) = encode(reliable, unreliable, &records) {
                         if attempt.len() <= MAX_PAYLOAD {
                             entities = records;
                             payload = attempt;
+                            rescued_count += 1;
                             break;
                         }
                     }

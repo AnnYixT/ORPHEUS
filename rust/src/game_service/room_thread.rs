@@ -846,9 +846,12 @@ impl ResidentRoom {
                     return;
                 }
             }
-            if !send_frames {
-                continue;
-            }
+            let active_human_peers = self
+                .room
+                .members
+                .values()
+                .filter(|member| member.peer.as_ref().is_some_and(|peer| peer.open))
+                .count();
             let frame_tick = if drain { tick } else { room_tick };
             let links = Arc::clone(&self.tables.links);
             let tx_socket = Arc::clone(&self.tables.tx_socket);
@@ -858,8 +861,21 @@ impl ResidentRoom {
                     if !peer.open {
                         return Ok(());
                     }
-                    let reliable_only =
-                        drain || (!send_world && !peer.world.has_server_camera_motion());
+                    let peer_high_rate = peer
+                        .world
+                        .has_high_rate_motion(room.world.as_ref().map(|w| w.scene.simulation()));
+                    let high_rate = !drain
+                        && simulate
+                        && !stepped
+                        && crate::game_clock::should_send_world_frame(
+                            false,
+                            active_human_peers,
+                            peer_high_rate,
+                        );
+                    if !send_frames && !high_rate {
+                        return Ok(());
+                    }
+                    let reliable_only = drain || (!send_world && !high_rate);
                     if !reliable_only {
                         let simulation = room.world.as_ref().map(|world| world.scene.simulation());
                         peer.flush_combat(&schemas, room_now, simulation)?;

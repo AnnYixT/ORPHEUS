@@ -430,3 +430,35 @@ fn owner_transfer_emits_component_72_wire_update_and_retire_cascades_nested_pets
     assert!(sim.pet(parent_pet).is_none());
     assert!(sim.pet(child_pet).is_none());
 }
+
+#[test]
+fn skin_override_flag_gates_deployable_skin_from_casc_components() {
+    use crate::script_graph::EntityCreateComponents;
+    const SKINNED_DEF: u64 = 0x0400_0000_0000_0cc1;
+    const UNSKINNED_DEF: u64 = 0x0400_0000_0000_0cc2;
+    let bundle = serde_json::json!({
+        "version": 1,
+        "missing": [],
+        "bodies": {},
+        "graphs": [],
+        "entity_component_flags": {
+            format!("0x{SKINNED_DEF:016X}"): EntityCreateComponents::BIT_SKIN_OVERRIDE,
+            format!("0x{UNSKINNED_DEF:016X}"): EntityCreateComponents::BIT_PET
+        }
+    });
+    let graphs = GraphStore::from_json(&serde_json::to_vec(&bundle).unwrap()).unwrap();
+    assert!(
+        graphs
+            .entity_create_components(SKINNED_DEF)
+            .has_skin_override
+    );
+    assert!(
+        !graphs
+            .entity_create_components(UNSKINNED_DEF)
+            .has_skin_override
+    );
+    assert_eq!(
+        EntityCreateComponents::from_component_names(["STU_F6AAC17F"]),
+        EntityCreateComponents::from_bits(EntityCreateComponents::BIT_SKIN_OVERRIDE)
+    );
+}

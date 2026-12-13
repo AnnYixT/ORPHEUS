@@ -407,6 +407,13 @@ impl RoomSimulation {
         false
     }
 
+    pub fn script_graphs(&self) -> Option<&crate::script_graph::GraphStore> {
+        self.config()
+            .script_graphs
+            .as_ref()
+            .map(|(graphs, _)| graphs.as_ref())
+    }
+
     pub fn script_graphs_and_codecs(
         &self,
     ) -> Option<(

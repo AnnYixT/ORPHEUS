@@ -380,9 +380,9 @@ fn collect_entity_guids_in_json(value: &Json, out: &mut BTreeSet<u64>) {
 /// Inspect `.003` CASC entity definitions referenced anywhere in the graph bundle
 /// and record:
 /// - `entity_mirror_components`: `(has STUTargetTagComponent #26, has STUHealthComponent #51)`
-/// - `entity_component_flags`: 4-bit bitmask `(STU_50BA775C=0x01, STUCharacterMoverComponent=0x02,
-///   STUContactSetComponent=0x04, STUPetComponent=0x08)` driving generic `OP_CREATE` movement
-///   and attachment policy.
+/// - `entity_component_flags`: 5-bit bitmask `(STU_50BA775C=0x01, STUCharacterMoverComponent=0x02,
+///   STUContactSetComponent=0x04, STUPetComponent=0x08, STU_F6AAC17F=0x10)` driving generic
+///   `OP_CREATE` movement, attachment, and skin-override policy.
 fn attach_entity_mirror_components(assets: &Assets<'_>, bundle: &mut Json) {
     let mut entity_guids = BTreeSet::new();
     collect_entity_guids_in_json(bundle, &mut entity_guids);
@@ -404,6 +404,7 @@ fn attach_entity_mirror_components(assets: &Assets<'_>, bundle: &mut Json) {
                 "STUCharacterMoverComponent" => flags |= 1 << 1,
                 "STUContactSetComponent" => flags |= 1 << 2,
                 "STUPetComponent" => flags |= 1 << 3,
+                "STU_F6AAC17F" => flags |= 1 << 4,
                 _ => {}
             }
         }

@@ -4,7 +4,7 @@
 use std::{
     collections::HashMap,
     fs, io,
-    net::{Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener},
+    net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4, TcpListener},
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
@@ -96,6 +96,10 @@ pub struct ServerConfig {
     pub data: PathBuf,
     /// Local private IPv4 or loopback address for lobby, game, stall and RPC.
     pub host: Ipv4Addr,
+    /// Allow `0.0.0.0` (`Ipv4Addr::UNSPECIFIED`) bind (enabled for `orpheus host`).
+    pub allow_wildcard_bind: bool,
+    /// Optional public IPv4 or hostname advertised in `20600` game handoffs for non-LAN peers.
+    pub game_host: Option<String>,
     pub account: Option<String>,
     pub second_account: Option<String>,
     pub lobby_port: u16,
@@ -119,6 +123,8 @@ impl ServerConfig {
             runtime,
             data,
             host: Ipv4Addr::LOCALHOST,
+            allow_wildcard_bind: false,
+            game_host: None,
             account: None,
             second_account: None,
             lobby_port: 3724,
@@ -158,7 +164,11 @@ impl Server {
     /// This entry point serves the base graph bundle and contains no client
     /// launcher.
     pub fn start(config: ServerConfig) -> io::Result<Self> {
-        check_bind_host(config.host)?;
+        check_server_bind_host(config.host, config.allow_wildcard_bind)?;
+        let public_game_host = match config.game_host.as_deref() {
+            Some(raw) => validate_game_host(raw)?,
+            None => String::new(),
+        };
         #[cfg(not(feature = "lua-debug"))]
         if config.ai_script.is_some() {
             return Err(crate::game_service::lua_debug_required());
@@ -523,6 +533,7 @@ impl Server {
             active: Mutex::new(HashMap::new()),
             custom_rooms: Mutex::new(CustomRooms::default()),
             game: Arc::clone(&game),
+            public_game_host,
             #[cfg(feature = "lua-mods")]
             mod_host: mod_host.clone(),
             router,
@@ -739,9 +750,27 @@ struct Lobby {
     active: Mutex<HashMap<u32, ActiveLobbyPeer>>,
     custom_rooms: Mutex<CustomRooms>,
     game: Arc<GameService>,
+    public_game_host: String,
     #[cfg(feature = "lua-mods")]
     mod_host: Option<Arc<Mutex<crate::mod_script::ModHost>>>,
     router: HashMap<Opcode, Vec<HandlerFn>>,
+}
+
+impl Lobby {
+    pub(super) fn game_host_for(&self, reached: Ipv4Addr, peer: Ipv4Addr) -> String {
+        let reached_ip = if !reached.is_unspecified() {
+            reached
+        } else if let IpAddr::V4(ip) = self.game.local_addr().ip() {
+            if !ip.is_unspecified() {
+                ip
+            } else {
+                Ipv4Addr::LOCALHOST
+            }
+        } else {
+            Ipv4Addr::LOCALHOST
+        };
+        crate::match_handoff::game_host(&self.public_game_host, reached_ip, peer)
+    }
 }
 
 struct ActiveLobbyPeer {
@@ -763,7 +792,13 @@ struct LoginLease<'a> {
 }
 
 impl<'a> LoginLease<'a> {
-    fn new(lobby: &'a Lobby, login: &PreparedLogin, wall_time: u64) -> Self {
+    fn new(
+        lobby: &'a Lobby,
+        login: &PreparedLogin,
+        wall_time: u64,
+        reached_ip: Ipv4Addr,
+        peer_ip: Ipv4Addr,
+    ) -> Self {
         let replaced = Arc::new(AtomicBool::new(false));
         let account = &login.account;
         let identity = login.identity;
@@ -803,6 +838,8 @@ impl<'a> LoginLease<'a> {
                 },
                 card,
                 can_transfer: false,
+                reached_ip,
+                peer_ip,
                 outgoing: room_outgoing,
                 replaced: Arc::clone(&replaced),
             });
@@ -1047,6 +1084,8 @@ impl Lobby {
         else {
             return Ok(());
         };
+        let reached_ip = session.local_ipv4();
+        let peer_ip = session.peer_ipv4();
         let login = match session.prepare_login(&self.accounts, || Ok(Arc::clone(&self.local)))? {
             LoginRequest::Prepared(login) => login,
             LoginRequest::Rejected { reason } => {
@@ -1077,7 +1116,7 @@ impl Lobby {
             (menu, members, events)
         };
         login.account.save()?;
-        let mut lease = LoginLease::new(self, &login, wall_time);
+        let mut lease = LoginLease::new(self, &login, wall_time, reached_ip, peer_ip);
         let messages = login.available_messages(
             &self.schemas,
             &self.templates,
@@ -1276,6 +1315,35 @@ pub fn bind_host(value: &str) -> io::Result<Ipv4Addr> {
     let host: Ipv4Addr = value.trim().parse().map_err(|_| invalid_bind_host(value))?;
     check_bind_host(host)?;
     Ok(host)
+}
+
+/// Parse a private, loopback, or wildcard (`0.0.0.0`) IPv4 address for `orpheus host --host`.
+pub fn bind_host_or_wildcard(value: &str) -> io::Result<Ipv4Addr> {
+    let host: Ipv4Addr = value.trim().parse().map_err(|_| invalid_bind_host(value))?;
+    check_server_bind_host(host, true)?;
+    Ok(host)
+}
+
+pub fn validate_game_host(value: &str) -> io::Result<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 63
+        || !trimmed.is_ascii()
+        || trimmed.chars().any(char::is_whitespace)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("--game-host must be a non-empty ASCII host/IP (<= 63 chars), got {value:?}"),
+        ));
+    }
+    Ok(trimmed.to_owned())
+}
+
+fn check_server_bind_host(host: Ipv4Addr, allow_wildcard: bool) -> io::Result<()> {
+    if allow_wildcard && host.is_unspecified() {
+        return Ok(());
+    }
+    check_bind_host(host)
 }
 
 fn check_bind_host(host: Ipv4Addr) -> io::Result<()> {

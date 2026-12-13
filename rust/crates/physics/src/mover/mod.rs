@@ -438,6 +438,14 @@ impl Mover {
         self.pose.pitch = pitch;
     }
 
+    /// Whether the mover currently has an active server-driven displacement,
+    /// tether, or scripted velocity change.
+    pub fn has_active_server_displacement(&self) -> bool {
+        self.scripted_motion.is_some()
+            || !self.script_velocity_changes.is_empty()
+            || self.tether.is_some()
+    }
+
     pub fn queue_swept_displacement(
         &mut self,
         frame: u32,

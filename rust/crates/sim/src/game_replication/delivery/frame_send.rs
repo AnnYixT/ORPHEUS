@@ -88,12 +88,34 @@ impl WorldDelivery {
         })
     }
 
+    /// Whether this peer currently has active server-driven motion, temporary
+    /// possession, or detached impulse corrections that should stream at 62.5 Hz.
+    pub fn has_high_rate_motion(&self, simulation: Option<&RoomSimulation>) -> bool {
+        if self.has_server_camera_motion()
+            || self.temporary_control.as_ref().is_some_and(|c| c.active)
+            || self
+                .detached_motion
+                .as_ref()
+                .is_some_and(|(_, history)| history.impulse_correction().is_some())
+        {
+            return true;
+        }
+        let Some(sim) = simulation else {
+            return false;
+        };
+        let Some(body) = self.body else {
+            return false;
+        };
+        sim.player_body(body.id)
+            .is_some_and(|state| state.mover.has_active_server_displacement())
+    }
+
     pub fn send_frame<E>(
         &mut self,
         tick: u32,
         mut movements: Vec<EntityUpdate>,
         reliable_only: bool,
-        simulation: Option<&mut RoomSimulation>,
+        mut simulation: Option<&mut RoomSimulation>,
         egress: &mut GameEgress<Arc<Record>>,
         send: impl FnOnce(Vec<u8>) -> Result<u32, E>,
     ) -> Result<SentFrame, SendError<E>> {
@@ -111,7 +133,7 @@ impl WorldDelivery {
             }
         }
         if !reliable_only {
-            if let Some(simulation) = simulation {
+            if let Some(simulation) = simulation.as_deref_mut() {
                 self.prepare_body_updates(simulation);
             }
         }
@@ -156,6 +178,21 @@ impl WorldDelivery {
         if let Some(last) = self.last_sent_remote_movement {
             movements.sort_unstable_by_key(|record| (record.entity <= last, record.entity));
         }
+        let mut detached_priority = 0usize;
+        if let (Some(sim), Some(body)) = (simulation.as_deref(), self.body) {
+            let mut non_priority = Vec::with_capacity(movements.len());
+            let mut priority = Vec::new();
+            for record in movements.drain(..) {
+                if sim.is_player_owned_moving_pet(record.entity, body.id.entity, self.owner) {
+                    priority.push(record);
+                } else {
+                    non_priority.push(record);
+                }
+            }
+            detached_priority = priority.len();
+            movements = non_priority;
+            movements.extend(priority);
+        }
         let owner_index = correction.map(|correction| {
             let index = movements.len();
             movements.push(EntityUpdate {
@@ -165,6 +202,7 @@ impl WorldDelivery {
             });
             index
         });
+        let priority_movements = detached_priority + usize::from(owner_index.is_some());
         let mut queued = self.ready();
         let is_bot_chunk = |item: &Ready<'_>| {
             let record = item.record;
@@ -194,6 +232,7 @@ impl WorldDelivery {
                 queued: &queued,
                 movements: &movements,
                 owner_correction: owner_index.is_some(),
+                priority_movements,
                 reliable_only,
             },
             !bot_turn,

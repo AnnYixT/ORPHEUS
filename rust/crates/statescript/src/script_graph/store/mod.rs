@@ -687,6 +687,7 @@ pub struct EntityCreateComponents {
     pub has_character_mover: bool,
     pub has_contact_set: bool,
     pub has_pet: bool,
+    pub has_skin_override: bool,
 }
 
 impl EntityCreateComponents {
@@ -694,6 +695,7 @@ impl EntityCreateComponents {
     pub const BIT_CHARACTER_MOVER: u8 = 1 << 1;
     pub const BIT_CONTACT_SET: u8 = 1 << 2;
     pub const BIT_PET: u8 = 1 << 3;
+    pub const BIT_SKIN_OVERRIDE: u8 = 1 << 4;
 
     pub const fn from_bits(bits: u8) -> Self {
         Self {
@@ -701,6 +703,7 @@ impl EntityCreateComponents {
             has_character_mover: bits & Self::BIT_CHARACTER_MOVER != 0,
             has_contact_set: bits & Self::BIT_CONTACT_SET != 0,
             has_pet: bits & Self::BIT_PET != 0,
+            has_skin_override: bits & Self::BIT_SKIN_OVERRIDE != 0,
         }
     }
 
@@ -718,6 +721,11 @@ impl EntityCreateComponents {
         } else {
             0
         }) | (if self.has_pet { Self::BIT_PET } else { 0 })
+            | (if self.has_skin_override {
+                Self::BIT_SKIN_OVERRIDE
+            } else {
+                0
+            })
     }
 
     pub fn from_component_names<'a>(names: impl IntoIterator<Item = &'a str>) -> Self {
@@ -728,6 +736,7 @@ impl EntityCreateComponents {
                 "STUCharacterMoverComponent" => out.has_character_mover = true,
                 "STUContactSetComponent" => out.has_contact_set = true,
                 "STUPetComponent" => out.has_pet = true,
+                "STU_F6AAC17F" => out.has_skin_override = true,
                 _ => {}
             }
         }
@@ -740,6 +749,7 @@ impl EntityCreateComponents {
             has_character_mover: self.has_character_mover || other.has_character_mover,
             has_contact_set: self.has_contact_set || other.has_contact_set,
             has_pet: self.has_pet || other.has_pet,
+            has_skin_override: self.has_skin_override || other.has_skin_override,
         }
     }
 

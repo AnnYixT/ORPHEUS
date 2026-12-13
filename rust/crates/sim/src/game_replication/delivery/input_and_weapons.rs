@@ -815,7 +815,15 @@ impl WorldDelivery {
             let team = crate::match_scene::team_bit(mine.team)
                 .map_err(|error| invalid(error.to_string()))?;
             let mut create = Create::new(mine.definition, Vec::new());
-            create.skin = mine.skin;
+            let supports_skin = simulation.script_graphs().is_some_and(|g| {
+                g.entity_create_components(mine.definition)
+                    .has_skin_override
+            });
+            create.skin = if supports_skin {
+                mine.skin
+            } else {
+                SkinTheme::default()
+            };
             create.position = mine.position.map(|axis| axis as f32);
             let (yaw, body_pitch) = crate::game_combat::mine_room::surface_angles(mine.normal);
             create.movement = Some(Movement {
@@ -940,7 +948,13 @@ impl WorldDelivery {
             let entity = self.next_biotic_view;
             self.next_biotic_view += 1;
             let mut create = Create::new(BIOTIC_FIELD_ENTITY, Vec::new());
-            create.skin.guid = body.skin.guid;
+            let supports_skin = simulation.script_graphs().is_some_and(|g| {
+                g.entity_create_components(BIOTIC_FIELD_ENTITY)
+                    .has_skin_override
+            });
+            if supports_skin {
+                create.skin.guid = body.skin.guid;
+            }
             create.movement_parent = Some(parent);
             create.movement = Some(Movement {
                 flags: KEEP_MOVEMENT_ROTATION,

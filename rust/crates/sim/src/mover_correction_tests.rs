@@ -235,6 +235,7 @@ mod tests {
                 queued,
                 movements,
                 owner_correction: true,
+                priority_movements: 1,
                 reliable_only: false,
             }
         }

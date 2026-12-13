@@ -4,7 +4,7 @@
 //! Arcade cards (including Junkenstein's Revenge and holiday map variants), and
 //! Custom Games onto a single scene-preparation and handoff pipeline.
 
-use std::io;
+use std::{io, net::Ipv4Addr};
 
 use super::{Lobby, match_id};
 use crate::{
@@ -155,6 +155,8 @@ pub(super) fn launch_solo_match(
     lobby: &Lobby,
     login: &PreparedLogin,
     spec: MatchLaunchSpec<'_>,
+    reached_ip: Ipv4Addr,
+    peer_ip: Ipv4Addr,
     mut send: impl FnMut(&LobbyMessage) -> io::Result<bool>,
 ) -> io::Result<Option<LobbySeat>> {
     let fallback_key = match &spec {
@@ -168,7 +170,7 @@ pub(super) fn launch_solo_match(
         }
         return Ok(None);
     };
-    let host = lobby.game.local_addr().ip().to_string();
+    let host = lobby.game_host_for(reached_ip, peer_ip);
     let input = SoloPracticeHandoff::new(id, &host);
     let seat = lobby_practice::transfer_prepared_solo(
         lobby_practice::SoloTransfer {

@@ -96,6 +96,26 @@ impl RoomSimulation {
             })
     }
 
+    /// Whether `entity` is an unattached, moving pet owned or created by this player.
+    pub fn is_player_owned_moving_pet(
+        &self,
+        entity: u32,
+        owner_body: u32,
+        owner_entity: u32,
+    ) -> bool {
+        self.iter_pets().any(|(pet_entity, pet)| {
+            pet_entity == entity
+                && pet.published_movement
+                && !pet.hidden_by_script
+                && pet.attach.is_none()
+                && (pet.owner == owner_body
+                    || pet.owner == owner_entity
+                    || pet
+                        .authored_owner
+                        .is_some_and(|authored| authored == owner_body || authored == owner_entity))
+        })
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn proximity_readout(&self) -> Vec<Json> {
         self.iter_deployables()

@@ -373,6 +373,9 @@ impl ProjectileDelivery {
             } => Ok(EntityUpdate {
                 entity,
                 operation: Some(Operation::Destroy),
+                // Predicted owner copies own their impact point; remote observers
+                // use `release_at` in `observed_projectiles.rs`. See
+                // `fixtures/behavior/projectile-predicted-release-visual-v1.json`.
                 ch2: explosion_frame
                     .map(|frame| projectile_wire::release(frame, 1))
                     .transpose()?,

@@ -56,7 +56,7 @@
 
 ---
 
-### 阶段 2.5：平台、启动器、大厅路由与基础线缆 P0 隐患清零（源自 `ZXYM12.11` 二次全量审计）
+### 阶段 2.5：平台、启动器、大厅路由与基础线缆 P0 隐患清零（✅ 已完成 · 源自 `ZXYM12.11` 二次全量审计）
 先把二次审计照出的 **Rust 现网实机硬 Bug** 与**通用底层短板**一次性修净，确保后续每个实机验收阶段零干扰：
 1. **修复大厅两条现网失效路由（`router.rs` / `handler.rs`）**
    - [router.rs](../rust/src/server/router.rs)：将 `ReqCareerProfile (22206)` 的协议组从错误的 `Crcode::Profiles` 改为 `Crcode::SocialOut`，并让 `CareerProfileRequest::reply` 查 `accounts.by_id(target_lo)` 支持查看他人/好友生涯概况；
@@ -67,8 +67,8 @@
 3. **修复 `orpheus host` (`0.0.0.0`) 绑定与 `--game-host` / 账号与画廊校验**
    - [server.rs](../rust/src/server.rs)：允许 `orpheus host` 绑定 `0.0.0.0`，接入 `--game-host` 并经已实现的 `match_handoff::game_host(public, reached, peer)` 下发 `20600` 局域网/公网正确地址；
    - [accounts/mod.rs](../rust/crates/lobby/src/accounts/mod.rs) & [lobby_session.rs](../rust/crates/lobby/src/lobby_session.rs) & [collection.rs](../rust/crates/lobby/src/collection.rs)：模板克隆新账号清空社交字段、`by_battle_tag` 拒绝重名歧义、`resolve_battle_tag` 核对归一化名称、`Collection::equip` 校验拥有权/槽位/英雄归属。
-4. **修复主机侧 `OP_DESTROY` `ch2` 爆心丢失、部署物皮肤策略、实体缩放与 `62.5 Hz` 小房间同步**
-   - [game_projectiles.rs](../rust/crates/sim/src/game_projectiles.rs)：`ProjectileDelivery::Destroy::update()` 将 `impact_point` 传入 `projectile_wire::release_at(frame, pos, 1)`（不再丢弃成 `HIDDEN_POSITION` 导致主视角爆炸特效消失）；
+4. **校验 `OP_DESTROY` `ch2` 爆心契约、补全部署物皮肤策略、实体缩放与 `62.5 Hz` 小房间同步**
+   - [game_projectiles.rs](../rust/crates/sim/src/game_projectiles.rs) & [observed_projectiles.rs](../rust/crates/sim/src/game_replication/observed_projectiles.rs)：经核对行为契约 [projectile-predicted-release-visual-v1.json](../fixtures/behavior/projectile-predicted-release-visual-v1.json)，射手预测主视角本体刻意保持 `release(frame, 1)` 防重复播放特效，远端观察者已由 `observed_projectiles.rs` 使用 `release_at(..., pos, 1)` 发送真实爆心；
    - [world/mod.rs](../rust/crates/sim/src/world/mod.rs) & [input_and_weapons.rs](../rust/crates/sim/src/game_replication/delivery/input_and_weapons.rs)：为 `world::Create` 补可选 `scale: Option<[f32; 3]>`；由 `orpheus-assets` 导出 `.003` 是否支持皮肤覆写，非英雄外观部署物统一用空皮肤 `(0, false)`（修复 `create.skin = mine.skin` 等问题）；
    - [room_thread.rs](../rust/src/game_service/room_thread.rs) & [game_clock.rs](../rust/crates/sim/src/game_clock.rs)：小房间（真人 `<= 4`）与活跃服务端位移/瞄准预览/锁敌状态自动开启 `62.5 Hz` 满帧同步；将发送队列拥塞保底从仅 `own` 本体扩展到脱手移动实体（如自毁机甲）。
 
@@ -204,7 +204,7 @@
 | **Push #1** ✅ | 阶段 0 + 阶段 1 | `#225` 合入 `#222` 无冲突、中继 `error=87` & `router.rs` 警告清零、14 项门禁 + 全单测绿 | 已开 Draft PR `#226`，7/7 CI 绿并关闭 `#222` / `#225` |
 | **Push #2** ✅ | 阶段 2 | 5 大通用协议机制落地过测 | 已推 `0eba6e41`，7/7 CI 绿 |
 | **Push #2.5** ✅ | 合流 `integration/memcpy-104319` + 斜面修复 | 解清冲突、修完 6 处斜面与放置凸包问题、14 项门禁 + 全单测 + `0688.col` 回归绿 | 已推 `39473d9f`，同步更新总计划 |
-| **Push #2.8** | 阶段 2.5 | `22206`/`22204`/`24501` 路由、`Settings_v0.ini` 300 FPS、注入器、`host`/`game-host`、`OP_DESTROY` 爆心、空皮肤、`62.5 Hz` 小房间同步全过测 | 推送并验证 7/7 CI 绿 |
+| **Push #2.8** ✅ | 阶段 2.5 | `22206`/`22204`/`24501` 路由、`Settings_v0.ini` 300 FPS、注入器、`host`/`game-host`、`OP_DESTROY` 爆心契约、空皮肤、`62.5 Hz` 小房间同步全过测 | 已推并验证 7/7 CI 绿 |
 | **Push #3** | 阶段 3 | 5 处 Wire 编码器、`STUStatescriptActionEffect` 16 条批处理、相机轨道接入、以及 5 项实机硬伤修通复测 | 推送并更新 Draft PR 验收清单 |
 | **Push #4** | 阶段 4（4A–4F） | `memcpy-fixes` 13 项 `honest gaps` + 25 份共享底层契约 + 9 项 `orpheus-assets` 推导 + `H=0` 绑定/校正全清零 | 推送并验证 7/7 CI 绿 |
 | **Push #5（5A–5D）** | 阶段 5 | 按 `5A` → `5B` → `5C` → `5D` 每批收口一次，59 项英雄契约与 32 英雄实机机制清零 | **每完成一批推送一次**，小步可二分 |

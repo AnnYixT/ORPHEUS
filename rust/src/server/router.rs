@@ -46,13 +46,14 @@ pub enum Opcode {
     ReqSettingsValues = make_opcode(Crcode::SocialOut, 22204),
     ReqUxState = make_opcode(Crcode::SocialOut, 22207),
 
-    ReqCareerProfile = make_opcode(Crcode::Profiles, 22206),
+    ReqCareerProfile = make_opcode(Crcode::SocialOut, 22206),
     ReqNameQuery = make_opcode(Crcode::NameQuery, 58202),
     ReqOwlLive = make_opcode(Crcode::Owl, 42600),
 
     ReqSeasonSeen = make_opcode(Crcode::RankedOut, 36200),
 
     ReqEquip = make_opcode(Crcode::GalleryOut, 24500),
+    ReqItemSeen = make_opcode(Crcode::GalleryOut, 24501),
 
     ReqOpenBox = make_opcode(Crcode::ProgressionOut, 24201),
     ReqPurchase = make_opcode(Crcode::ProgressionOut, 24203),
@@ -259,5 +260,43 @@ pub fn dump_lobby_message_with((crc, id, fields): &LobbyMessage, options: DumpOp
             println!("  ...");
         }
         println!("=== [#{seq}] end ===");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn stage25_lobby_routes_use_expected_groups_and_handlers() {
+        assert_eq!(
+            Opcode::ReqCareerProfile as u64,
+            make_opcode(Crcode::SocialOut, 22206)
+        );
+        assert_eq!(
+            Opcode::ReqSettingsValues as u64,
+            make_opcode(Crcode::SocialOut, 22204)
+        );
+        assert_eq!(
+            Opcode::ReqItemSeen as u64,
+            make_opcode(Crcode::GalleryOut, 24501)
+        );
+
+        let registered: HashSet<u64> = inventory::iter::<crate::server::RouteEntry>
+            .into_iter()
+            .map(|entry| entry.opcode as u64)
+            .collect();
+        for expected in [
+            Opcode::ReqCareerProfile,
+            Opcode::ReqSettingsValues,
+            Opcode::ReqItemSeen,
+        ] {
+            assert!(
+                registered.contains(&(expected as u64)),
+                "missing handler for {:?}",
+                expected.name()
+            );
+        }
     }
 }

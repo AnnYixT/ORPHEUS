@@ -3556,6 +3556,7 @@ fn assert_deployed_mine_payload(updates: &[EntityUpdate], surface: &str) {
             queued: &actors,
             movements: &[],
             owner_correction: false,
+            priority_movements: 0,
             reliable_only: false,
         },
         |_| 0,

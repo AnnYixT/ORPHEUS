@@ -19,7 +19,8 @@ fn handle_chat(ctx: &mut LobbyCtx<'_, '_>, m: &LobbyMessage) -> Result<(), io::E
     ReqSettingsBlock78,
     ReqSettingsBlock108,
     ReqSettingsBlock10D,
-    ReqSettingsBlock120
+    ReqSettingsBlock120,
+    ReqSettingsValues
 )]
 fn handle_settings(ctx: &mut LobbyCtx<'_, '_>, m: &LobbyMessage) -> Result<(), io::Error> {
     if let Some(settings) = SettingsRequest::read(m) {
@@ -70,6 +71,11 @@ fn handle_equip(ctx: &mut LobbyCtx<'_, '_>, m: &LobbyMessage) -> Result<(), io::
     Ok(())
 }
 
+#[recv(ReqItemSeen)]
+fn handle_item_seen(_ctx: &mut LobbyCtx<'_, '_>, _m: &LobbyMessage) -> Result<(), io::Error> {
+    Ok(())
+}
+
 #[recv(ReqOpenBox)]
 fn handle_open_lootbox(ctx: &mut LobbyCtx<'_, '_>, m: &LobbyMessage) -> Result<(), io::Error> {
     if let Some(open_box) = OpenBoxRequest::read(m) {
@@ -114,6 +120,7 @@ fn handle_career_profile(ctx: &mut LobbyCtx<'_, '_>, m: &LobbyMessage) -> Result
         };
         for message in career.reply(
             ctx.login,
+            &ctx.lobby.accounts,
             &ctx.lobby.collection,
             &ctx.lobby.ranked,
             &cards,
@@ -213,6 +220,8 @@ fn handle_create_or_practice(
         ctx.lobby,
         ctx.login,
         MatchLaunchSpec::PracticeRange,
+        ctx.session.local_ipv4(),
+        ctx.session.peer_ipv4(),
         |message| ctx.session.send(message),
     )?;
     ctx.lease.set_seat(seat);
@@ -238,6 +247,8 @@ fn handle_matchmake_queue(ctx: &mut LobbyCtx<'_, '_>, m: &LobbyMessage) -> Resul
             wall_time: ctx.wall_time,
             events: ctx.events,
         },
+        ctx.session.local_ipv4(),
+        ctx.session.peer_ipv4(),
         |message| ctx.session.send(message),
     )?;
     if seat.is_some() {
