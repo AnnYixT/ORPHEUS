@@ -23,8 +23,8 @@ use orpheus::{
 use orpheus_assets::{
     MANIFEST, StageProgress, TerminalProgress,
     cache::{
-        BUILD, DERIVATIONS_KEY, default_runtime_dir, default_state_dir, discover_game_install,
-        ensure_pack_auto_with_progress, is_pack_current, save_game_path,
+        BUILD, DERIVATIONS_KEY, default_app_dir, default_runtime_dir, default_state_dir,
+        discover_game_install, ensure_pack_auto_with_progress, is_pack_current, save_game_path,
     },
     locate_client_program,
 };
@@ -380,6 +380,7 @@ fn cmd_serve(args: impl Iterator<Item = OsString>) -> io::Result<()> {
     let ai_script_configured = opts.config.ai_script.is_some();
     let mod_script_configured = opts.config.mod_script.is_some();
     let debug_control_enabled = opts.config.debug_control;
+    init_server_log_file();
     let mut server = Server::start(opts.config)?;
     print_server_banner(&server, debug_control_enabled, ai_script_configured)?;
     run_interactive_loop(&server, ai_script_configured, mod_script_configured)?;
@@ -424,6 +425,7 @@ fn cmd_play(args: impl Iterator<Item = OsString>) -> io::Result<()> {
     let rpc_port = opts.config.rpc_port;
     let ai_script_configured = opts.config.ai_script.is_some();
     let debug_control_enabled = opts.config.debug_control;
+    init_server_log_file();
     stages.stage(2, "Starting local Battle.net / Lobby / Game server");
     let mut server = Server::start(opts.config)?;
     print_server_banner(&server, debug_control_enabled, ai_script_configured)?;
@@ -727,7 +729,39 @@ pub(crate) fn print_server_banner(
             status.digest
         );
     }
+    if let Some(log_path) = orpheus_core::log::log_file_path() {
+        println!("Server log file {}", log_path.display());
+    }
     Ok(())
+}
+
+pub(crate) fn init_server_log_file() {
+    let target = match env::var_os("ORPHEUS_LOG_FILE") {
+        Some(raw) => {
+            let text = raw.to_string_lossy();
+            let trimmed = text.trim();
+            if trimmed.is_empty()
+                || trimmed.eq_ignore_ascii_case("none")
+                || trimmed.eq_ignore_ascii_case("off")
+            {
+                return;
+            }
+            PathBuf::from(raw)
+        }
+        None => {
+            let Some(app_dir) = default_app_dir() else {
+                return;
+            };
+            app_dir.join("log").join("orpheus_server.log")
+        }
+    };
+    if let Ok(opened) = orpheus_core::log::set_log_file(&target) {
+        orpheus_core::log_info!(
+            "orpheus",
+            "ORPHEUS v{BUILD_VERSION} server log initialized at {}",
+            opened.display()
+        );
+    }
 }
 
 pub(crate) fn run_interactive_loop(

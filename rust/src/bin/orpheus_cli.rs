@@ -23,8 +23,8 @@ use orpheus_launcher::{
 };
 
 use crate::{
-    parse_host, parse_port, print_server_banner, resolve_runtime_pack, run_interactive_loop,
-    usage_error, validate_inspector_flags,
+    init_server_log_file, parse_host, parse_port, print_server_banner, resolve_runtime_pack,
+    run_interactive_loop, usage_error, validate_inspector_flags,
 };
 
 pub(crate) const HOST_USAGE: &str =
@@ -163,6 +163,7 @@ pub(crate) fn cmd_host(mut args: impl Iterator<Item = OsString>) -> io::Result<(
     let debug_control_enabled = config.debug_control;
     let stall_port = config.stall_port;
     let rpc_port = config.rpc_port;
+    init_server_log_file();
     let mut server = Server::start(config)?;
     print_server_banner(&server, debug_control_enabled, ai_script_configured)?;
     println!("LAN join command: orpheus join <your-lan-ip>:{stall_port} --rpc-port {rpc_port}");

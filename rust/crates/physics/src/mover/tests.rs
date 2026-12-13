@@ -2059,8 +2059,8 @@ fn withdrawing_an_airborne_drive_preserves_external_velocity() {
     assert!(mover.pose.velocity[0] > 49.0);
     let before = mover.pose.velocity;
     let drive = mover.owner_drive_velocity;
-    for axis in 0..3 {
-        mover.pose.velocity[axis] += external[axis];
+    for (vel, ext) in mover.pose.velocity.iter_mut().zip(external) {
+        *vel += ext;
     }
     mover.set_owner_move(None);
     for axis in 0..3 {

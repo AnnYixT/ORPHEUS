@@ -5,7 +5,9 @@
 
 use orpheus_lobby::lobby_transport::LobbyMessage;
 use orpheus_macro::OpcodeEnum;
+#[cfg(debug_assertions)]
 use orpheus_wire::jam_codec::{Fields, Value};
+#[cfg(debug_assertions)]
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(OpcodeEnum)]
@@ -85,6 +87,7 @@ const fn make_opcode(crc: Crcode, id: u32) -> u64 {
 }
 
 //DEBUG OUTPUT
+#[cfg(debug_assertions)]
 fn hex_bytes(bytes: &[u8]) -> String {
     bytes
         .iter()
@@ -108,12 +111,14 @@ impl DumpOptions {
     };
 }
 
+#[cfg(debug_assertions)]
 struct DumpOutput {
     lines: Vec<String>,
     options: DumpOptions,
     truncated: bool,
 }
 
+#[cfg(debug_assertions)]
 impl DumpOutput {
     fn new(options: DumpOptions) -> Self {
         Self {
@@ -137,6 +142,7 @@ impl DumpOutput {
     }
 }
 
+#[cfg(debug_assertions)]
 fn format_blob(bytes: &[u8], max_bytes: Option<usize>) -> String {
     match max_bytes {
         Some(0) if !bytes.is_empty() => format!("Blob [{}B]: ...", bytes.len()),
@@ -151,6 +157,7 @@ fn format_blob(bytes: &[u8], max_bytes: Option<usize>) -> String {
     }
 }
 
+#[cfg(debug_assertions)]
 fn dump_value_into(val: &Value, indent: usize, prefix: &str, out: &mut DumpOutput) -> bool {
     let pad = "  ".repeat(indent);
     match val {
@@ -197,6 +204,7 @@ fn dump_value_into(val: &Value, indent: usize, prefix: &str, out: &mut DumpOutpu
     }
 }
 
+#[cfg(debug_assertions)]
 fn dump_fields_into(fields: &Fields, indent: usize, out: &mut DumpOutput) -> bool {
     for (k, v) in fields {
         let field_prefix = format!("<{k:#04x}>: ");
@@ -207,8 +215,10 @@ fn dump_fields_into(fields: &Fields, indent: usize, out: &mut DumpOutput) -> boo
     true
 }
 
+#[cfg(debug_assertions)]
 static DUMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
+#[cfg(debug_assertions)]
 fn next_dump_seq() -> u64 {
     DUMP_SEQ.fetch_add(1, Ordering::Relaxed)
 }

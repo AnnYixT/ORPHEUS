@@ -1291,7 +1291,6 @@ impl WorldDelivery {
             })
             .collect()
     }
-
 }
 
 pub(super) fn command_prefix(

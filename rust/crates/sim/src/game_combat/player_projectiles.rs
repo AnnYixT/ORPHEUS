@@ -535,10 +535,9 @@ impl RoomSimulation {
                                         mine_room::mine_ecs_entity(&self.world, actor_entity),
                                     ) {
                                         if let Some(mut mine) =
-                                            self.world
-                                                .get_mut::<mine_room::DeployedMineComponent>(
-                                                    mine_entity,
-                                                )
+                                            self.world.get_mut::<mine_room::DeployedMineComponent>(
+                                                mine_entity,
+                                            )
                                         {
                                             mine.startup_owner = Some((controller, owner));
                                         }
