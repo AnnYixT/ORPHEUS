@@ -7009,6 +7009,94 @@ fn control_script_record_count(world: &crate::game_replication::WorldDelivery, p
 }
 
 #[test]
+fn temporary_control_waits_for_pet_create_and_baseline_ack_before_switching_component_44() {
+    use crate::{
+        game_egress::GameEgress,
+        game_replication::WorldDelivery,
+        match_scene::{PlayerAppearance, PlayerCard},
+        world::SkinTheme,
+    };
+    use std::time::Duration;
+
+    let ControlFixture {
+        mut scene,
+        source,
+        pet,
+        controller,
+        create,
+        ..
+    } = control_fixture();
+    let card = PlayerCard::default();
+    let viewer = PlayerAppearance {
+        entity: controller,
+        slot: 0,
+        team: 0,
+        card: &card,
+    };
+    let mut observer = WorldDelivery::new(controller);
+    observer.start(&scene, &viewer, 10).unwrap();
+    observer.created.insert(source.entity);
+    observer.create_bot(create);
+    observer.body = Some(crate::game_replication::Body {
+        id: source,
+        hero: crate::game_heroes::SOLDIER,
+        skin: SkinTheme::default(),
+    });
+
+    let mut egress = GameEgress::default();
+    let mut sequence = 0_u32;
+    let mut flush = |world: &mut WorldDelivery, tick: u32| {
+        for _ in 0..8 {
+            sequence += 1;
+            let sent = world
+                .send_frame(tick, vec![], false, None, &mut egress, |_| {
+                    Ok::<_, std::io::Error>(sequence)
+                })
+                .unwrap();
+            if sent.records.is_empty() {
+                break;
+            }
+            world.acknowledge(egress.acknowledge(sequence + 1, 1), Duration::ZERO);
+        }
+    };
+    flush(&mut observer, 10);
+    observer.created.remove(&pet);
+
+    // 1. Before pet OP_CREATE is acknowledged, Component 44 must NOT switch to the pet.
+    observer.queue_commands(11, &[temporary_control_forward(11)]);
+    observer
+        .advance_input(&mut scene, &viewer, RETAIL_QUANTA, 16)
+        .unwrap();
+    assert!(
+        control_possession_targets(&observer).is_empty(),
+        "must not possess pet before OP_CREATE is ACKed"
+    );
+
+    // 2. Once OP_CREATE is ACKed, if an un-ACKed scene_views stream exists for the pet,
+    // Component 44 must wait until its baseline is ACKed.
+    observer.created.insert(pet);
+    observer
+        .scene_views
+        .insert(pet, crate::script_stream::BodyStream::new(pet));
+    observer.queue_commands(12, &[temporary_control_forward(12)]);
+    observer
+        .advance_input(&mut scene, &viewer, RETAIL_QUANTA, 16)
+        .unwrap();
+    assert!(
+        control_possession_targets(&observer).is_empty(),
+        "must wait for pet baseline ACK before switching Component 44"
+    );
+
+    // 3. Once the pet's scene_views baseline is ACKed, Component 44 switches to the pet.
+    observer.scene_views.remove(&pet);
+    observer.queue_commands(13, &[temporary_control_forward(13)]);
+    observer
+        .advance_input(&mut scene, &viewer, RETAIL_QUANTA, 16)
+        .unwrap();
+    assert_eq!(control_possession_targets(&observer), vec![pet]);
+}
+
+#[test]
 fn temporary_control_cycle_parks_owner_steers_pet_and_returns_possession() {
     use crate::{
         game_egress::GameEgress,

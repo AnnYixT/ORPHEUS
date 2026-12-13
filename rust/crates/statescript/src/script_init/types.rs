@@ -185,6 +185,7 @@ pub enum StateKind {
     LivingBodyArray,
     Shockwave {
         managed: bool,
+        traveled: f32,
     },
     PlacementSelector {
         confirmed: bool,
@@ -729,6 +730,8 @@ pub struct CameraOrbitSettings {
     pub ground_collision_lift: bool,
     /// `STU_582E0D5F::m_1A76C130` — vertical camera clearance offset in meters.
     pub vertical_clearance: f64,
+    /// `STU_582E0D5F::m_4AB67781` — local camera offset vector (e.g. from `STU_CB3CA9A2`).
+    pub offset: [f64; 3],
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -785,6 +788,9 @@ impl Snapshot {
                     combined.ground_collision_lift |= settings.ground_collision_lift;
                     combined.vertical_clearance =
                         combined.vertical_clearance.max(settings.vertical_clearance);
+                    if settings.offset != [0.0; 3] {
+                        combined.offset = settings.offset;
+                    }
                 }
             }
         }

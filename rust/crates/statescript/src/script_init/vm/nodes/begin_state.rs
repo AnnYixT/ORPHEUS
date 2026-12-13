@@ -557,7 +557,10 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             "STUStatescriptStateWait" if registration.shape(is_elapsed_wait(node)) => {
                 StateKind::Wait
             }
-            "STUStatescriptStateShockwave" => StateKind::Shockwave { managed: false },
+            "STUStatescriptStateShockwave" => StateKind::Shockwave {
+                managed: false,
+                traveled: 0.0,
+            },
             "STU_861D9015" => StateKind::SprayPlacement(None),
             "STU_4C96470A" => StateKind::PlacementSelector {
                 confirmed: false,

@@ -348,6 +348,7 @@ fn camera_orbit_state_evaluates_ground_lift_and_vertical_clearance() {
         Some(CameraOrbitSettings {
             ground_collision_lift: true,
             vertical_clearance: 0.5,
+            offset: [0.0; 3],
         })
     );
 }
@@ -461,4 +462,105 @@ fn skin_override_flag_gates_deployable_skin_from_casc_components() {
         EntityCreateComponents::from_component_names(["STU_F6AAC17F"]),
         EntityCreateComponents::from_bits(EntityCreateComponents::BIT_SKIN_OVERRIDE)
     );
+}
+
+#[test]
+fn spawn_room_pet_seeds_vitals_and_hud_variables_before_vm_start() {
+    use orpheus_statescript::script_init::{HUD_HEALTH, HUD_MAX_HEALTH, OWNER_HEALTH};
+    use orpheus_statescript::script_wire::Value;
+
+    const PET_DEF: u64 = 0x0400_0000_0000_011A;
+    const PET_ID: u32 = 0xC000_0001;
+    let bundle = serde_json::json!({
+        "version": 1,
+        "missing": [],
+        "bodies": {},
+        "entities": {
+            format!("0x{PET_DEF:016X}"): {
+                "name": "Barrier pet",
+                "weapons": [],
+                "components": ["STUHealthComponent", "STUPetComponent", "STUStatescriptComponent"],
+                "graphs": [{ "m_75408640": 7 }]
+            }
+        },
+        "graphs": [{
+            "index": 7,
+            "header": {
+                "m_nodesBitCount": 2,
+                "m_statesBitCount": 1,
+                "m_remoteSyncNodesBitCount": 1,
+                "m_syncVarsBitCount": 1
+            },
+            "fields": {},
+            "containers": {},
+            "items": 1,
+            "unknown_nodes": [],
+            "states": [],
+            "entries": [0],
+            "remote": [null],
+            "sync_vars": [],
+            "nodes": [{
+                "pos": 0, "uid": 0, "rid": 0, "remote": -1, "state": null,
+                "client_only": 0, "server_only": 0,
+                "class": "STUStatescriptEntry",
+                "fields": {}
+            }]
+        }]
+    });
+    let graphs = Arc::new(GraphStore::from_json(&serde_json::to_vec(&bundle).unwrap()).unwrap());
+    let mut room = RoomSimulation::new(Vec::new()).unwrap();
+    room.set_script_graphs(graphs, 0x0160_0000_0000_0001);
+    room.spawn_room_pet(
+        0xA000_0001,
+        0,
+        PET_ID,
+        PET_DEF,
+        None,
+        [0.0; 3],
+        0,
+        Some(1600.0),
+        None,
+        10,
+    );
+
+    let pet = room.pet(PET_ID).expect("pet spawned");
+    let snap = pet
+        .component
+        .as_ref()
+        .and_then(|c| c.snapshot())
+        .expect("pet snapshot");
+    assert_eq!(
+        snap.variables.get(&OWNER_HEALTH),
+        Some(&Value::Float(1600.0))
+    );
+    assert_eq!(snap.variables.get(&HUD_HEALTH), Some(&Value::Float(1600.0)));
+    assert_eq!(
+        snap.variables.get(&HUD_MAX_HEALTH),
+        Some(&Value::Float(1600.0))
+    );
+
+    if let Some(mut p) = room.pet_mut(PET_ID) {
+        if let Some(v) = p.vitals.as_mut() {
+            v.damage(
+                400.0,
+                crate::vitals::Death {
+                    time: 0.0,
+                    frame: 11,
+                    killer: 0xA000_0002,
+                },
+            );
+        }
+    }
+    room.advance_deployables(11);
+    let pet = room.pet(PET_ID).expect("pet alive");
+    let snap = pet
+        .component
+        .as_ref()
+        .and_then(|c| c.snapshot())
+        .expect("pet snapshot");
+    assert_eq!(
+        snap.variables.get(&OWNER_HEALTH),
+        Some(&Value::Float(1200.0))
+    );
+    assert_eq!(snap.variables.get(&HUD_HEALTH), Some(&Value::Float(1200.0)));
 }

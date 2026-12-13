@@ -642,7 +642,10 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             StateKind::Shockwave { .. } => {
                 if let Some(state) = self.state_mut(key) {
                     state.ground_wave = None;
-                    state.kind = StateKind::Shockwave { managed: false };
+                    state.kind = StateKind::Shockwave {
+                        managed: false,
+                        traveled: 0.0,
+                    };
                 }
             }
             StateKind::PlacementSelector { .. } => {

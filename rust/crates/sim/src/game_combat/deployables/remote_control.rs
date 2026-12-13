@@ -39,6 +39,48 @@ impl RoomSimulation {
         .then_some((pet.definition, pet.position, pet.yaw, pet.team))
     }
 
+    pub(crate) fn temporary_control_camera_orbit(
+        &self,
+        target: u32,
+    ) -> Option<crate::script_init::CameraOrbitSettings> {
+        let &ecs_entity = self.actors_index().pet_entities.get(&target)?;
+        self.world
+            .get::<RoomPet>(ecs_entity)?
+            .component
+            .as_ref()?
+            .active_camera_orbit()
+    }
+
+    pub(crate) fn temporary_control_spawn_position(&self, target: u32, mut position: Vec3) -> Vec3 {
+        if let Some(orbit) = self.temporary_control_camera_orbit(target) {
+            if orbit.ground_collision_lift || orbit.vertical_clearance > 0.0 {
+                let probe = [position[0], position[1] + 1.0, position[2]];
+                let site = crate::script_init::Site {
+                    entity: target,
+                    instance: 0,
+                    graph: 0,
+                    node: None,
+                };
+                if let Some(hit) = self
+                    .spatial()
+                    .spatial_frame
+                    .as_ref()
+                    .and_then(|(_, frame)| {
+                        frame
+                            .ray_cast(site, 0, probe, [0.0, -1.0, 0.0], 2.5)
+                            .flatten()
+                    })
+                {
+                    let floor_y = probe[1] - hit.distance;
+                    if position[1] < floor_y {
+                        position[1] = floor_y;
+                    }
+                }
+            }
+        }
+        position
+    }
+
     pub(crate) fn start_temporary_control(
         &mut self,
         source: BodyId,
@@ -95,7 +137,7 @@ impl RoomSimulation {
             .spatial_frame
             .as_ref()
             .map(|(_, f)| Arc::clone(f));
-        let (mut mover, mut component) = {
+        let (mut mover, mut component, pet_vitals) = {
             let Some(mut pet) = self.world.get_mut::<RoomPet>(ecs_entity) else {
                 return Ok(false);
             };
@@ -106,10 +148,37 @@ impl RoomSimulation {
                 pet.control_mover = Some(mover);
                 return Ok(false);
             };
-            (mover, component)
+            (mover, component, pet.vitals.clone())
         };
         if let Some(mut env) = self.world.get_resource_mut::<ScriptEnvResource>() {
             env.spatial_frame = frame;
+        }
+        if let Some(ref v) = pet_vitals {
+            if v.maximum() > 0.0 {
+                if let Some(mut sv) = self
+                    .world
+                    .get_mut::<crate::room_script_world::components::ScriptVitalsComponent>(
+                    ecs_entity,
+                ) {
+                    sv.vitals = v.clone();
+                }
+                let mut host = RoomScriptWorld::new(&mut self.world, ecs_entity);
+                let _ = component.set_entity_variable(
+                    crate::script_init::OWNER_HEALTH,
+                    crate::script_wire::Value::Float(v.total()),
+                    &mut host,
+                );
+                let _ = component.set_entity_variable(
+                    crate::script_init::HUD_HEALTH,
+                    crate::script_wire::Value::Float(v.total()),
+                    &mut host,
+                );
+                let _ = component.set_entity_variable(
+                    crate::script_init::HUD_MAX_HEALTH,
+                    crate::script_wire::Value::Float(v.maximum()),
+                    &mut host,
+                );
+            }
         }
         if let Some(modifiers) = component.published_movement_modifiers() {
             mover.track_modifiers(command.frame, modifiers);

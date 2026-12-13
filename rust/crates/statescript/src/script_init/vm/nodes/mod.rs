@@ -630,6 +630,7 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                     .world
                     .admits_generic_player_runtime(self.site(id, node)) =>
             {
+                self.capture_frame_action(id, node);
                 self.follow(id, node, "m_outPlug", caller, depth)?;
                 Ok(true)
             }
@@ -1192,12 +1193,7 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                 Ok(true)
             }
             "STUStatescriptActionEffect" => {
-                // The captured 104319 reference runs this presentation-only
-                // action as a continuation no-op; the server executes no
-                // effect here. The handful of presentation graphs that also
-                // replicate frame-action variables are unrelated locations,
-                // and their projection rows already flow through the frame
-                // action variable table.
+                self.capture_frame_action(id, node);
                 self.follow(id, node, "m_outPlug", caller, depth)?;
                 Ok(true)
             }

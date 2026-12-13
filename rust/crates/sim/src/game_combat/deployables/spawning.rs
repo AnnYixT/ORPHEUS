@@ -285,6 +285,7 @@ impl RoomSimulation {
                 spatial_frame,
                 None,
                 false,
+                vitals.as_ref(),
             )
         } else {
             None
@@ -645,6 +646,7 @@ impl RoomSimulation {
                 spatial_frame,
                 spawn.on_spawn_graph,
                 false,
+                None,
             )
         } else {
             None
@@ -1302,12 +1304,46 @@ impl RoomSimulation {
                     let wire_vitals = pet.create_components.1;
                     pet.vitals.as_mut().map(|vitals| {
                         (
+                            vitals.clone(),
                             take_entity_health(id, vitals, wire_vitals),
                             vitals.death().is_some(),
                         )
                     })
                 });
-                if let Some((health_update, died)) = health_info {
+                if let Some((latest_vitals, health_update, died)) = health_info {
+                    if latest_vitals.maximum() > 0.0 {
+                        if let Some(mut sv) = self
+                            .world
+                            .get_mut::<crate::room_script_world::components::ScriptVitalsComponent>(
+                                entity,
+                            )
+                        {
+                            sv.vitals = latest_vitals.clone();
+                        }
+                        if let Some(mut comp) = self
+                            .world
+                            .get_mut::<RoomPet>(entity)
+                            .and_then(|mut p| p.component.take())
+                        {
+                            let mut host = crate::room_script_world::RoomScriptWorld::new(
+                                &mut self.world,
+                                entity,
+                            );
+                            let _ = comp.set_entity_variable(
+                                crate::script_init::OWNER_HEALTH,
+                                crate::script_wire::Value::Float(latest_vitals.total()),
+                                &mut host,
+                            );
+                            let _ = comp.set_entity_variable(
+                                crate::script_init::HUD_HEALTH,
+                                crate::script_wire::Value::Float(latest_vitals.total()),
+                                &mut host,
+                            );
+                            if let Some(mut p) = self.world.get_mut::<RoomPet>(entity) {
+                                p.component = Some(comp);
+                            }
+                        }
+                    }
                     self.events_mut().scripted_health.extend(health_update);
                     if died || script_dead {
                         dead_pets.push(id);

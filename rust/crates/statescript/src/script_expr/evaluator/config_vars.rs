@@ -837,6 +837,7 @@ impl Evaluator {
                     .ok_or_else(|| EvalError::UnsupportedConfig(class.into()))?;
                 Value::Entity(related)
             }
+            "STU_CB3CA9A2" => self.ray_clearance_distance(config, context, nested)?,
             "STU_0340A42A" => {
                 if !native_shape(config, class, Some("m_entity")) {
                     return Err(EvalError::UnsupportedConfig(class.into()));

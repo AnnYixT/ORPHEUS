@@ -59,6 +59,11 @@ impl WorldDelivery {
                     .simulation()
                     .controllable_pet(source, lease.target)
                     .is_some()
+                    && self.created.contains(&lease.target)
+                    && self
+                        .scene_views
+                        .get(&lease.target)
+                        .is_none_or(|view| view.base().is_some())
             });
         let current = self
             .temporary_control
@@ -94,6 +99,9 @@ impl WorldDelivery {
             else {
                 return Ok(());
             };
+            let position = scene
+                .simulation()
+                .temporary_control_spawn_position(lease.target, position);
             let mover = scene.player_spawn_mover_at(definition, team, position, yaw)?;
             if scene
                 .simulation_mut()

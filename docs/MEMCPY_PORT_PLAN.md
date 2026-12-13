@@ -74,7 +74,7 @@
 
 ---
 
-### 阶段 3：补齐核心 Wire 载荷/镜头/动作通道，并击穿 PR `#222` 暴露的 5 个实机硬伤
+### 阶段 3：补齐核心 Wire 载荷/镜头/动作通道，并击穿 PR `#222` 暴露的 5 个实机硬伤 ✅
 先打通阶段 3 实机强依赖的 3 条通用引擎通道，再逐一验收 [STATE.md](STATE.md) 挂着的 5 项实机硬伤：
 - **前置通用通道（零硬编码）**：
   1. **补完 5 处未完成 StateScript Wire 编码器**：在 [script_codecs.rs](../rust/crates/statescript/src/script_codecs.rs) 与 [projection.rs](../rust/crates/sim/src/script_snapshot_wire/projection.rs) 补齐 `Family::Shockwave`（`has_list`、`n`、`items`、`f` 传播距离）、`Family::TwoVectorsS64`（可选 6 个 `f32`）、`Family::Flags13`（`H=0` 同步 `low/more/high`）、`Family::Time16S64` / `NoneU8` / `Blink` 真实载荷，并在 `Family::parse()` 补注册 `"bit"`（`STU_4BD2E886`）与 `"stack_counter"`（`STU_491F6FF1`）。
@@ -205,7 +205,7 @@
 | **Push #2** ✅ | 阶段 2 | 5 大通用协议机制落地过测 | 已推 `0eba6e41`，7/7 CI 绿 |
 | **Push #2.5** ✅ | 合流 `integration/memcpy-104319` + 斜面修复 | 解清冲突、修完 6 处斜面与放置凸包问题、14 项门禁 + 全单测 + `0688.col` 回归绿 | 已推 `39473d9f`，同步更新总计划 |
 | **Push #2.8** ✅ | 阶段 2.5 | `22206`/`22204`/`24501` 路由、`Settings_v0.ini` 300 FPS、注入器、`host`/`game-host`、`OP_DESTROY` 爆心契约、空皮肤、`62.5 Hz` 小房间同步全过测 | 已推并验证 7/7 CI 绿 |
-| **Push #3** | 阶段 3 | 5 处 Wire 编码器、`STUStatescriptActionEffect` 16 条批处理、相机轨道接入、以及 5 项实机硬伤修通复测 | 推送并更新 Draft PR 验收清单 |
+| **Push #3** ✅ | 阶段 3 | 5 处 Wire 编码器、`STUStatescriptActionEffect` 16 条批处理、相机轨道接入、以及 5 项实机硬伤修通复测 | 已推并验证 7/7 CI 绿 |
 | **Push #4** | 阶段 4（4A–4F） | `memcpy-fixes` 13 项 `honest gaps` + 25 份共享底层契约 + 9 项 `orpheus-assets` 推导 + `H=0` 绑定/校正全清零 | 推送并验证 7/7 CI 绿 |
 | **Push #5（5A–5D）** | 阶段 5 | 按 `5A` → `5B` → `5C` → `5D` 每批收口一次，59 项英雄契约与 32 英雄实机机制清零 | **每完成一批推送一次**，小步可二分 |
 | **Push #6（6A–6B）** | 阶段 6 | 6A（全模式/死亡观战/`20308`/TAB/靶场）与 6B（退房/活动/好友/组队/LFG/职责队列/排行榜/商店）分两次推送 | 推送并验证 7/7 CI 绿 |

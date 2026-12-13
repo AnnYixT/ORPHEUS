@@ -191,6 +191,7 @@ impl RoomSimulation {
         spatial_frame: Option<Arc<RoomSpatialFrame>>,
         extra_graph: Option<u64>,
         allow_empty: bool,
+        initial_vitals: Option<&Vitals>,
     ) -> Option<Component> {
         let mut graph_ids = Vec::new();
         let body_opt = graphs
@@ -290,11 +291,21 @@ impl RoomSimulation {
                     ..Default::default()
                 },
                 crate::room_script_world::components::ScriptVitalsComponent {
-                    vitals: Vitals::new(0.0, 0.0, 0.0),
+                    vitals: initial_vitals
+                        .cloned()
+                        .unwrap_or_else(|| Vitals::new(0.0, 0.0, 0.0)),
                     death_source: None,
                 },
                 crate::room_script_world::components::ScriptRequestsOutboxComponent::default(),
             ));
+        } else if let Some(v) = initial_vitals.filter(|v| v.maximum() > 0.0) {
+            if let Some(mut sv) = self
+                .world
+                .get_mut::<crate::room_script_world::components::ScriptVitalsComponent>(
+                ecs_entity,
+            ) {
+                sv.vitals = v.clone();
+            }
         }
         if self
             .world
@@ -305,11 +316,26 @@ impl RoomSimulation {
                 crate::room_script_world::components::ScriptTagsAndModsComponent::default(),
             );
         }
+        let mut startup_vars = Variables::new();
+        if let Some(v) = initial_vitals.filter(|v| v.maximum() > 0.0) {
+            startup_vars.insert(
+                crate::script_init::OWNER_HEALTH,
+                crate::script_wire::Value::Float(v.total()),
+            );
+            startup_vars.insert(
+                crate::script_init::HUD_HEALTH,
+                crate::script_wire::Value::Float(v.total()),
+            );
+            startup_vars.insert(
+                crate::script_init::HUD_MAX_HEALTH,
+                crate::script_wire::Value::Float(v.maximum()),
+            );
+        }
         let mut host = crate::room_script_world::RoomScriptWorld::new(&mut self.world, ecs_entity);
         Component::start_with_public_schema(
             graphs,
             entity,
-            Variables::new(),
+            startup_vars,
             roots,
             tick,
             &mut host,
@@ -353,6 +379,7 @@ impl RoomSimulation {
             spatial_frame,
             None,
             true,
+            None,
         )
     }
 
@@ -761,6 +788,7 @@ impl RoomSimulation {
                 spatial_frame,
                 None,
                 false,
+                None,
             )
         } else {
             None

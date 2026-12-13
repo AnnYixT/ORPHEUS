@@ -396,7 +396,10 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             && self.collect_shockwave(key, node, 0.0)?
         {
             if let Some(state) = self.state_mut(key) {
-                state.kind = StateKind::Shockwave { managed: true };
+                state.kind = StateKind::Shockwave {
+                    managed: true,
+                    traveled: 0.0,
+                };
             }
             self.register_tick(key, self.machine.now_ms);
         } else if self.world.admits_generic_player_runtime(site) {
@@ -478,7 +481,10 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             }
         }
         if self.collect_shockwave(key, node, 0.0)? {
-            self.state_mut(key).expect("wave state").kind = StateKind::Shockwave { managed: true };
+            self.state_mut(key).expect("wave state").kind = StateKind::Shockwave {
+                managed: true,
+                traveled: 0.0,
+            };
             self.register_tick(key, self.machine.now_ms);
         } else {
             self.report(site, Issue::UnsupportedField("ground wave room sample"));
@@ -571,6 +577,12 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                 let elapsed = self.machine.now_ms.saturating_sub(state.start_ms);
                 let reach = wave.reach(elapsed);
                 let finished = reach >= wave.distance;
+                if let Some(state) = self.state_mut(key) {
+                    state.kind = StateKind::Shockwave {
+                        managed: true,
+                        traveled: reach as f32,
+                    };
+                }
                 if !self.collect_shockwave(key, node, reach)? {
                     self.report(
                         self.site(key.instance, node),

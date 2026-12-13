@@ -859,8 +859,15 @@ fn state_payload(state: &State, codec: &Codec, now_ms: u64) -> Option<StatePaylo
             | StateKind::GamePadVibration,
             Some("none"),
         ) if codec.empty() => StatePayload::new(),
-        (StateKind::Shockwave { .. }, Some("shockwave")) => {
-            StatePayload::from([("has_list".into(), Value::Bool(false))])
+        (StateKind::Shockwave { managed, traveled }, Some("shockwave")) => {
+            if managed {
+                StatePayload::from([
+                    ("has_list".into(), Value::Bool(true)),
+                    ("f".into(), Value::Float(f64::from(traveled))),
+                ])
+            } else {
+                StatePayload::from([("has_list".into(), Value::Bool(false))])
+            }
         }
         (StateKind::BooleanSwitch(current), Some("switch")) => {
             StatePayload::from([("current".into(), Value::Bool(current))])
@@ -918,6 +925,14 @@ fn state_payload(state: &State, codec: &Codec, now_ms: u64) -> Option<StatePaylo
             ("top".into(), Value::Bool(top)),
             ("under".into(), Value::Bool(under)),
         ]),
+        (StateKind::Stack { top, under }, Some("stack_counter")) => StatePayload::from([
+            ("top".into(), Value::Bool(top)),
+            ("under".into(), Value::Bool(under)),
+            (
+                "counter".into(),
+                Value::Integer(i64::from(state.activation)),
+            ),
+        ]),
         (StateKind::Ability { flags }, Some("ability")) => {
             let mut payload =
                 StatePayload::from([("flags".into(), Value::Integer(i64::from(flags)))]);
@@ -951,14 +966,19 @@ fn state_payload(state: &State, codec: &Codec, now_ms: u64) -> Option<StatePaylo
         (
             StateKind::Plain | StateKind::PhaseScriptList | StateKind::HitTracker { .. },
             Some("hits"),
-        )
-        | (StateKind::PhaseTransition, Some("bit"))
-        | (
+        ) => StatePayload::new(),
+        (StateKind::PhaseTransition, Some("bit")) => {
+            StatePayload::from([("value".into(), Value::Bool(state.active))])
+        }
+        (
             StateKind::Plain | StateKind::TeleportEffect,
             Some("blink" | "time16+s64" | "two_vectors+s64"),
         )
-        | (StateKind::RecallRewind, Some("time16+s64"))
-        | (
+        | (StateKind::RecallRewind, Some("time16+s64")) => StatePayload::from([(
+            "time".into(),
+            Value::Integer(i64::try_from(state.start_ms).unwrap_or(0)),
+        )]),
+        (
             StateKind::Plain
             | StateKind::PlacementSelector { .. }
             | StateKind::PlacementCast { .. },

@@ -520,10 +520,15 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             .and_then(pool_number)
             .filter(|v| v.is_finite() && *v >= 0.0)
             .unwrap_or(0.0);
+        let offset = match self.evaluate(id, node, field(&node.fields, "m_4AB67781"), None) {
+            Some(Value::Vector(v)) if v.iter().all(|c| c.is_finite()) => v,
+            _ => [0.0; 3],
+        };
         if let Some(state) = self.state_mut(key) {
             state.kind = StateKind::CameraOrbit(crate::script_init::CameraOrbitSettings {
                 ground_collision_lift,
                 vertical_clearance,
+                offset,
             });
         }
         Ok(())

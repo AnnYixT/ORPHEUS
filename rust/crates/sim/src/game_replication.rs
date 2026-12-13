@@ -593,7 +593,7 @@ pub struct WorldDelivery {
     pub owner_script_fault: Option<OwnerScriptFault>,
     projectile_destroys: HashMap<u32, (BodyId, ProjectileToken)>,
     biotic_views: BTreeMap<u32, BioticView>,
-    scene_views: BTreeMap<u32, BodyStream<ProjectedSnapshot>>,
+    pub(crate) scene_views: BTreeMap<u32, BodyStream<ProjectedSnapshot>>,
     retiring_nameplate_chunks: HashSet<(u32, u32)>,
     observed_projectiles: observed_projectiles::ObservedProjectiles,
     projectile_references: scripted_projectiles::ProjectileReferences,
