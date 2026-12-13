@@ -234,6 +234,7 @@ pub enum StateKind {
         child: Option<u16>,
     },
     ConstantAccel,
+    RailDrive,
     WallClimb,
     Grapple,
     RecallHistory,
@@ -847,6 +848,10 @@ pub enum InitFault {
         frame: u32,
         now_ms: u64,
     },
+    ClockOrder {
+        requested_ms: u64,
+        now_ms: u64,
+    },
     Halted,
     PlugDepth,
 }
@@ -893,6 +898,15 @@ impl fmt::Display for InitFault {
             Self::PendingShots => f.write_str("statescript shot queue limit exceeded"),
             Self::FrameOrder { frame, now_ms } => {
                 write!(f, "statescript frame {frame} starts before {now_ms} ms")
+            }
+            Self::ClockOrder {
+                requested_ms,
+                now_ms,
+            } => {
+                write!(
+                    f,
+                    "statescript clock {requested_ms} ms is before {now_ms} ms"
+                )
             }
             Self::Halted => f.write_str("statescript component halted after a failed operation"),
             Self::PlugDepth => f.write_str("statescript initialization plug depth exceeded"),

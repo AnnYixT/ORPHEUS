@@ -26,6 +26,12 @@ mod launch_origin;
 mod projectile_expiry_profile;
 mod shield_presentation;
 
+impl PlayerBodyRuntime {
+    fn script_world(&mut self) -> crate::room_script_world::RoomScriptWorld<'_> {
+        crate::room_script_world::RoomScriptWorld::new(&mut self.ecs, self.subject)
+    }
+}
+
 #[test]
 #[ignore = "requires separately prepared 104319 Junkenstein runtime"]
 fn castle_summoner_deadeye_sightlines_follow_real_collision() {
@@ -1279,9 +1285,40 @@ fn player_natives_follow_the_verified_owner_and_override_shapes() {
     );
 
     let ai = json!({"$":"STU_DB742151","m_entity":owner,"m_EE729DCB":0});
-    assert_eq!(evaluate(&mut runtime, &ai), Ok(Value::Entity(0)));
+    assert_eq!(
+        evaluate(&mut runtime, &ai),
+        Ok(Value::Entity(spawn.controller))
+    );
     let path = json!({"$":"STU_D3EB8D87","m_00903303":ai,"m_EE729DCB":0});
     assert_eq!(evaluate(&mut runtime, &path), Ok(Value::Bool(false)));
+    assert!(runtime.env().spatial_frame.is_none());
+    let site = Site {
+        entity: spawn.entity,
+        instance: 1,
+        graph: 42,
+        node: Some(0),
+    };
+    let mut host = runtime.script_world();
+    assert_eq!(
+        host.entity_variable(spawn.controller, 32581),
+        Some(Value::Null)
+    );
+    assert_eq!(host.entity_variable(spawn.controller + 0x100, 32581), None);
+    assert_eq!(
+        host.entity_component92(site, spawn.controller + 0x100),
+        None
+    );
+    let mut weapon = crate::script_init::AiWeaponOverride {
+        target: spawn.entity,
+        slot: 0,
+        identifier: 0x0d80_0000_0000_023a,
+        enabled: false,
+        priority: 2.0,
+        prefer_later: false,
+    };
+    assert_eq!(host.ai_weapon_override(site, weapon, true), Some(false));
+    weapon.target = spawn.controller + 0x100;
+    assert_eq!(host.ai_weapon_override(site, weapon, true), None);
     let other_path =
         json!({"$":"STU_D3EB8D87","m_00903303":{"$":"STU_DB742151","m_entity":dynamic}});
     assert_eq!(
@@ -1818,6 +1855,7 @@ fn entity_relations_resolve_only_the_active_player_pair() {
     let target = json!({"$":"STUConfigVarDynamic","m_identifier":400,"m_60DB8F99":true});
     let owner = json!({"$":"STU_F76C486C","m_D63CBEC2":target,"m_EE729DCB":0});
     let possessor = json!({"$":"STU_F7262B36","m_801B298F":target});
+    let primary_possessor = json!({"$":"STU_DB742151","m_entity":target});
     let body = json!({"$":"STU_0AC15F78","m_entity":target});
     let invalid_owner = json!({"$":"STU_F76C486C","m_D63CBEC2":target,"m_EE729DCB":1});
     let evaluate = |runtime: &mut PlayerBodyRuntime, config: &Json, target: Value| {
@@ -1865,6 +1903,19 @@ fn entity_relations_resolve_only_the_active_player_pair() {
         evaluate(&mut second, &possessor, Value::Entity(replacement.entity)),
         Ok(Value::Entity(spawn.controller))
     );
+    for (runtime, entity) in [
+        (&mut first, spawn.entity),
+        (&mut second, replacement.entity),
+    ] {
+        assert_eq!(
+            evaluate(runtime, &primary_possessor, Value::Entity(entity)),
+            Ok(Value::Entity(spawn.controller))
+        );
+        assert_eq!(
+            evaluate(runtime, &primary_possessor, Value::Entity(spawn.controller)),
+            Ok(Value::Entity(spawn.controller))
+        );
+    }
     for entity in [spawn.entity, spawn.controller, 0] {
         assert_eq!(
             evaluate(&mut second, &owner, Value::Entity(entity)),
@@ -2143,8 +2194,7 @@ fn owner_startup_evaluates_owned_entity_count_without_an_ai_controller() {
         "{:?}",
         snapshot.diagnostics
     );
-    // SetVar supplies integer zero as its initial accumulator. The unbound
-    // count leaves that value intact without looking up an ownership registry.
+    // The owner has no registered deployments before its first room sample.
     assert_eq!(snapshot.variables[&DESTINATION], Value::Integer(0));
 }
 
@@ -2710,6 +2760,113 @@ fn verified_body_starts_fresh_instances_and_advances_only_its_own_retail_clock()
         .unwrap();
     assert_eq!(first.pose().throttles, [0, 0]);
     assert_eq!(first.component.now_ms(), 202 * FRAME_MS - 1);
+}
+
+#[test]
+fn placement_area_reads_the_subject_attachment_without_eye_fallback() {
+    use crate::{
+        game_content::AreaScriptPlacement,
+        room_primitives::MAP_ENTITY_BIT,
+        room_script_world::components::{PlacementAreas, ScriptEnvResource},
+        script_init::{Component, MAX_INIT_WORK, Root},
+        script_wire::Variables,
+    };
+    use serde_json::json;
+    use std::sync::Arc;
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../fixtures/behavior/owner-model-hardpoints-v1.json"
+    ))
+    .unwrap();
+    let input = &fixture["input"];
+    let body: crate::script_graph::Body = serde_json::from_value(serde_json::json!({
+        "name": "Synthetic model", "graphs": [], "weapons": [],
+        "model_hardpoints": input["model_hardpoints"],
+    }))
+    .unwrap();
+    let (factory, spawn) = fixture_body_factory();
+    let mut runtime = factory.start(spawn).unwrap();
+
+    let cases: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../fixtures/behavior/statescript-placement-area-v1.json"
+    ))
+    .unwrap();
+    let probe = &cases["input"]["body_probe"];
+    let placement: AreaScriptPlacement = serde_json::from_value(probe["area"].clone()).unwrap();
+    let area = MAP_ENTITY_BIT | placement.placeable;
+    runtime.pose_mut().position = [3.0, 4.0, 5.0];
+    runtime.pose_mut().eye_position = Some([3.25, 4.75, 4.5]);
+    runtime
+        .ecs
+        .insert_resource(PlacementAreas::new(&[placement]));
+    let bundle = json!({
+        "version": 1, "bodies": {}, "missing": [],
+        "graphs": [{
+            "index": 1, "items": 2, "states": [], "entries": [0], "remote": [],
+            "sync_vars": [], "containers": {}, "unknown_nodes": [], "fields": {},
+            "header": {
+                "m_nodesBitCount": 4, "m_statesBitCount": 4,
+                "m_remoteSyncNodesBitCount": 4, "m_syncVarsBitCount": 4
+            },
+            "nodes": [
+                {"pos": 0, "rid": 0, "uid": 0, "remote": -1, "class": "STUStatescriptEntry",
+                 "client_only": false, "server_only": false,
+                 "fields": {"m_outPlug": {"$": "Plug", "links": [[1, "m_inPlug"]]}}},
+                {"pos": 1, "rid": 1, "uid": 1, "remote": -1,
+                 "client_only": false, "server_only": false,
+                 "class": "STUStatescriptActionSetVar", "fields": {
+                     "m_ADEB6E05": true,
+                     "m_out_Var": {"$": "STUConfigVarDynamic", "m_identifier": 60, "m_60DB8F99": true},
+                     "m_value": {
+                         "$": "STU_73E1C5F0",
+                         "m_entity": {"$": "STU_B5A0CAF0"},
+                         "m_A8D12F28": {
+                             "$": "STU_FC99C77E",
+                             "m_entity": {"$": "STUConfigVarDynamic", "m_identifier": 61, "m_60DB8F99": true},
+                             "m_hardPoint": {"$": "STUConfigVarHardPoint", "m_hardPoint": input["hardpoint"]}
+                         }
+                     }
+                 }}
+            ]
+        }]
+    });
+    let graphs = Arc::new(GraphStore::from_json(&serde_json::to_vec(&bundle).unwrap()).unwrap());
+
+    runtime
+        .ecs
+        .insert_resource(ScriptEnvResource::new(Arc::clone(&graphs), 0));
+    for case in probe["samples"].as_array().unwrap() {
+        runtime.pose_mut().movement.yaw = serde_json::from_value(case["yaw"].clone()).unwrap();
+        runtime.pose_mut().model_hardpoints = if case["model"].as_bool().unwrap() {
+            body.model_geometry(0)
+        } else {
+            assert_eq!(
+                runtime.script_world().body_eye_position(spawn.entity),
+                Some([3.25, 4.75, 4.5])
+            );
+            None
+        };
+        let component = Component::start(
+            Arc::clone(&graphs),
+            area,
+            Variables::from([(61, Value::Entity(spawn.entity))]),
+            vec![Root::new(1, 1)],
+            0,
+            &mut runtime.script_world(),
+            MAX_INIT_WORK,
+        )
+        .unwrap();
+        let snapshot = component.snapshot().unwrap();
+        assert!(
+            snapshot.diagnostics.is_empty(),
+            "{:?}",
+            snapshot.diagnostics
+        );
+        assert_eq!(
+            snapshot.variables.get(&60),
+            Some(&Value::Bool(case["inside"].as_bool().unwrap())),
+            "{case}"
+        );
+    }
 }
 
 #[test]
@@ -3281,6 +3438,14 @@ fn body_world_queries_only_expose_its_body_and_available_mode_variable_table() {
             .entity_variable(GAME_MODE_ENTITY, 2),
         Some(Value::Null)
     );
+    // A bound controller has a known, empty table even before the first sample.
+    assert_eq!(
+        runtime_tmp
+            .script_world()
+            .entity_variable(spawn.controller, 1),
+        Some(Value::Null)
+    );
+    runtime_tmp.subject_comp_mut().controller = spawn.controller + 1;
     for foreign in [0, spawn.controller, spawn.entity, spawn.entity + 1] {
         assert_eq!(runtime_tmp.script_world().entity_variable(foreign, 1), None);
     }
@@ -4434,6 +4599,7 @@ fn prepared_wheel_packet_bindings_reach_both_authored_handlers() {
         }
         let mut runtime = PlayerBodyRuntime {
             component,
+            room_membership: None,
             ecs,
             subject,
             codecs: Arc::new(CodecTable::from_json(r#"{"classes":{}}"#).unwrap()),

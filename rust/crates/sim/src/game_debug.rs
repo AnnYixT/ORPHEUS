@@ -657,5 +657,6 @@ fn state_kind_summary(kind: StateKind) -> (&'static str, Option<u8>) {
         StateKind::HeroOverride => ("HeroOverride", None),
         StateKind::AiTactic => ("AiTactic", None),
         StateKind::FieldDrivenState => ("FieldDrivenState", None),
+        StateKind::RailDrive => ("RailDrive", None),
     }
 }

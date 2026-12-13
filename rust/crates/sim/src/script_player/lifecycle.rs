@@ -14,8 +14,8 @@ use crate::{
     pve_encounter::messages::{DefenderMessage, DefenderSighting, SIGHTING},
     script_codecs::CodecTable,
     script_init::{
-        Component, HostEvent, HostHealthContext, InitFault, MoveToKey, RoomMessage, ScriptedMotion,
-        Snapshot,
+        Component, HostEvent, HostHealthContext, InitFault, MoveToKey, RoomMessage,
+        RoomPublication, ScriptedMotion, Snapshot,
     },
     script_runtime::FRAME_MS,
     script_snapshot_wire::SnapshotEncoder,
@@ -24,8 +24,12 @@ use crate::{
     world::Component as EntityComponent,
 };
 
+#[cfg(test)]
+mod body_publications_tests;
+
 pub struct PlayerBodyRuntime {
     pub(super) component: Component,
+    pub(super) room_membership: Option<crate::room_membership::BodyMembership>,
     pub(super) ecs: bevy_ecs::world::World,
     pub(super) subject: bevy_ecs::entity::Entity,
     pub(super) codecs: Arc<CodecTable>,
@@ -204,11 +208,6 @@ impl PlayerBodyRuntime {
         }
     }
 
-    #[cfg(test)]
-    pub(super) fn script_world(&mut self) -> crate::room_script_world::RoomScriptWorld<'_> {
-        crate::room_script_world::RoomScriptWorld::new(&mut self.ecs, self.subject)
-    }
-
     fn sync_body_health_logged(&mut self) {
         if self.component.snapshot().is_some() {
             if let Err(error) = self.component.sync_body_health(
@@ -257,10 +256,8 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
         let mut requests = Vec::new();
         for (key, config) in candidates {
             let evaluated = {
-                let mut world = crate::room_script_world::RoomScriptWorld {
-                    world: &mut self.ecs,
-                    subject: self.subject,
-                };
+                let mut world =
+                    crate::room_script_world::RoomScriptWorld::new(&mut self.ecs, self.subject);
                 self.component
                     .evaluate_state_config(key.instance, key.raw, &config, &mut world)
             };
@@ -297,10 +294,7 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
         entity: u32,
     ) -> bool {
         let value = crate::script_wire::Value::Entity(entity);
-        let mut world = crate::room_script_world::RoomScriptWorld {
-            world: &mut self.ecs,
-            subject: self.subject,
-        };
+        let mut world = crate::room_script_world::RoomScriptWorld::new(&mut self.ecs, self.subject);
         match var.scope {
             crate::script_expr::Scope::Instance => self
                 .component
@@ -380,6 +374,32 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
         )
     }
 
+    fn reconcile_room_membership(
+        &mut self,
+        publications: &[crate::script_init::RoomPublication],
+        frame: u32,
+        healing_allowed: bool,
+    ) -> Result<(), InitFault> {
+        self.advance_room_membership(publications, frame, healing_allowed)
+    }
+
+    fn reconcile_mode_publications(
+        &mut self,
+        publications: &[RoomPublication],
+    ) -> Result<(), InitFault> {
+        self.component.reconcile_room_topics(
+            &crate::pvp_mode::BODY_PUBLICATION_TOPICS,
+            publications,
+            &mut crate::room_script_world::RoomScriptWorld::new(&mut self.ecs, self.subject),
+        )
+    }
+
+    fn has_room_membership(&self) -> bool {
+        self.room_membership
+            .as_ref()
+            .is_some_and(|membership| membership.qualified())
+    }
+
     fn receive_room_message(
         &mut self,
         sender: u32,
@@ -404,6 +424,16 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
     ) -> Result<usize, InitFault> {
         self.component
             .queue_entity_message_from(sender, message.id, message.parameters)
+    }
+
+    fn receive_authored_room_message(
+        &mut self,
+        sender: u32,
+        message: RoomMessage,
+        emitted_ms: Option<u64>,
+    ) -> Result<usize, InitFault> {
+        self.component
+            .queue_authored_room_message_from(sender, message, emitted_ms)
     }
 
     fn set_entity_variable(&mut self, variable: u32, value: Value) -> Result<(), InitFault> {

@@ -98,6 +98,20 @@ impl<'a> SnapshotEncoder<'a> {
         self.project_with_exclusions(snapshot, view, None, None, None)
     }
 
+    pub(crate) fn project_observer_instance(
+        &self,
+        snapshot: &Snapshot,
+        id: u16,
+    ) -> Result<ProjectedSnapshot, SnapshotError> {
+        self.project_with_exclusions(
+            snapshot,
+            View::Observer,
+            None,
+            Some(std::slice::from_ref(&id)),
+            None,
+        )
+    }
+
     /// A later projection keeps the initial graph tree's entity exclusions and
     /// reuses unchanged `Arc<ProjectedInstance>` entries in O(1) by instance revision.
     pub fn project_next(
@@ -561,14 +575,7 @@ impl<'a> SnapshotEncoder<'a> {
         }) else {
             return Ok(None);
         };
-        self.project_with_exclusions(
-            snapshot,
-            View::Observer,
-            None,
-            Some(std::slice::from_ref(&id)),
-            None,
-        )
-        .map(Some)
+        self.project_observer_instance(snapshot, id).map(Some)
     }
 
     pub(crate) fn post_match_screens(
@@ -937,13 +944,9 @@ fn state_payload(state: &State, codec: &Codec, now_ms: u64) -> Option<StatePaylo
             StateKind::SendMessage | StateKind::ProjectedSelfSend | StateKind::PersistentSend(_),
             Some("send"),
         ) => StatePayload::new(),
-        (StateKind::ClientPulse { count, fresh_at }, Some("pulser")) => StatePayload::from([
-            ("count".into(), Value::Integer(i64::from(count))),
-            (
-                "fresh".into(),
-                Value::Bool(fresh_at.is_some_and(|at| now_ms.saturating_sub(at) <= 500)),
-            ),
-        ]),
+        (StateKind::ClientPulse { count, fresh_at }, Some("pulser")) => {
+            super::client_pulse_payload(count, fresh_at, now_ms)
+        }
         (
             StateKind::Plain | StateKind::PhaseScriptList | StateKind::HitTracker { .. },
             Some("hits"),

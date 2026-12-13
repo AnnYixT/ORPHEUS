@@ -19,6 +19,16 @@ pub struct Site {
     pub node: Option<u16>,
 }
 
+/// Physical rail feedback sampled by the host at the component's current time.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RailArrival {
+    pub target: u32,
+    /// Distance from the rail origin divided by the total route length.
+    pub progress: f64,
+    /// The integrator has reached the endpoint of the active command.
+    pub finished: bool,
+}
+
 /// One authored hostile body overlap, resolved at the current posed input.
 #[derive(Clone, Copy, Debug)]
 pub struct ContactVolume {
@@ -161,21 +171,51 @@ pub struct RoomMessage {
     pub parameters: Variables,
 }
 
+/// One active publication sampled from its source VM.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RoomPublication {
+    pub source: Site,
+    pub started_ms: u64,
+    /// An absent list addresses the room. An explicit list addresses only those entities.
+    pub recipients: Option<Vec<u32>>,
+    pub message: RoomMessage,
+}
+
 impl RoomMessage {
     pub(super) fn is_valid(&self) -> bool {
+        self.valid_parameters(valid_room_parameter)
+    }
+
+    fn valid_parameters(&self, valid: impl Fn(&Value) -> bool) -> bool {
         self.id != 0
             && self.parameters.len() <= MAX_ROOM_MESSAGE_PARAMETERS
-            && self.parameters.iter().all(|(&slot, value)| {
-                slot != 0
-                    && u16::try_from(slot).is_ok()
-                    && match value {
-                        Value::Null | Value::Bool(_) | Value::Integer(_) | Value::Asset(_) => true,
-                        Value::Float(value) => value.is_finite(),
-                        Value::Entity(entity) => script_expr::valid_entity(*entity),
-                        Value::Vector(parts) => parts.iter().all(|part| part.is_finite()),
-                        _ => false,
-                    }
-            })
+            && self
+                .parameters
+                .iter()
+                .all(|(&slot, value)| slot != 0 && u16::try_from(slot).is_ok() && valid(value))
+    }
+}
+
+impl RoomPublication {
+    pub(super) fn is_valid(&self) -> bool {
+        // Persistent subscriptions can bind an authored array of scalar inputs.
+        self.message.valid_parameters(|value| match value {
+            Value::Array(values) => {
+                values.len() <= MAX_ROOM_MESSAGE_PARAMETERS
+                    && values.iter().all(valid_room_parameter)
+            }
+            _ => valid_room_parameter(value),
+        })
+    }
+}
+
+fn valid_room_parameter(value: &Value) -> bool {
+    match value {
+        Value::Null | Value::Bool(_) | Value::Integer(_) | Value::Asset(_) => true,
+        Value::Float(value) => value.is_finite(),
+        Value::Entity(entity) => script_expr::valid_entity(*entity),
+        Value::Vector(parts) => parts.iter().all(|part| part.is_finite()),
+        _ => false,
     }
 }
 
@@ -375,7 +415,11 @@ pub struct HealthTargetFacts {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum CreationKind {
-    Definition(u64),
+    Definition {
+        definition: u64,
+        /// Evaluated angle used directly by the native definition orientation calculation.
+        yaw_radians: f64,
+    },
     Hero {
         hero: u64,
         team: u8,

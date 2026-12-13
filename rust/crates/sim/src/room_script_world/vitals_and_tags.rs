@@ -8,7 +8,7 @@ use serde_json::Value as Json;
 use super::RoomScriptWorld;
 use crate::{
     entity_script_host::EntityScriptHost,
-    game_combat::RoomSpatialFrame,
+    game_combat::{RoomSpatialFrame, dynamic_definitions},
     script_expr::{HealthQuery, SceneFilterPolicy},
     script_init::*,
     vitals::{Death, PoolKind},
@@ -94,6 +94,22 @@ impl RoomScriptWorld<'_> {
         loadout: Option<u64>,
         tags: HitTags,
     ) -> bool {
+        if self
+            .publication_subject()
+            .is_some_and(|subject| subject.wire == site.entity)
+        {
+            if delta <= 0.0 || !delta.is_finite() || impulse.is_some() {
+                return false;
+            }
+            let frame = self
+                .world
+                .get::<super::components::RoomPublicationSample>(self.subject)
+                .map(|sample| Arc::clone(&sample.spatial));
+            return frame.as_deref().is_some_and(|frame| {
+                self.requests_mut()
+                    .is_some_and(|outbox| outbox.script_requests.queue_health(frame, target, delta))
+            });
+        }
         let Some(sub) = self.subject_comp() else {
             return false;
         };
@@ -139,6 +155,10 @@ impl RoomScriptWorld<'_> {
             return self.owner_queue_modify_health_with_instigator(
                 site, instigator, target, delta, impulse, loadout, tags,
             );
+        }
+        if self.publication_subject().is_some() {
+            return self
+                .ecs_queue_modify_health_with_meta(site, target, delta, impulse, loadout, tags);
         }
         let Some(sub) = self.subject_comp() else {
             return false;
@@ -476,6 +496,14 @@ impl RoomScriptWorld<'_> {
     }
 
     pub(super) fn ecs_has_target_tag(&self, site: Site, entity: u32, tag: u64) -> Option<bool> {
+        if self
+            .publication_subject()
+            .is_some_and(|subject| subject.wire == site.entity)
+        {
+            return self
+                .ecs_tagged_placements(site, tag)
+                .map(|entities| entities.contains(&entity));
+        }
         if self.npc_pair().is_some() {
             return self.npc_has_target_tag(site, entity, tag);
         }
@@ -521,10 +549,12 @@ impl RoomScriptWorld<'_> {
                         return Some(present);
                     }
                 }
-                if let Some(entities) = self.spatial_frame().and_then(|f| f.entity_facts()) {
-                    if let Some(facts) = entities.get(&entity) {
-                        return facts.tags.presence(tag);
-                    }
+                if let Some(facts) = self
+                    .spatial_frame()
+                    .and_then(|f| f.entity_facts())
+                    .and_then(|entities| entities.get(&entity))
+                {
+                    return facts.tags.presence(tag);
                 }
                 if self.tags_mods().is_some_and(|t| {
                     t.spawned_possessables.contains_key(&entity)
@@ -534,7 +564,12 @@ impl RoomScriptWorld<'_> {
                     return Some(false);
                 }
             }
-            return None;
+            return self
+                .spatial_frame()?
+                .entity_facts()?
+                .get(&entity)?
+                .tags
+                .presence(tag);
         }
         if let Some(tags) = self.tags_mods() {
             if let Some(effect) = tags.target_tag_effects.presence(tag) {
@@ -686,6 +721,19 @@ impl RoomScriptWorld<'_> {
         site: Site,
         filter: &Json,
     ) -> Option<SceneFilterPolicy> {
+        // Placed and dynamic listeners use the same controlled-body predicate.
+        // Leave relationship and tag queries to their existing policies.
+        if (self.placement_sample(site).is_some()
+            || dynamic_definitions::subject_matches(self.world, site.entity, self.subject))
+            && filter["$"] == "STUConfigVarFilter"
+            && filter["m_84065FD1"].as_u64() == Some(CONTROLLED_BODY_MASK)
+            && ["m_27CF71D5", "m_66747E7D", "m_89831602"]
+                .iter()
+                .all(|&key| filter[key].is_null() || filter[key].as_u64() == Some(0))
+            && !filter["m_condition"].is_null()
+        {
+            return EntityScriptHost::decode_scene_filter_policy(filter, true);
+        }
         if self.npc_pair().is_some() {
             return self.npc_scene_filter_policy(site, filter);
         }
@@ -728,6 +776,29 @@ impl RoomScriptWorld<'_> {
     }
 
     pub(super) fn ecs_entity_filter_flags(&self, site: Site, entity: u32) -> Option<u64> {
+        let dynamic = dynamic_definitions::subject_matches(self.world, site.entity, self.subject);
+        if dynamic {
+            if let Some(live) = dynamic_definitions::exists(self.world, entity) {
+                return live.then_some(0);
+            }
+        }
+        if dynamic
+            || self
+                .publication_subject()
+                .is_some_and(|s| s.wire == site.entity)
+        {
+            let frame = self.spatial_frame()?;
+            let flags = frame.actor_filter_flags(entity)?;
+            let controlled = (dynamic || self.placement_sample(site).is_some())
+                && frame
+                    .actor_controller(entity)
+                    .is_some_and(|owner| owner != 0);
+            return Some(if controlled {
+                flags | CONTROLLED_BODY_MASK
+            } else {
+                flags
+            });
+        }
         if self.npc_pair().is_some() {
             return self.npc_entity_filter_flags(entity);
         }
@@ -922,3 +993,5 @@ impl RoomScriptWorld<'_> {
         self.env().spatial_frame.clone()
     }
 }
+
+const CONTROLLED_BODY_MASK: u64 = 1 << 18;

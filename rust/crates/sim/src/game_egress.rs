@@ -4,7 +4,9 @@ use std::{borrow::Borrow, collections::VecDeque, error::Error, fmt, mem};
 
 use crate::game_link::delivery;
 use crate::game_messages::EncodedMessage;
-use crate::world::{EntityUpdate, FrameCandidates, SelectedFrame, WorldError, select_frame};
+use crate::world::{
+    EntityUpdate, FrameCandidates, SelectedFrame, WorldError, select_frame_with_fractures,
+};
 
 type Reliable = (u32, EncodedMessage);
 
@@ -88,6 +90,7 @@ struct InFlight<T> {
     sequence: u32,
     reliable: Vec<Reliable>,
     records: Vec<T>,
+    fractures: Vec<(u8, u8)>,
 }
 
 pub struct GameEgress<T> {
@@ -96,6 +99,8 @@ pub struct GameEgress<T> {
     unreliable: VecDeque<EncodedMessage>,
     in_flight: VecDeque<InFlight<T>>,
     owner_correction: Option<u32>,
+    fracture_mask: [u8; 256],
+    acknowledged_fracture_mask: [u8; 256],
 }
 
 impl<T> Default for GameEgress<T> {
@@ -106,11 +111,17 @@ impl<T> Default for GameEgress<T> {
             unreliable: VecDeque::new(),
             in_flight: VecDeque::new(),
             owner_correction: None,
+            fracture_mask: [u8::MAX; 256],
+            acknowledged_fracture_mask: [u8::MAX; 256],
         }
     }
 }
 
 impl<T> GameEgress<T> {
+    pub fn set_map_fracture_mask(&mut self, mask: [u8; 256]) {
+        self.fracture_mask = mask;
+    }
+
     pub fn queue_reliable(&mut self, message: EncodedMessage) -> Result<u32, OrdinalExhausted> {
         let ordinal = u32::try_from(self.next_reliable).map_err(|_| OrdinalExhausted)?;
         self.reliable.push_back((ordinal, message));
@@ -168,12 +179,31 @@ impl<T> GameEgress<T> {
         mut identify: impl FnMut(RecordSource) -> T,
         send: impl FnOnce(Vec<u8>) -> Result<u32, E>,
     ) -> Result<SentFrame, SendError<E>> {
+        // Serialize absolute mask updates so an older value cannot supersede a newer one.
+        let mut fractures = Vec::new();
+        if !records.reliable_only
+            && !self
+                .in_flight
+                .iter()
+                .any(|packet| !packet.fractures.is_empty())
+        {
+            fractures.extend(
+                self.fracture_mask
+                    .iter()
+                    .zip(&self.acknowledged_fracture_mask)
+                    .enumerate()
+                    .filter_map(|(index, (&current, &acked))| {
+                        (current != acked).then_some((index as u8, current))
+                    }),
+            );
+        }
         let SelectedFrame {
             payload,
             reliable_count,
             unreliable_count,
             entities,
-        } = select_frame(
+            fracture_count,
+        } = select_frame_with_fractures(
             FrameCandidates {
                 tick: records.tick,
                 reliable: if include_messages {
@@ -192,9 +222,11 @@ impl<T> GameEgress<T> {
                 reliable_only: records.reliable_only,
             },
             ack_for_records,
+            &fractures,
         )
         .map_err(SendError::Select)?;
         let sequence = send(payload).map_err(SendError::Transport)?;
+        fractures.truncate(fracture_count);
 
         let mut sent = Vec::with_capacity(entities.len());
         let mut tracked = Vec::new();
@@ -222,11 +254,12 @@ impl<T> GameEgress<T> {
             }
         }
         self.unreliable.drain(..unreliable_count);
-        if reliable_count != 0 || !tracked.is_empty() {
+        if reliable_count != 0 || !tracked.is_empty() || fracture_count != 0 {
             self.in_flight.push_back(InFlight {
                 sequence,
                 reliable: self.reliable.drain(..reliable_count).collect(),
                 records: tracked,
+                fractures,
             });
         }
         Ok(SentFrame {
@@ -245,11 +278,16 @@ impl<T> GameEgress<T> {
     pub fn acknowledge(&mut self, ack: u32, ack_bits: u64) -> DeliveryReport<T> {
         let mut lost = Vec::new();
         let mut packets = Vec::new();
+        let acknowledged = &mut self.acknowledged_fracture_mask;
         self.in_flight.retain_mut(|packet| {
             let Some(arrived) = delivery(packet.sequence, ack, ack_bits) else {
                 return true;
             };
-            if !arrived {
+            if arrived {
+                for &(index, intact) in &packet.fractures {
+                    acknowledged[usize::from(index)] = intact;
+                }
+            } else {
                 lost.append(&mut packet.reliable);
             }
             packets.push(PacketDelivery {
@@ -308,6 +346,61 @@ mod tests {
             operation: Some(Operation::Destroy),
             ..EntityUpdate::default()
         }
+    }
+
+    #[test]
+    fn fracture_updates_follow_the_acknowledged_absolute_mask() {
+        let schemas = Schemas::from_json("{}").unwrap();
+        let transmit = |egress: &mut GameEgress<()>, sequence| {
+            let mut rows = Vec::new();
+            egress
+                .send_frame(
+                    frame_records(&[], &[]),
+                    |_| 4999,
+                    |_| (),
+                    |data| {
+                        let mut reader = BitReader::new(&data);
+                        assert_eq!(reader.var_a().unwrap(), 5000);
+                        read_channel(&mut reader, &schemas).unwrap();
+                        assert_eq!(reader.var_a().unwrap(), 4999);
+                        assert_eq!(reader.bits(6).unwrap(), 0b10_0000);
+                        while reader.bit().unwrap() {
+                            rows.push((
+                                reader.bits(8).unwrap() as u8,
+                                reader.bits(8).unwrap() as u8,
+                            ));
+                        }
+                        assert_eq!(reader.bits(7).unwrap(), 0);
+                        Ok::<_, ()>(sequence)
+                    },
+                )
+                .unwrap();
+            rows
+        };
+        let mut mask = [u8::MAX; 256];
+        mask[..2].copy_from_slice(&[0x7f, 0x02]);
+        let mut peer = GameEgress::default();
+        peer.set_map_fracture_mask(mask);
+        assert!(
+            peer.send_frame(
+                frame_records(&[], &[]),
+                |_| 4999,
+                |_| (),
+                |_| Err::<u32, _>(())
+            )
+            .is_err()
+        );
+        assert_eq!(transmit(&mut peer, 1), [(0, 0x7f), (1, 0x02)]);
+        assert!(transmit(&mut peer, 2).is_empty());
+        peer.acknowledge(3, 1); // Packet 2 arrived and packet 1 was lost.
+        assert_eq!(transmit(&mut peer, 3), [(0, 0x7f), (1, 0x02)]);
+        peer.acknowledge(4, 1);
+        mask[1] = 0;
+        peer.set_map_fracture_mask(mask);
+        assert_eq!(transmit(&mut peer, 4), [(1, 0)]);
+        let mut late_join = GameEgress::default();
+        late_join.set_map_fracture_mask(mask);
+        assert_eq!(transmit(&mut late_join, 1), [(0, 0x7f), (1, 0)]);
     }
 
     #[test]

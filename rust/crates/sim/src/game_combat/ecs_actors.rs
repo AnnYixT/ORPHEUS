@@ -946,18 +946,18 @@ impl RoomSimulation {
                 .snapshot(),
             ground: Arc::clone(&queries.ground),
             breakables: queries.breakables.as_ref().map(Arc::clone),
+            sight_breakables: queries.capture_sight_breakables(),
+            sight_receivers: self.barrier_probe_entries(),
             actor_voice,
             map_guid: self.config().map_guid,
             retired: Arc::clone(&self.actors_index().retired_entity_ids),
-            #[cfg(any(test, feature = "inspector", feature = "test-support"))]
             captured_tick: frame,
             #[cfg(any(test, feature = "inspector", feature = "test-support"))]
             debug_rays: Arc::clone(&self.spatial().debug_rays),
         })))
     }
 
-    #[cfg(test)]
-    pub fn spatial_frame(&self) -> Option<Arc<RoomSpatialFrame>> {
+    pub(crate) fn spatial_frame(&self) -> Option<Arc<RoomSpatialFrame>> {
         self.spatial()
             .spatial_frame
             .as_ref()
@@ -1030,6 +1030,7 @@ impl RoomSimulation {
                 }
             }
         }
+        self.advance_placed_messages(frame, &spatial)?;
         self.spatial_mut().spatial_frame = Some((frame, spatial));
         Ok(())
     }

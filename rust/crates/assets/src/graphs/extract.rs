@@ -181,20 +181,23 @@ pub(super) fn ai_association(root: &Object) -> Result<Option<u64>> {
     }
 }
 
-pub(super) fn component<'a>(asset: &'a Asset, class: &str) -> Result<Option<&'a Object>> {
+pub(super) fn entity_components(asset: &Asset) -> Result<impl Iterator<Item = &Object>> {
     let root = asset
         .root()
         .filter(|root| class_name(root) == "STUEntityDefinition")
         .ok_or_else(|| asset_error("expected a STUEntityDefinition root"))?;
     let entries = match field(root, "m_componentMap") {
-        None | Some(Value::Null) => return Ok(None),
-        Some(Value::Map(entries)) => entries,
+        None | Some(Value::Null) => &[],
+        Some(Value::Map(entries)) => entries.as_slice(),
         Some(_) => return Err(asset_error("invalid entity component map")),
     };
-    let mut found = entries
+    Ok(entries
         .iter()
-        .filter_map(|(_, index)| asset.instances.get((*index)?)?.as_ref())
-        .filter(|object| class_name(object) == class);
+        .filter_map(move |(_, index)| asset.instances.get((*index)?)?.as_ref()))
+}
+
+pub(super) fn component<'a>(asset: &'a Asset, class: &str) -> Result<Option<&'a Object>> {
+    let mut found = entity_components(asset)?.filter(|object| class_name(object) == class);
     let first = found.next();
     if found.next().is_some() {
         return Err(asset_error(format!("duplicate {class} components")));
@@ -279,7 +282,7 @@ pub(super) fn ai_weapon_identifiers(asset: &Asset) -> Result<Map<String, Json>> 
         .collect())
 }
 
-pub(super) fn target_tags_u64(asset: &Asset) -> Result<Vec<u64>> {
+pub(crate) fn target_tags_u64(asset: &Asset) -> Result<Vec<u64>> {
     let Some(comp) = component(asset, "STUTargetTagComponent")? else {
         return Ok(Vec::new());
     };
@@ -399,6 +402,35 @@ pub(super) fn mode_script_ref(obj: &Object, name: &str) -> Json {
     }
 }
 
+pub(super) fn collect_preset_mode_variables(install: &Install) -> Result<Map<String, Json>> {
+    const RULESET: u16 = 0x0C0;
+    let mut modes: BTreeMap<String, Map<String, Json>> = BTreeMap::new();
+    for (guid, asset) in install.stu_all(&install.stored_guids(RULESET)) {
+        let asset = asset?;
+        let Some(game) = asset
+            .root()
+            .and_then(|root| field(root, "m_gamemode"))
+            .and_then(|value| asset.resolve(value))
+        else {
+            continue;
+        };
+        let mode = game.guid("m_gamemode");
+        if mode == 0 || guid_type(mode) != MODE {
+            continue;
+        }
+        let ctx = |msg: &str| asset_error(format!("{}: {msg}", guid_name(guid)));
+        let variables = mode_var_pairs(&asset, game, &ctx)?;
+        modes
+            .entry(guid_text(mode))
+            .or_default()
+            .insert(guid_text(guid), Json::Object(variables));
+    }
+    Ok(modes
+        .into_iter()
+        .map(|(mode, presets)| (mode, Json::Object(presets)))
+        .collect())
+}
+
 pub(super) fn mode_var_pairs(
     asset: &Asset,
     root: &Object,
@@ -437,6 +469,10 @@ pub(super) fn mode_var_pairs(
                 Some(Value::Int(v)) => (*v).into(),
                 Some(Value::UInt(v)) => (*v).into(),
                 _ => return Err(ctx("invalid STU_3ED2A372 m_value")),
+            },
+            "STU_73715F2E" => match field(val_obj, "m_value") {
+                Some(Value::Float(v)) => float_val(true, *v)?,
+                _ => return Err(ctx("invalid STU_73715F2E m_value")),
             },
             other => return Err(asset_error(format!("unsupported mode var value {other}"))),
         };
@@ -828,7 +864,7 @@ pub(super) fn import_referenced_entities(
         let Ok(asset) = assets.entity(index) else {
             continue;
         };
-        let Ok((record, refs)) = body_record(
+        let Ok((mut record, refs)) = body_record(
             assets,
             &asset,
             Json::Null,
@@ -837,6 +873,11 @@ pub(super) fn import_referenced_entities(
         ) else {
             continue;
         };
+        if let Some(sphere) = super::rigid_bodies::entity_rigid_sphere(&asset, |model| {
+            crate::prop_shapes::model_physics(&assets.install.raw(model)?)
+        })? {
+            record.insert("rigid_sphere".into(), sphere);
+        }
         let mut pending_graphs = record_roots(&record);
         pending_graphs.extend(refs);
         entities.insert(key, Json::Object(record));

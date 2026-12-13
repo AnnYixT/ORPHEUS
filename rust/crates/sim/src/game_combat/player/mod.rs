@@ -483,6 +483,16 @@ impl RoomSimulation {
                 }
             }
         }
+        let publications = self
+            .timed_body_phase_publications()
+            .unwrap_or_else(|| self.control_body_phase_publications());
+        if !publications.is_empty() {
+            if let Some(runtime) = state.runtime.as_mut() {
+                runtime
+                    .reconcile_mode_publications(publications)
+                    .map_err(io::Error::other)?;
+            }
+        }
         if let Some(previous) = self
             .actors_index_mut()
             .players_by_owner

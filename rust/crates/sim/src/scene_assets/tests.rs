@@ -1,10 +1,19 @@
 use super::*;
 
+mod fixed_scene_collision;
+
 mod actor_startup;
 mod junkenstein;
+mod loading_sample;
+mod map_fracture;
 mod mode_presentation;
+mod payload_rider;
+mod placed_voice;
 #[cfg(feature = "inspector")]
 mod script_coverage;
+mod spawn_room_placements;
+mod tagged_placement_targets;
+mod tagged_scene_pose;
 
 #[test]
 fn weapon_queries_preserve_openings_in_the_prepared_combat_geometry() {
@@ -258,6 +267,7 @@ fn practice_only_omits_owner_runtime_when_all_owner_content_is_absent() {
             collision: PathBuf::new(),
             trace_contacts: false,
             shared: Arc::new(SharedSceneAssets {
+                maps: Default::default(),
                 environment: EnvironmentCatalog::default(),
                 status_scripts: crate::status_catalog::StatusScriptsCatalog::empty_shared(),
                 junkenstein_map_world: PathBuf::new(),
@@ -2045,7 +2055,8 @@ fn prepared_practice_railings_block_player_mover() {
         .iter()
         .enumerate()
         .filter_map(|(idx, shape)| {
-            let placement = shape.breakable_placement()?;
+            shape.breakable_placement()?;
+            let placement = shape.placement()?;
             let p = cache.placements[placement];
             let bounds = shape.fat_bounds()?;
             Some((
@@ -2341,6 +2352,7 @@ fn prepare_scene_filters_health_packs_and_ultimate_station_by_mode() {
         ground: Arc::clone(&empty_scene),
         combat_rays: Arc::clone(&empty_scene),
         combat_sweeps: None,
+        fracture_zones: Default::default(),
         contacts: None,
     };
     let stamp = file_stamp(&col_path);
@@ -2353,6 +2365,7 @@ fn prepare_scene_filters_health_packs_and_ultimate_station_by_mode() {
                     key: CollisionKey {
                         map: map_guid,
                         mode,
+                        scene: Vec::new(),
                         contacts: true,
                     },
                     movement: stamp.clone(),
@@ -2369,6 +2382,7 @@ fn prepare_scene_filters_health_packs_and_ultimate_station_by_mode() {
         trace_contacts: false,
         shared: Arc::new(SharedSceneAssets {
             environment,
+            maps: Default::default(),
             status_scripts: crate::status_catalog::StatusScriptsCatalog::empty_shared(),
             junkenstein_map_world: PathBuf::new(),
             collisions: Mutex::new(collisions),
@@ -2396,13 +2410,10 @@ fn prepare_scene_filters_health_packs_and_ultimate_station_by_mode() {
         map
     };
 
-    let matching = assets.prepare_scene(make_map(mode_a), None, None).unwrap();
-    let matching_packs: Vec<u32> = matching
-        .simulation()
-        .health_pack_placements(1)
-        .into_iter()
-        .map(|(placeable, _)| placeable)
-        .collect();
+    let matching = assets
+        .prepare_scene(make_map(mode_a), None, None, None)
+        .unwrap();
+    let matching_packs: Vec<u32> = matching.simulation().configured_health_pack_ids();
     assert_eq!(
         matching_packs,
         vec![100, 101],
@@ -2429,13 +2440,10 @@ fn prepare_scene_filters_health_packs_and_ultimate_station_by_mode() {
         "matching mode must emit configured ultimate_station visual definitions verbatim"
     );
 
-    let other = assets.prepare_scene(make_map(mode_b), None, None).unwrap();
-    let other_packs: Vec<u32> = other
-        .simulation()
-        .health_pack_placements(1)
-        .into_iter()
-        .map(|(placeable, _)| placeable)
-        .collect();
+    let other = assets
+        .prepare_scene(make_map(mode_b), None, None, None)
+        .unwrap();
+    let other_packs: Vec<u32> = other.simulation().configured_health_pack_ids();
     assert_eq!(
         other_packs,
         vec![100, 102],
@@ -2497,7 +2505,9 @@ fn prepare_scene_filters_health_packs_and_ultimate_station_by_mode() {
             collision.ground = Arc::clone(&ground);
         }
     }
-    let prepared = assets.prepare_scene(make_map(mode_a), None, None).unwrap();
+    let prepared = assets
+        .prepare_scene(make_map(mode_a), None, None, None)
+        .unwrap();
     let env = &prepared.simulation().config().environment;
     assert!(env.lethal_at([0.0, fallback, 0.0]));
     assert!(!env.lethal_at([0.0, fallback + 0.01, 0.0]));
@@ -2510,7 +2520,9 @@ fn prepare_scene_filters_health_packs_and_ultimate_station_by_mode() {
         .to_string(),
     )
     .unwrap();
-    let prepared = assets.prepare_scene(make_map(mode_a), None, None).unwrap();
+    let prepared = assets
+        .prepare_scene(make_map(mode_a), None, None, None)
+        .unwrap();
     let env = &prepared.simulation().config().environment;
     assert!(env.lethal_at([0.0, authored, 0.0]));
     assert!(!env.lethal_at([0.0, authored + 0.01, 0.0]));
@@ -2696,6 +2708,7 @@ fn prepare_scene_filters_spawn_room_visuals_against_barriers_and_replaced_placem
         ground: Arc::clone(&empty_scene),
         combat_rays: Arc::clone(&empty_scene),
         combat_sweeps: None,
+        fracture_zones: Default::default(),
         contacts: None,
     };
     let stamp = file_stamp(&col_path);
@@ -2708,6 +2721,7 @@ fn prepare_scene_filters_spawn_room_visuals_against_barriers_and_replaced_placem
                     key: CollisionKey {
                         map: map_guid,
                         mode,
+                        scene: Vec::new(),
                         contacts: true,
                     },
                     movement: stamp.clone(),
@@ -2724,6 +2738,7 @@ fn prepare_scene_filters_spawn_room_visuals_against_barriers_and_replaced_placem
         trace_contacts: false,
         shared: Arc::new(SharedSceneAssets {
             environment,
+            maps: Default::default(),
             status_scripts: crate::status_catalog::StatusScriptsCatalog::empty_shared(),
             junkenstein_map_world: PathBuf::new(),
             collisions: Mutex::new(collisions),
@@ -2755,13 +2770,15 @@ fn prepare_scene_filters_spawn_room_visuals_against_barriers_and_replaced_placem
             later_spawns: Vec::new(),
             room_models: BTreeMap::new(),
             speed_scale: 1.0,
-            spawn_candidates: Vec::new(),
+            barrier_scripts: Default::default(),
             control: None,
         });
         map
     };
 
-    let scene = assets.prepare_scene(make_map(mode_a), None, None).unwrap();
+    let scene = assets
+        .prepare_scene(make_map(mode_a), None, None, None)
+        .unwrap();
     assert_eq!(
         scene.map().placeables,
         vec![100, 102, 103],

@@ -308,9 +308,14 @@ impl GraphStore {
             // Retail 104319 quick-melee / contact sweep collision profile (0x18 = world mover/static ray mask).
             static_ray_profiles.insert(0x0690_0000_0000_002b, 24);
         }
-        if static_ray_profiles
-            .iter()
-            .any(|(guid, category)| guid >> 48 != 0x0690 || *category == 0)
+        let static_sight_masks = keyed_by_guid(bundle.static_sight_masks)?;
+        if [&static_ray_profiles, &static_sight_masks]
+            .into_iter()
+            .any(|profiles| {
+                profiles
+                    .iter()
+                    .any(|(guid, mask)| guid >> 48 != 0x0690 || *mask == 0)
+            })
         {
             return Err(invalid(
                 "static ray profile requires a collision profile GUID and a nonzero category",
@@ -403,6 +408,7 @@ impl GraphStore {
                     components: BTreeSet::new(),
                     character_mover: false,
                     raycast_receiver: None,
+                    rigid_sphere: None,
                     model_hardpoints: BTreeMap::new(),
                 },
             );
@@ -471,20 +477,19 @@ impl GraphStore {
                 .collect(),
             persistent_projectiles,
             projectile_fields,
-            mode_variables: keyed_by_guid(bundle.mode_variables)?
+            mode_variables: parse_mode_variable_rows(bundle.mode_variables)?,
+            preset_mode_variables: keyed_by_guid(bundle.preset_mode_variables)?
                 .into_iter()
-                .map(|(guid, values)| {
-                    let values = values
-                        .into_iter()
-                        .map(|(var, value)| Ok((var, mode_value(&value)?)))
-                        .collect::<io::Result<_>>()?;
-                    Ok((guid, values))
-                })
+                .map(|(mode, presets)| Ok((mode, parse_mode_variable_rows(presets)?)))
                 .collect::<io::Result<_>>()?,
             mode_scripts: keyed_by_guid(bundle.mode_scripts)?,
             mode_rulesets: bundle.mode_rulesets,
             hero_ruleset_defaults: bundle.hero_ruleset_defaults,
             static_ray_profiles,
+            static_sight_masks,
+            ray_receiver_catalog: super::ray_receivers::RayReceiverCatalog::load(
+                bundle.ray_receiver_catalog,
+            )?,
             enemies: bundle.junkenstein.validate()?,
             missing: bundle.missing,
         })))
@@ -532,6 +537,17 @@ impl GraphStore {
 
     pub fn static_ray_category(&self, profile: u64) -> Option<u16> {
         self.static_ray_profiles.get(&profile).copied()
+    }
+
+    /// Static geometry mask derived from a tracker's authored sight profile.
+    pub fn static_sight_mask(&self, profile: u64) -> Option<u16> {
+        self.static_sight_masks.get(&profile).copied()
+    }
+
+    /// Return the two authored result fields for an entity definition and ray profile.
+    /// An explicit empty override returns zero flags in both fields.
+    pub fn ray_receiver_flags(&self, definition: u64, profile: u64) -> Option<[u32; 2]> {
+        self.ray_receiver_catalog.flags(definition, profile)
     }
 
     /// The most detailed room data requested by any server graph.
@@ -744,6 +760,66 @@ impl GraphStore {
             .bone_reference_point(bone, local)
     }
 
+    /// Authored tags whose scripted rigid bodies can be instantiated in a room.
+    pub fn rigid_target_tags(&self) -> impl Iterator<Item = u64> + '_ {
+        self.entities
+            .values()
+            .filter(|body| body.rigid_sphere.is_some())
+            .flat_map(move |body| {
+                // A definition can acquire a tag through its own message graph.
+                // Declare the empty set without granting membership before delivery.
+                let added = body
+                    .graphs
+                    .iter()
+                    .chain(&body.server_graphs)
+                    .filter_map(move |binding| self.graph(binding.graph?))
+                    .flat_map(|graph| &graph.nodes)
+                    .filter(|node| {
+                        node.runs_on_server()
+                            && node.is_action()
+                            && node.class == "STU_3E5D9838"
+                            && native_shape(&node.fields["m_31714AFC"], "STU_B5A0CAF0", None)
+                    })
+                    .filter_map(|node| {
+                        crate::script_expr::target_tag_config(&node.fields["m_targetTags"])
+                    })
+                    .filter(|&tag| tag != 0);
+                body.target_tags.iter().flatten().copied().chain(added)
+            })
+    }
+
+    /// Match the ordinary entity-message route before admitting a delayed delivery.
+    pub fn accepts_body_message(&self, definition: u64, topic: u64) -> bool {
+        let Some(body) = self.entity_body(definition) else {
+            return false;
+        };
+        !self.is_projected_message_topic(topic)
+            && body
+                .graphs
+                .iter()
+                .chain(&body.server_graphs)
+                .filter_map(|binding| self.graph(binding.graph?))
+                .any(|graph| Self::accepts_ordinary_message(graph, topic))
+    }
+
+    /// Return the bound mode root only for a server-side ordinary message entry.
+    pub fn mode_message_graph(&self, mode: u64, topic: u64) -> Option<u32> {
+        let index = self.mode_scripts(mode)?.graph?;
+        let graph = self.graph(index)?;
+        (!self.is_projected_message_topic(topic) && Self::accepts_ordinary_message(graph, topic))
+            .then_some(index)
+    }
+
+    fn accepts_ordinary_message(graph: &Graph, topic: u64) -> bool {
+        graph
+            .entry_handlers(EntryTopic::Message(topic))
+            .any(|node| {
+                node.runs_on_server()
+                    && node.is_message_entry()
+                    && !node.declares_room_message_entry()
+            })
+    }
+
     pub fn entity_body(&self, guid: u64) -> Option<&Body> {
         self.entities.get(&guid)
     }
@@ -831,6 +907,71 @@ impl GraphStore {
         self.mode_variables.get(&mode)
     }
 
+    pub fn preset_mode_variables(
+        &self,
+        mode: u64,
+        preset: u64,
+    ) -> Option<&BTreeMap<u32, ModeValue>> {
+        self.preset_mode_variables.get(&mode)?.get(&preset)
+    }
+
+    /// Initial entity variables for area scripts that query rule membership.
+    /// Callers must establish the room's area bindings and apply its overrides.
+    /// Missing metadata cannot establish that an individual rule is absent.
+    pub fn area_mode_variables(&self, mode: u64, preset: u64) -> Option<Variables> {
+        let graph = self.graph(self.mode_scripts(mode)?.graph?)?;
+        if !graph.unknown_rids.is_empty() {
+            return None;
+        }
+        let mut shared = BTreeSet::new();
+        let mut queries_membership = false;
+        let mut pending: Vec<_> = graph.nodes.iter().map(|node| &node.fields).collect();
+        while let Some(value) = pending.pop() {
+            match value {
+                Value::Array(items) => pending.extend(items),
+                Value::Object(fields) => {
+                    queries_membership |= native_shape(value, "STU_BEDA850F", None);
+                    if let Some(variable) = dynamic(value).ok()? {
+                        if variable.scope == Scope::Entity {
+                            if variable.id == 0 {
+                                return None;
+                            }
+                            shared.insert(variable.id);
+                        }
+                    }
+                    pending.extend(fields.values());
+                }
+                _ => {}
+            }
+        }
+        if !queries_membership {
+            return None;
+        }
+
+        // Defaults and preset settings bind to shared graph operands only.
+        // Explicit mode variables also serve consumers outside the root graph.
+        let mut seed: Variables = self
+            .mode_rulesets
+            .mode_defaults(mode)?
+            .filter(|(id, _)| shared.contains(id))
+            .map(|(id, value)| (id, rule_value(value)))
+            .collect();
+        seed.extend(
+            self.mode_variables(mode)?
+                .iter()
+                .map(|(&id, &value)| (id, ScriptValue::from(value))),
+        );
+        if preset != 0 {
+            seed.extend(
+                self.preset_mode_variables(mode, preset)?
+                    .iter()
+                    .filter(|(id, _)| shared.contains(*id))
+                    .map(|(&id, &value)| (id, ScriptValue::from(value))),
+            );
+        }
+        Some(seed)
+    }
+
     /// Authored per-body overrides take precedence over mode defaults,
     /// falling back to global `.0C6` hero schema defaults when a mode has no entry.
     pub fn mode_ruleset_value(
@@ -883,6 +1024,43 @@ pub(crate) fn message_parameter_id(config: &Value) -> u32 {
         .get("m_B5051BCE")
         .and_then(asset_guid)
         .map_or(0, |guid| u32::from(guid as u16))
+}
+
+impl Node {
+    pub(crate) fn valid_message_parameters(&self, max_parameters: usize) -> bool {
+        self.valid_outgoing_parameters(max_parameters, false)
+    }
+
+    pub(crate) fn valid_room_publication_parameters(&self) -> bool {
+        // An identical literal float can be repeated without changing the sampled binding.
+        self.valid_outgoing_parameters(MAX_ROOM_MESSAGE_PARAMETERS, true)
+    }
+
+    fn valid_outgoing_parameters(
+        &self,
+        max_parameters: usize,
+        allow_repeated_literal_float: bool,
+    ) -> bool {
+        let Some(parameters) = self.fields.get("m_params").filter(|value| !value.is_null()) else {
+            return true;
+        };
+        let mut slots = BTreeMap::new();
+        parameters.as_array().is_some_and(|parameters| {
+            parameters.len() <= max_parameters
+                && parameters.iter().all(|parameter| {
+                    let slot = message_parameter_id(parameter);
+                    let Some(value) = parameter.get("m_value").filter(|_| slot != 0) else {
+                        return false;
+                    };
+                    slots.insert(slot, value).is_none_or(|first| {
+                        allow_repeated_literal_float
+                            && first == value
+                            && native_shape(value, "STUConfigVarFloat", Some("m_value"))
+                            && value["m_value"].as_f64().is_some_and(f64::is_finite)
+                    })
+                })
+        })
+    }
 }
 
 pub fn target_tag_guid(value: &Value) -> Option<u64> {
@@ -1179,12 +1357,33 @@ pub(in crate::script_graph) fn keyed_by_guid<T>(
         .collect()
 }
 
+fn parse_mode_variable_rows(
+    rows: BTreeMap<String, BTreeMap<u32, Value>>,
+) -> io::Result<BTreeMap<u64, BTreeMap<u32, ModeValue>>> {
+    keyed_by_guid(rows)?
+        .into_iter()
+        .map(|(guid, values)| {
+            let values = values
+                .into_iter()
+                .map(|(var, value)| Ok((var, mode_value(&value)?)))
+                .collect::<io::Result<_>>()?;
+            Ok((guid, values))
+        })
+        .collect()
+}
+
 pub(in crate::script_graph) fn mode_value(value: &Value) -> io::Result<ModeValue> {
     if let Some(value) = value.as_bool() {
         return Ok(ModeValue::Bool(value));
     }
     if let Some(value) = value.as_i64() {
         return Ok(ModeValue::Integer(value));
+    }
+    if let Some(value) = value.as_f64().filter(|_| value.is_f64()) {
+        let value = value as f32;
+        if value.is_finite() {
+            return Ok(ModeValue::Float(value.to_bits()));
+        }
     }
     asset_guid(value)
         .map(ModeValue::Asset)

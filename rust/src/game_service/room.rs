@@ -701,8 +701,8 @@ impl Room {
                 .get_mut(&connection)
                 .and_then(|member| member.peer.as_mut())
             {
-                peer.reliable(schemas, roster)?;
-                peer.world.queue_player_seat(update.clone());
+                let ordinal = peer.reliable(schemas, roster)?;
+                peer.world.queue_player_seat(update.clone(), Some(ordinal));
             }
         }
         Ok(Some(slot))
@@ -961,9 +961,9 @@ impl Room {
         let Some(world) = self.world.as_mut() else {
             return Ok(());
         };
-        if world.scene.custom_mode_view().is_none() {
+        let Some(previous) = world.scene.selected_phase() else {
             return Ok(());
-        }
+        };
         let mut loaded = [0; 2];
         for member in self.members.values() {
             let player = &self.players[member.slot];
@@ -979,6 +979,53 @@ impl Room {
             }
         }
         world.scene.advance_custom_mode(now, loaded)?;
+        if let Some(message) = world.scene.first_assembly_controller_message(previous)? {
+            for member in self.members.values_mut() {
+                let player = &self.players[member.slot];
+                if let Some(peer) = member.peer.as_mut().filter(|peer| {
+                    !player.gone
+                        && player.info.team != crate::room_primitives::SPECTATOR_TEAM
+                        && peer.world.world_started()
+                }) {
+                    peer.world
+                        .receive_assembly_controller_message(&mut world.scene, &message)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn advance_encounter(&mut self, tick: u32) -> Result<(), RoomError> {
+        let Some(world) = &mut self.world else {
+            return Ok(());
+        };
+        let simulation = world.scene.simulation();
+        let Some(team) = simulation.encounter_defender_team() else {
+            return Ok(());
+        };
+        let mut loaded = self
+            .members
+            .values()
+            .filter_map(|member| {
+                let peer = member.peer.as_ref()?;
+                let player = self.players.get(member.slot)?;
+                (!player.gone && peer.world.world_started()).then_some((member.slot, player, peer))
+            })
+            .peekable();
+        if loaded.peek().is_none() {
+            return Ok(());
+        }
+        let mut heroes: Vec<_> = loaded
+            .filter(|(_, player, _)| player.info.team == team)
+            .filter_map(|(slot, player, peer)| {
+                let body = simulation.player_body_by_owner(peer.world.owner())?;
+                Some((player.room_slot, slot, body.hero))
+            })
+            .collect();
+        heroes.sort_unstable();
+        world
+            .scene
+            .try_step_encounter(tick, heroes.into_iter().map(|(_, _, hero)| hero))?;
         Ok(())
     }
 
@@ -1027,6 +1074,23 @@ impl Room {
                 bots.take_projectile_reports(),
             )
         };
+        for request in world.scene.advance_placed_voice(tick, now)? {
+            for peer in self
+                .members
+                .values_mut()
+                .filter_map(|member| member.peer.as_mut())
+            {
+                if let Some(listener) = peer.world.active_body_id() {
+                    peer.queue_combat_notice(CombatNotice::Voice {
+                        anchor: request.anchor,
+                        speaker: request.speaker,
+                        listener: listener.entity,
+                        stimulus: request.stimulus,
+                        line: request.line,
+                    });
+                }
+            }
+        }
         for death in deaths {
             if let Some(delay) = respawn_delay {
                 world

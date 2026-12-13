@@ -1,4 +1,5 @@
 use super::*;
+use crate::game_combat::PlayerSpawnVoice;
 
 impl WorldDelivery {
     pub fn advance_player_respawn(
@@ -32,6 +33,7 @@ impl WorldDelivery {
             .get(body.hero)
             .cloned()
             .ok_or_else(|| invalid("active player hero is absent from the scene catalog"))?;
+        let pose = scene.respawn_pose(body.id, tick)?;
         self.switch_at(
             scene,
             viewer,
@@ -39,7 +41,7 @@ impl WorldDelivery {
             quanta,
             entity,
             (&hero, body.skin),
-            None,
+            pose,
             BodyTransition::Respawn,
         )
     }
@@ -438,19 +440,25 @@ impl WorldDelivery {
             }
         }
         // Queue on the final startup candidate, before the corpse is replaced.
-        // Skin refreshes, hero changes and possession/transport retries carry no respawn.
-        if let Some(runtime) = runtime
-            .as_mut()
-            .filter(|_| transition == BodyTransition::Respawn)
-        {
-            if let Err(error) = runtime.receive_respawn() {
-                eprintln!(
-                    "body respawn rejected for controller {:08X}: {error}",
-                    self.owner
-                );
-                return Ok(());
+        let spawn_voice = match transition {
+            BodyTransition::Create => PlayerSpawnVoice::HeroSelect,
+            BodyTransition::Respawn => {
+                match runtime.as_mut().map_or(Ok(0), |rt| rt.receive_respawn()) {
+                    // With a reset recipient, the authored lifecycle owns the cue.
+                    Ok(0) => PlayerSpawnVoice::Respawn,
+                    Ok(_) => PlayerSpawnVoice::None,
+                    Err(error) => {
+                        orpheus_core::log_warn!(
+                            "body_lifecycle",
+                            "body respawn rejected for controller {:08X}: {error}",
+                            self.owner
+                        );
+                        return Ok(());
+                    }
+                }
             }
-        }
+            BodyTransition::SkinRefresh | BodyTransition::Transfer => PlayerSpawnVoice::None,
+        };
         let pose = owner_pose(movement);
         let hero = &effective_hero;
         let body_create_input = BodyCreate {
@@ -496,15 +504,21 @@ impl WorldDelivery {
         };
         let mut controller = self.controller.clone();
         let open = self.assembly_confirmed;
-        let frame = self.selection_frame(scene, open, Some(hero.guid));
+        let frame = self.selection_frame(scene, open, Some(hero.guid))?;
         let controller_full = controller.latest_data() == 0;
-        let close = Self::controller_chunk(
-            &mut controller,
-            scene,
-            self.command_ack(tick),
-            frame,
-            self.controller_skins,
-        )?;
+        let close = if (controller_full || frame.skins != self.controller_skins)
+            && !self.controller_phase_ready(scene)
+        {
+            None
+        } else {
+            Self::controller_chunk(
+                &mut controller,
+                scene,
+                self.command_ack(tick),
+                frame,
+                self.controller_skins,
+            )?
+        };
 
         let state = PlayerBodyState::new(
             id,
@@ -521,13 +535,6 @@ impl WorldDelivery {
         if transition == BodyTransition::Transfer {
             scene.simulation_mut().swap_player_body(state)?;
         } else {
-            let spawn_voice = match transition {
-                BodyTransition::Create => crate::game_combat::PlayerSpawnVoice::HeroSelect,
-                BodyTransition::Respawn => crate::game_combat::PlayerSpawnVoice::Respawn,
-                BodyTransition::SkinRefresh | BodyTransition::Transfer => {
-                    crate::game_combat::PlayerSpawnVoice::None
-                }
-            };
             scene
                 .simulation_mut()
                 .spawn_player_body_with_voice(state, spawn_voice)?;
@@ -560,6 +567,7 @@ impl WorldDelivery {
             self.retire_body(old.id);
         }
         self.controller_pending = close.is_none().then_some(frame);
+        self.presentation_due |= self.controller_pending.is_some();
         if let Some(close) = close {
             self.controller_skins = frame.skins;
             if controller_full {
@@ -627,24 +635,29 @@ impl WorldDelivery {
         )))
     }
 
-    pub(in crate::game_replication) fn selection_frame(
-        &self,
+    pub(crate) fn selection_frame(
+        &mut self,
         scene: &PreparedScene,
         open: bool,
         hero: Option<u64>,
-    ) -> ControllerFrame<'static> {
-        ControllerFrame {
-            select_open: open,
-            // Keep the original map-entry transition, then leave the assembly
-            // input steady while the player opens and closes the picker.
-            skins: open
-                && !scene.map().is_junkenstein()
+    ) -> io::Result<ControllerFrame<'static>> {
+        let assembling = if self.viewer_team < 2
+            && scene.has_objective_presenter()
+            && scene.custom_mode_view().is_some()
+        {
+            scene.picker_assembling(&mut self.picker, self.viewer_team, self.owner)?
+        } else {
+            open && !scene.map().is_junkenstein()
                 && (self.controller.latest_data() == 0
                     || scene.map().mode_guid == crate::game_content::PRACTICE_RANGE_MODE
                     || matches!(
                         scene.selected_phase(),
                         Some(MatchPhase::Waiting | MatchPhase::Assemble)
-                    )),
+                    ))
+        };
+        Ok(ControllerFrame {
+            select_open: open,
+            skins: assembling,
             hide_assemble: scene.hide_assemble(),
             disallow_select: self
                 .body
@@ -657,7 +670,7 @@ impl WorldDelivery {
             objective: scene.hero_select_objective(self.viewer_team),
             select_locked: self.select_lock_wanted(scene),
             ..ControllerFrame::default()
-        }
+        })
     }
 
     /// Retail 288B lock: outside a hero-select zone (spawn room) the
@@ -714,8 +727,14 @@ impl WorldDelivery {
         hero: Option<u64>,
     ) -> io::Result<()> {
         let command_frame = self.command_ack(tick);
-        let frame = self.selection_frame(scene, open, hero);
+        let frame = self.selection_frame(scene, open, hero)?;
         let full = self.controller.latest_data() == 0;
+        self.select_open = open;
+        if (full || frame.skins != self.controller_skins) && !self.controller_phase_ready(scene) {
+            self.controller_pending = Some(frame);
+            self.presentation_due = true;
+            return Ok(());
+        }
         let record = Self::controller_chunk(
             &mut self.controller,
             scene,
@@ -723,7 +742,6 @@ impl WorldDelivery {
             frame,
             self.controller_skins,
         )?;
-        self.select_open = open;
         self.controller_pending = record.is_none().then_some(frame);
         if let Some(record) = record {
             self.controller_skins = frame.skins;

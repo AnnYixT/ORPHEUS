@@ -56,7 +56,7 @@ const PLAY_USAGE: &str =
        [--account <name>] [--second-account <name>] [--host <ipv4>]
        [--lobby-port <port>] [--game-port <port>] [--stall-port <port>]
        [--rpc-port <port>] [--second-rpc-port <port>] [--debug-port <port>]
-       [--debug-control] [--log-level <level>] [--workshop-script <ow-file>]
+       [--debug-control] [--gm-events] [--log-level <level>] [--workshop-script <ow-file>]
        [--mod-script <lua-file>] [--ai-script <lua-file>]
 
 Automatically derives and caches the 104319 runtime pack on first run (validated
@@ -68,13 +68,14 @@ const SERVE_USAGE: &str =
        [--locale <tag>] [--account <name>] [--second-account <name>] [--host <ipv4>]
        [--lobby-port <port>] [--game-port <port>] [--stall-port <port>]
        [--rpc-port <port>] [--second-rpc-port <port>] [--debug-port <port>]
-       [--debug-control] [--log-level <level>] [--junkenstein-validation <json>]
+       [--debug-control] [--gm-events] [--log-level <level>] [--junkenstein-validation <json>]
        [--workshop-script <ow-file>] [--mod-script <lua-file>] [--ai-script <lua-file>]
 
 Starts the native 1.74 server. --host must name a concrete private or loopback IPv4
 address (defaults to 127.0.0.1). The loopback 3D inspector (--debug-port) and room
 Host Console (--debug-control, disabled by default) require a build with
---features inspector. When --game is passed (or a saved 104319 install is
+--features inspector. --gm-events enables the local /gm publisher and requires
+--debug-port. When --game is passed (or a saved 104319 install is
 discoverable), automatically derives %LOCALAPPDATA%\\ORPHEUS\\runtime-104319.";
 
 const DOCTOR_USAGE: &str = "Usage: orpheus doctor [--game <ow1-dir-or-exe>] [--runtime <dir>]
@@ -172,6 +173,10 @@ fn parse_server_options(
         }
         if arg == "--debug-control" {
             opts.config.debug_control = true;
+            continue;
+        }
+        if arg == "--gm-events" {
+            opts.config.gm_events = true;
             continue;
         }
         if allow_play_flags && arg == "--windowed" {
@@ -287,6 +292,9 @@ pub(crate) fn validate_inspector_flags(config: &ServerConfig, usage: &str) -> io
     if config.debug_control && config.debug_port.is_none() {
         return Err(usage_error("--debug-control requires --debug-port", usage));
     }
+    if config.gm_events && config.debug_port.is_none() {
+        return Err(usage_error("--gm-events requires --debug-port", usage));
+    }
     Ok(())
 }
 
@@ -381,8 +389,14 @@ fn cmd_serve(args: impl Iterator<Item = OsString>) -> io::Result<()> {
     let mod_script_configured = opts.config.mod_script.is_some();
     let debug_control_enabled = opts.config.debug_control;
     init_server_log_file();
+    let gm_events_enabled = opts.config.gm_events;
     let mut server = Server::start(opts.config)?;
-    print_server_banner(&server, debug_control_enabled, ai_script_configured)?;
+    print_server_banner(
+        &server,
+        debug_control_enabled,
+        gm_events_enabled,
+        ai_script_configured,
+    )?;
     run_interactive_loop(&server, ai_script_configured, mod_script_configured)?;
     server.stop()
 }
@@ -426,9 +440,15 @@ fn cmd_play(args: impl Iterator<Item = OsString>) -> io::Result<()> {
     let ai_script_configured = opts.config.ai_script.is_some();
     let debug_control_enabled = opts.config.debug_control;
     init_server_log_file();
+    let gm_events_enabled = opts.config.gm_events;
     stages.stage(2, "Starting local Battle.net / Lobby / Game server");
     let mut server = Server::start(opts.config)?;
-    print_server_banner(&server, debug_control_enabled, ai_script_configured)?;
+    print_server_banner(
+        &server,
+        debug_control_enabled,
+        gm_events_enabled,
+        ai_script_configured,
+    )?;
 
     let repo_root = env::current_dir()
         .ok()
@@ -691,6 +711,7 @@ fn cmd_doctor(mut args: impl Iterator<Item = OsString>) -> io::Result<bool> {
 pub(crate) fn print_server_banner(
     server: &Server,
     debug_control_enabled: bool,
+    gm_events_enabled: bool,
     ai_script_configured: bool,
 ) -> io::Result<()> {
     println!(
@@ -707,7 +728,10 @@ pub(crate) fn print_server_banner(
         if debug_control_enabled {
             println!("Local room-control inspector http://{address}/");
         } else {
-            println!("Read-only inspector http://{address}/");
+            println!("Read-only scene inspector http://{address}/");
+        }
+        if gm_events_enabled {
+            println!("Local event publisher http://{address}/gm");
         }
     }
     if ai_script_configured {

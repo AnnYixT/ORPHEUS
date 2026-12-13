@@ -21,6 +21,31 @@ pub fn native_shape(config: &Json, expected: &str, operand: Option<&str>) -> boo
     class(config) == Some(expected) && native_fields(config, operand.as_slice())
 }
 
+/// Opening conditions use loaded seats, which can differ from living bodies.
+pub(super) fn loaded_seat_query(
+    config: &Json,
+    kind: &str,
+    context: &mut dyn Context,
+) -> Option<bool> {
+    match kind {
+        "STU_81A9AB10" if native_shape(config, kind, None) => context.has_loaded_players(),
+        "STU_A5B9EAAD" if native_shape(config, kind, Some("m_team")) => {
+            let team = config.get("m_team")?;
+            if !native_shape(team, "STU_BD6CC023", Some("m_6CE7A900")) {
+                return None;
+            }
+            // Only literal, non-negative TeamIndex operands occur in the retail queries.
+            let index = u8::try_from(team.get("m_6CE7A900")?.as_u64()?).ok()?;
+            if index > 5 {
+                return None;
+            }
+            let (loaded, capacity) = context.team_slots(index)?;
+            Some(loaded >= capacity)
+        }
+        _ => None,
+    }
+}
+
 /// Recognize the owner selector form with one owner and only zero literals.
 pub fn is_zeroed_owner_selector(config: &Json) -> bool {
     if class(config) != Some("STU_ED45C5E8") {

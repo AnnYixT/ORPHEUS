@@ -96,6 +96,7 @@ fn deferred_hero_pick_respects_seat_ack_and_expires_on_a_new_team_or_world() {
     world.present(&scene, FIRST_TICK).unwrap();
     world.queue_player_seat(
         crate::match_scene::player_seat_update(OWNER, 0, 0, false, false).unwrap(),
+        None,
     );
     choose(&mut world, &scene, SOLDIER);
     assert!(!world.has_input_work());
@@ -126,6 +127,7 @@ fn deferred_hero_pick_respects_seat_ack_and_expires_on_a_new_team_or_world() {
     assert!(!world.has_input_work());
     world.queue_player_seat(
         crate::match_scene::player_seat_update(OWNER, 1, 0, false, true).unwrap(),
+        None,
     );
     choose(&mut world, &scene, SOLDIER);
     world.change_viewer_team(

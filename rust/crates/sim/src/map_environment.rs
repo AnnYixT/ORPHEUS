@@ -121,7 +121,7 @@ pub struct HealthPackSpec {
     #[serde(default)]
     pub(crate) placeable: Option<u32>,
     #[serde(default)]
-    modes: Option<Vec<String>>,
+    pub(crate) modes: Option<Vec<String>>,
 }
 
 impl HealthPackSpec {
@@ -190,7 +190,7 @@ pub struct MapEnvironment {
 struct HeroRoom {
     team: Option<u8>,
     boxes: Vec<[f64; 10]>,
-    modes: Option<Vec<String>>,
+    pub(crate) modes: Option<Vec<String>>,
 }
 
 impl HeroRoom {
@@ -255,7 +255,7 @@ pub struct SpawnRoomVisual {
     pub placeable: u32,
     pub graph: u32,
     pub hidden: [bool; 2],
-    modes: Option<Vec<String>>,
+    pub(crate) modes: Option<Vec<String>>,
 }
 
 impl SpawnRoomVisual {

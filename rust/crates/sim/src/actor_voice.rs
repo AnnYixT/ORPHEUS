@@ -279,6 +279,16 @@ impl ActorVoiceCatalog {
         DEFAULT_VOICE_DURATION_SECS
     }
 
+    pub(crate) fn has_voice_set(&self, set: u64) -> bool {
+        self.sets
+            .get(&Guid(set))
+            .is_some_and(|stimuli| stimuli.values().any(|lines| !lines.is_empty()))
+    }
+
+    pub(crate) fn set_stimulus_options(&self, set: u64, stimulus: u64) -> Option<VoiceOptions<'_>> {
+        self.options_in_set(&Guid(set), &[Guid(stimulus)])
+    }
+
     pub fn matching_conversation(
         &self,
         map: Option<u64>,
@@ -322,7 +332,11 @@ impl ActorVoiceCatalog {
             .get(&Guid(skin))
             .and_then(|map| map.get(base))
             .unwrap_or(base);
-        let lines_by_stimulus = self.sets.get(selected)?;
+        self.options_in_set(selected, requested)
+    }
+
+    fn options_in_set(&self, set: &Guid, requested: &[Guid]) -> Option<VoiceOptions<'_>> {
+        let lines_by_stimulus = self.sets.get(set)?;
         requested.iter().find_map(|&stimulus| {
             let lines = lines_by_stimulus.get(&stimulus)?;
             (!lines.is_empty()).then_some(VoiceOptions {

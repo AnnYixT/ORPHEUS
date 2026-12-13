@@ -281,6 +281,7 @@ pub fn derive_with_progress(
 
     // 12. Mode rulesets (all .0C5 modes + .075 / .0C6 hero defaults)
     let (mode_rulesets, hero_ruleset_defaults) = collect_rulesets(install, heroes)?;
+    let static_sight_masks = sight_profiles::derive(install, graphs.values())?;
 
     // 13. Target tags (`["0x0D60...", ...]`) & `component92_present` on bodies, entities, junkenstein.entities
     let mut bundle = Map::new();
@@ -295,7 +296,16 @@ pub fn derive_with_progress(
     bundle.insert("entities".into(), Json::Object(entities));
     bundle.insert("missing".into(), json!(missing));
     bundle.insert("graphs".into(), Json::Array(graphs.into_values().collect()));
+    bundle.insert("static_sight_masks".into(), json!(static_sight_masks));
+    bundle.insert(
+        "ray_receiver_catalog".into(),
+        json!(ray_receivers::derive(install)?),
+    );
     bundle.insert("mode_variables".into(), Json::Object(mode_variables));
+    bundle.insert(
+        "preset_mode_variables".into(),
+        Json::Object(collect_preset_mode_variables(install)?),
+    );
     bundle.insert("mode_scripts".into(), Json::Object(mode_scripts));
     bundle.insert("mode_rulesets".into(), Json::Array(mode_rulesets));
     bundle.insert(
@@ -1147,6 +1157,103 @@ impl<'a> GraphView<'a> {
 // Entity body / AI / mode / ruleset / Junkenstein helpers
 // ---------------------------------------------------------------------------
 
+pub(crate) mod area_placements;
 mod extract;
 mod projectile_fields;
+mod ray_receivers;
+mod rigid_bodies;
+mod sight_profiles;
+pub(crate) use extract::target_tags_u64;
 use extract::*;
+
+/// A placed graph subscribes to an authored route gate notification on the server.
+pub(crate) fn subscribes_to_route_gate_notification(asset: &Asset) -> bool {
+    const OPENED: u64 = 0x0240_0000_0000_0939;
+    const CLOSED: u64 = 0x0240_0000_0000_093a;
+
+    let Some(Value::Array(nodes)) = asset.root().and_then(|root| root.get("m_nodes")) else {
+        return false;
+    };
+    nodes
+        .iter()
+        .filter_map(|value| asset.resolve(value))
+        .any(|node| {
+            class_name(node) == "STUStatescriptStateGameMessageEntry"
+                && node.u64("m_clientOnly").unwrap_or(0) == 0
+                && node
+                    .get("m_gameMessage")
+                    .and_then(|value| asset.resolve(value))
+                    .is_some_and(|message| matches!(message.guid("m_gameMessage"), OPENED | CLOSED))
+        })
+}
+
+/// A placement receives room properties and publishes membership to bodies
+/// selected by an authored AREA filter.
+pub(crate) fn publishes_spawn_room_membership(asset: &Asset) -> bool {
+    const ROOM_PROPERTIES: u64 = 0x0240_0000_0000_0724;
+    const ROOM_MEMBERSHIP: u64 = 0x0240_0000_0000_0723;
+
+    let document = Document::new(asset);
+    let mut receives_properties = false;
+    let mut publishes_membership = false;
+    let mut tracks_targets = false;
+    let mut has_area_filter = false;
+    let message = |object: &Object| {
+        object
+            .get("m_gameMessage")
+            .and_then(|value| asset.resolve(value))
+            .map_or(0, |message| message.guid("m_gameMessage"))
+    };
+    for (object, _) in document.objects {
+        match class_name(object) {
+            "STUStatescriptStateGameMessageEntry" => {
+                receives_properties |= message(object) == ROOM_PROPERTIES;
+            }
+            "STU_38EE1100" => {
+                publishes_membership |= message(object) == ROOM_MEMBERSHIP;
+            }
+            "STUStatescriptStateTrackTargets" => tracks_targets = true,
+            "STU_73E1C5F0" => has_area_filter = true,
+            _ => {}
+        }
+    }
+    receives_properties && publishes_membership && tracks_targets && has_area_filter
+}
+
+/// Detect the server-visible node shape for a proximity voice placement.
+pub(crate) fn is_placed_voice_graph(asset: &Asset) -> bool {
+    let Some(Value::Array(nodes)) = asset.root().and_then(|root| root.get("m_nodes")) else {
+        return false;
+    };
+    let mut has_subscription = false;
+    let mut tracks_radius = false;
+    let mut plays_voice = false;
+    for node in nodes.iter().filter_map(|value| asset.resolve(value)) {
+        if node.u64("m_clientOnly").unwrap_or(0) != 0 {
+            continue;
+        }
+        match class_name(node) {
+            "STUStatescriptStateGameMessageEntry" => {
+                has_subscription |= node
+                    .get("m_gameMessage")
+                    .and_then(|value| asset.resolve(value))
+                    .is_some_and(|message| message.guid("m_gameMessage") != 0);
+            }
+            "STUStatescriptStateTrackTargets" => {
+                tracks_radius |= node.u64("m_DD792FF0") == Some(4)
+                    && node
+                        .get("m_8DCA77B6")
+                        .and_then(|value| asset.resolve(value))
+                        .is_some_and(|origin| class_name(origin) == "STU_B5A0CAF0");
+            }
+            "STU_40E05F6B" => plays_voice = true,
+            "STUStatescriptEntry"
+            | "STUStatescriptState"
+            | "STUStatescriptStateBooleanSwitch"
+            | "STUStatescriptStateWait"
+            | "STU_3D419B63" => {}
+            _ => return false,
+        }
+    }
+    has_subscription && tracks_radius && plays_voice
+}

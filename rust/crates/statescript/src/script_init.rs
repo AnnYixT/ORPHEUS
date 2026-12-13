@@ -6,7 +6,10 @@
 //! scoped message entries. Input, combat and other authored actions still need
 //! their corresponding runtime.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 #[cfg(test)]
 use orpheus_wire::commands::Command;
@@ -106,8 +109,9 @@ pub struct Root {
     pub graph: u32,
     pub variables: Variables,
     run_startup: bool,
-    initial_state: Option<u16>,
+    initial_states: Vec<u16>,
     server_only: bool,
+    nodes: Option<Arc<BTreeSet<u16>>>,
 }
 
 impl Root {
@@ -117,8 +121,9 @@ impl Root {
             graph,
             variables: Variables::new(),
             run_startup: true,
-            initial_state: None,
+            initial_states: Vec::new(),
             server_only: false,
+            nodes: None,
         }
     }
 
@@ -130,6 +135,35 @@ impl Root {
         }
     }
 
+    /// Mount an authored server path while the room still hosts other paths separately.
+    pub fn scoped_server_only(graph: u32, nodes: Arc<BTreeSet<u16>>) -> Self {
+        Self {
+            nodes: Some(nodes),
+            ..Self::server_only(graph)
+        }
+    }
+
+    /// Execute a scoped portion of a root that has a client wire instance.
+    pub fn scoped(id: u16, graph: u32, nodes: Arc<BTreeSet<u16>>) -> Self {
+        Self {
+            nodes: Some(nodes),
+            ..Self::new(id, graph)
+        }
+    }
+
+    /// Preserve the authored binding and visibility, but wait for an external
+    /// message instead of replaying spawn entries when attaching a listener.
+    pub fn into_listener(mut self) -> Self {
+        self.run_startup = false;
+        self
+    }
+
+    /// Queue the selected states in declaration order on this root after mounting.
+    pub fn with_initial_states(mut self, states: Vec<u16>) -> Self {
+        self.initial_states = states;
+        self
+    }
+
     pub fn is_server_only(&self) -> bool {
         self.server_only
     }
@@ -138,7 +172,7 @@ impl Root {
     pub fn listener(id: u16, graph: u32, initial_state: Option<u16>) -> Self {
         Self {
             run_startup: false,
-            initial_state,
+            initial_states: initial_state.into_iter().collect(),
             ..Self::new(id, graph)
         }
     }
@@ -244,6 +278,8 @@ pub fn player_entity_variables(body: &Body, health: f64, maximum_health: f64) ->
 }
 
 mod component_ops;
+mod physics_contact;
+pub use physics_contact::PhysicsContact;
 mod knockback;
 mod machine;
 mod message_state;
@@ -273,12 +309,13 @@ pub use world::{
     AiBehaviorRequest, AiControlOverride, AiFacing, AiWeaponOverride, BeamContact, CombatModEntry,
     ContactTarget, ContactVolume, CreationKind, DeflectState, EmptyWorld, EntityCreation,
     GenericBeamContact, GroundWave, HealthTargetFacts, HitTags, HookPullGeometry, HostEvent,
-    HostHealthContext, LandingSelection, MovementSample, NamedPoolLoss, PetSpawn, PlayScript,
-    Relocation, RoomBodyIdentity, RoomCue, RoomCueSpeaker, RoomEntityStatus, RoomMessage,
-    ScriptedMotion, Site, SweptDisplacement, TargetTagEffect, TargetTagEffects, TargetTagSnapshot,
-    TrackedTarget, VelocityAxis, VelocityOp, ViewSightProfile, ViewTargetQuery, World,
-    named_pool_records,
+    HostHealthContext, LandingSelection, MovementSample, NamedPoolLoss, PetSpawn, PhysicsExplosion,
+    PlayScript, Relocation, RoomBodyIdentity, RoomCue, RoomCueSpeaker, RoomEntityStatus,
+    RoomMessage, RoomPublication, ScriptedMotion, Site, SweptDisplacement, TargetTagEffect,
+    TargetTagEffects, TargetTagSnapshot, TrackedTarget, VelocityAxis, VelocityOp, ViewSightProfile,
+    ViewTargetQuery, World, named_pool_records,
 };
+pub use world_types::RailArrival;
 
 use machine::{Event, Machine, Startup, VarKey};
 use shapes::source_key;
@@ -360,7 +397,7 @@ impl Component {
             entity,
             entity_variables,
             roots,
-            frame,
+            frame_start(frame),
             world,
             (max_work, false, true),
         )
@@ -385,7 +422,7 @@ impl Component {
             entity,
             entity_variables,
             roots,
-            frame,
+            frame_start(frame),
             world,
             (max_work, false, strict),
         )
@@ -405,7 +442,28 @@ impl Component {
             entity,
             entity_variables,
             roots,
-            frame,
+            frame_start(frame),
+            world,
+            (max_work, true, true),
+        )
+    }
+
+    /// Start a public-schema component at the exact time of a room event.
+    /// The containing frame still determines the component seed.
+    pub fn start_with_public_schema_at(
+        graphs: Arc<GraphStore>,
+        entity: u32,
+        roots: Vec<Root>,
+        now_ms: u64,
+        world: &mut impl World,
+        max_work: usize,
+    ) -> Result<Self, InitFault> {
+        Self::start_with_options(
+            graphs,
+            entity,
+            Variables::new(),
+            roots,
+            now_ms,
             world,
             (max_work, true, true),
         )
@@ -425,7 +483,7 @@ impl Component {
             entity,
             entity_variables,
             roots,
-            frame,
+            frame_start(frame),
             world,
             (max_work, true, strict),
         )
@@ -448,7 +506,7 @@ impl Component {
             entity,
             entity_variables,
             roots,
-            frame,
+            frame_start(frame),
             world,
             (max_work, false, policy.is_refuse()),
         )
@@ -470,11 +528,14 @@ impl Component {
         entity: u32,
         entity_variables: Variables,
         roots: Vec<Root>,
-        frame: u32,
+        now_ms: u64,
         world: &mut impl World,
         (max_work, public_schemas, strict): (usize, bool, bool),
     ) -> Result<Self, InitFault> {
+        let frame = u32::try_from(now_ms / FRAME_MS).unwrap_or(u32::MAX);
         let mut machine = Machine::new(entity, entity_variables, frame, max_work)?;
+        machine.now_ms = now_ms;
+        machine.snapshot.now_ms = now_ms;
         machine.public_schemas = public_schemas;
         machine.strict = strict;
         machine.snapshot.strict = strict;

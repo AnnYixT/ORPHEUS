@@ -1,6 +1,7 @@
 mod control;
 mod frame_send;
 mod remote_control;
+mod scene_presentation;
 
 use super::{body::*, *};
 
@@ -19,9 +20,22 @@ pub(super) enum Lifetime {
     ReusableAt(Duration),
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum TeamControllerRefresh {
+    Waiting,
+    Sent(u32),
+}
+
+pub(super) struct TeamUpdate {
+    revision: u64,
+    clears_possession: bool,
+    roster: Option<u32>,
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum Delivery {
     Baseline,
+    ScenePlacementPose,
     BotCreate {
         after: Option<u32>,
     },
@@ -136,6 +150,7 @@ impl WorldDelivery {
             started: None,
             presentation_due: false,
             controller: Stream::new(owner),
+            mode_phase_frame: 0,
             controller_pending: None,
             controller_skins: false,
             controller_allow_select: true,
@@ -145,12 +160,10 @@ impl WorldDelivery {
             payload_mode_view: None,
             objective_views: BTreeMap::new(),
             objective_placements: BTreeMap::new(),
-            health_pack_ready: BTreeMap::new(),
             practice_target_picker_open: false,
             practice_console_pos: None,
             payload_pose: None,
             payload_cart_phase: None,
-            payload_cart_finish_music: false,
             payload_progress_bound: false,
             payload_viewer_team: None,
             payload_refresh_rows: false,
@@ -168,10 +181,13 @@ impl WorldDelivery {
             gate_team_sent: None,
             select_open: true,
             viewer_team: 0,
+            assembly_selection_reset: false,
             assembly_choice: None,
             assembly_confirmed: false,
             refresh_selection: false,
             deferred_hero_pick: None,
+            picker: None,
+            team_controller_refresh: None,
             team_updates: HashMap::new(),
             body: None,
             bound: None,
@@ -216,18 +232,27 @@ impl WorldDelivery {
         self.bot_controllers.clear();
         self.remote_players.clear();
         self.health_updates.clear();
+        self.entity_notice_ordinals.clear();
         self.started = None;
         self.controller = Stream::new(self.owner);
         self.controller_pending = None;
         self.controller_skins = false;
         self.controller_allow_select = true;
         self.controller_select_locked = false;
+        self.mode = Stream::new(GAME_MODE_ENTITY);
+        self.mode_phase_frame = 0;
         self.select_open = true;
+        self.assembly_selection_reset = false;
         self.assembly_choice = None;
         self.assembly_confirmed = false;
         self.refresh_selection = false;
         self.deferred_hero_pick = None;
+        self.picker = None;
+        self.team_controller_refresh = None;
         self.team_updates.clear();
+        self.body = None;
+        self.bound = None;
+        self.bodies.clear();
         self.presentation_due = false;
         self.custom_mode_view = None;
         self.payload_mode_view = None;
@@ -235,7 +260,6 @@ impl WorldDelivery {
         self.objective_placements.clear();
         self.payload_pose = None;
         self.payload_cart_phase = None;
-        self.payload_cart_finish_music = false;
         self.payload_progress_bound = false;
         self.payload_viewer_team = None;
         self.payload_refresh_rows = false;
@@ -346,10 +370,17 @@ impl WorldDelivery {
             return;
         }
         self.viewer_team = team;
+        self.picker = None;
         self.select_open = team != crate::room_primitives::SPECTATOR_TEAM;
+        self.assembly_selection_reset = false;
+        self.controller_pending = None;
         self.assembly_choice = None;
         self.assembly_confirmed = false;
-        self.refresh_selection = true;
+        self.refresh_selection = false;
+        self.team_controller_refresh = self
+            .world_started()
+            .then_some(TeamControllerRefresh::Waiting);
+        self.presentation_due |= self.team_controller_refresh.is_some();
         self.deferred_hero_pick = None;
         self.input.work.clear();
         self.cancel_body_script(Some(simulation));
@@ -381,7 +412,7 @@ impl WorldDelivery {
         });
     }
 
-    pub fn queue_player_seat(&mut self, mut update: EntityUpdate) {
+    pub fn queue_player_seat(&mut self, mut update: EntityUpdate, roster: Option<u32>) {
         let entity = update.entity;
         if !self.world_started() {
             return;
@@ -394,15 +425,21 @@ impl WorldDelivery {
             && self
                 .team_updates
                 .get(&entity)
-                .is_some_and(|&(_, pending)| pending)
+                .is_some_and(|pending| pending.clears_possession)
         {
             components.extend(crate::match_scene::Possession::CLEARED.components());
             clears_possession = true;
         }
         self.health_revision = self.health_revision.wrapping_add(1);
         let revision = self.health_revision;
-        self.team_updates
-            .insert(entity, (revision, clears_possession));
+        self.team_updates.insert(
+            entity,
+            TeamUpdate {
+                revision,
+                clears_possession,
+                roster: roster.filter(|_| entity == self.owner && clears_possession),
+            },
+        );
         self.remove_stale();
         self.push(Record {
             update,
@@ -583,13 +620,18 @@ impl WorldDelivery {
     pub(in crate::game_replication) fn current(&self, record: &Record) -> bool {
         let entity = record.update.entity;
         match record.delivery {
-            Delivery::Baseline | Delivery::ParticipantDestroy => true,
-            Delivery::Script {
-                last,
-                close: false,
-                resend: false,
-            } if entity == self.owner => {
-                !self.controller.data_in_flight() && last > self.controller.delivered()
+            Delivery::Baseline | Delivery::ScenePlacementPose | Delivery::ParticipantDestroy => {
+                true
+            }
+            Delivery::Script { last, resend, .. } if entity == self.owner => {
+                self.team_controller_refresh
+                    .is_none_or(|refresh| refresh == TeamControllerRefresh::Sent(last))
+                    && last > self.controller.delivered()
+                    && if resend {
+                        last == self.controller.latest_data()
+                    } else {
+                        !self.controller.data_in_flight()
+                    }
             }
             Delivery::Script { close: false, .. } => true,
             Delivery::BotCreate { .. } => {
@@ -649,7 +691,7 @@ impl WorldDelivery {
             Delivery::PlayerSeat { revision } => self
                 .team_updates
                 .get(&entity)
-                .is_some_and(|&(pending, _)| pending == revision),
+                .is_some_and(|pending| pending.revision == revision),
             Delivery::ObservedProjectile { id, step } => {
                 self.observed_projectiles.current(id, step)
                     && (step != super::observed_projectiles::ProjectileDelivery::Launch
@@ -932,6 +974,7 @@ impl WorldDelivery {
                             self.created.insert(record.update.entity);
                         }
                     }
+                    (true, Delivery::ScenePlacementPose) => {}
                     (true, Delivery::ParticipantDestroy) => {
                         self.created.remove(&record.update.entity);
                     }
@@ -1073,8 +1116,13 @@ impl WorldDelivery {
                         }
                     }
                     (true, Delivery::Script { last, .. }) if record.update.entity == self.owner => {
-                        if self.controller.arrived(last) && self.controller_pending.is_some() {
-                            self.presentation_due = true;
+                        if self.controller.arrived(last) {
+                            if self.team_controller_refresh
+                                == Some(TeamControllerRefresh::Sent(last))
+                            {
+                                self.team_controller_refresh = None;
+                            }
+                            self.presentation_due |= self.controller_pending.is_some();
                         }
                     }
                     (true, Delivery::Script { last, .. }) => {
@@ -1233,7 +1281,16 @@ impl WorldDelivery {
                     {
                         return None;
                     }
-                    Delivery::PlayerSeat { .. } if !self.identity_ready(record.update.entity) => {
+                    Delivery::ScenePlacementPose if !self.identity_ready(record.update.entity) => {
+                        return None;
+                    }
+                    Delivery::PlayerSeat { .. }
+                        if !self.identity_ready(record.update.entity)
+                            || self
+                                .team_updates
+                                .get(&record.update.entity)
+                                .is_some_and(|pending| pending.roster.is_some()) =>
+                    {
                         return None;
                     }
                     Delivery::DestroyBody(_) if self.team_updates.contains_key(&self.owner) => {
