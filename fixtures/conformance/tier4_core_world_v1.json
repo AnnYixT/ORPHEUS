@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "tier": "tier4_core_world",
-  "description": "28 full-game scenarios across Practice Range bots/headshots, H-key hero swap, railings/breakables/occlusion, voices (27500), animations/StateScript, entities (OP_CREATE/OP_DESTROY), and core movement/economy/lobby mechanics.",
+  "description": "[LEGACY V1 SMOKE-ONLY CORPUS — NON-PASS] 28 full-game scenarios across Practice Range bots/headshots, H-key hero swap, railings/breakables/occlusion, voices (27500), animations/StateScript, entities (OP_CREATE/OP_DESTROY), and core movement/economy/lobby mechanics.",
   "checks": [
     {
       "id": "pr_bot_headshot_zone_vs_bodyshot",

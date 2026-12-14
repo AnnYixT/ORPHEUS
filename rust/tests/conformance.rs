@@ -3,6 +3,8 @@
 
 #[path = "conformance/adapters.rs"]
 mod adapters;
+#[path = "conformance/oracle.rs"]
+mod oracle;
 #[path = "conformance/probes.rs"]
 mod probes;
 #[path = "conformance/report.rs"]
@@ -13,6 +15,99 @@ mod runner;
 mod schema;
 #[path = "conformance/wire_client.rs"]
 mod wire_client;
+
+use std::collections::BTreeSet;
+
+use orpheus::game_combat_messages::CombatNotice;
+use orpheus::world::{
+    ARMOUR_POOL, Component, ComponentValue, Create, EntityUpdate, HEALTH_POOL, Movement, Operation,
+    POSITION_UNITS, SHIELDS_POOL, frame, pool,
+};
+use orpheus_wire::jam_codec::Schemas;
+
+use oracle::{
+    CanonicalEntity, DependencyLayer, DivergenceSeverity, EntityAlignment, LayeredCase,
+    ObservableCapability, OracleSource, VerdictV2, align_events_by_frame, compare_guid_sets,
+    compare_numeric, compare_quantized_position, compare_timing_ticks, eval_inv01_low_ceiling_snap,
+    eval_inv06_lifecycle_zero_leak, eval_inv08_dot_temporal, eval_inv09_team_consistency,
+    eval_o2_head_vs_body, propagate_blocks, require_observable, resolve_with_replay,
+};
+use wire_client::{WireTelemetry, apply_world_frame_payload};
+
+fn combat_roundtrip_schemas() -> Schemas {
+    Schemas::from_json(
+        r#"{
+            "8F89E0DF": {
+                "25000": [
+                    {"type":9,"off":120,"count":0,"array":false},
+                    {"type":14,"off":124,"count":0,"array":false,"fields":[{"type":6,"off":0,"count":0,"array":false}]},
+                    {"type":14,"off":128,"count":0,"array":false,"fields":[{"type":6,"off":0,"count":0,"array":false}]},
+                    {"type":14,"off":132,"count":0,"array":false,"fields":[{"type":10,"off":0,"count":0,"array":false},{"type":10,"off":4,"count":0,"array":false},{"type":10,"off":8,"count":0,"array":false}]},
+                    {"type":14,"off":144,"count":0,"array":false,"fields":[{"type":10,"off":0,"count":0,"array":false},{"type":10,"off":4,"count":0,"array":false},{"type":10,"off":8,"count":0,"array":false}]},
+                    {"type":14,"off":156,"count":0,"array":false,"fields":[{"type":10,"off":0,"count":0,"array":false},{"type":10,"off":4,"count":0,"array":false},{"type":10,"off":8,"count":0,"array":false}]},
+                    {"type":8,"off":168,"count":0,"array":true},
+                    {"type":10,"off":192,"count":0,"array":false},
+                    {"type":8,"off":196,"count":0,"array":false},
+                    {"type":8,"off":200,"count":0,"array":false},
+                    {"type":4,"off":202,"count":0,"array":false},
+                    {"type":10,"off":204,"count":0,"array":false},
+                    {"type":0,"off":208,"count":0,"array":false},
+                    {"type":10,"off":216,"count":0,"array":true},
+                    {"type":8,"off":240,"count":0,"array":true},
+                    {"type":0,"off":264,"count":0,"array":false}
+                ],
+                "25001": [
+                    {"type":14,"off":120,"count":0,"array":false,"fields":[
+                        {"type":14,"off":0,"count":0,"array":false,"fields":[{"type":6,"off":0,"count":0,"array":false}]},
+                        {"type":6,"off":4,"count":0,"array":false},
+                        {"type":6,"off":8,"count":0,"array":false}
+                    ]},
+                    {"type":6,"off":132,"count":0,"array":false}
+                ],
+                "25002": [
+                    {"type":14,"off":120,"count":0,"array":false,"fields":[
+                        {"type":14,"off":0,"count":0,"array":false,"fields":[{"type":6,"off":0,"count":0,"array":false}]},
+                        {"type":6,"off":4,"count":0,"array":false},
+                        {"type":6,"off":8,"count":0,"array":false}
+                    ]},
+                    {"type":6,"off":132,"count":0,"array":false}
+                ],
+                "25003": [
+                    {"type":14,"off":120,"count":0,"array":false,"fields":[{"type":6,"off":0,"count":0,"array":false}]},
+                    {"type":14,"off":124,"count":0,"array":false,"fields":[
+                        {"type":14,"off":0,"count":0,"array":false,"fields":[{"type":6,"off":0,"count":0,"array":false}]},
+                        {"type":6,"off":4,"count":0,"array":false},
+                        {"type":6,"off":8,"count":0,"array":false}
+                    ]},
+                    {"type":8,"off":136,"count":0,"array":false}
+                ],
+                "25004": [
+                    {"type":1,"off":120,"count":0,"array":false},
+                    {"type":14,"off":124,"count":0,"array":false,"fields":[{"type":6,"off":0,"count":0,"array":false}]}
+                ],
+                "25005": [
+                    {"type":8,"off":120,"count":0,"array":false},
+                    {"type":14,"off":128,"count":0,"array":false,"fields":[{"type":6,"off":0,"count":0,"array":false}]},
+                    {"type":14,"off":132,"count":0,"array":false,"fields":[{"type":6,"off":0,"count":0,"array":false}]},
+                    {"type":1,"off":136,"count":0,"array":false},
+                    {"type":0,"off":137,"count":0,"array":false}
+                ]
+            },
+            "82A2F991": {
+                "27500": [
+                    {"type":14,"off":120,"count":0,"array":false,"fields":[{"type":6,"off":0,"count":0,"array":false}]},
+                    {"type":14,"off":124,"count":0,"array":false,"fields":[{"type":6,"off":0,"count":0,"array":false}]},
+                    {"type":14,"off":128,"count":0,"array":false,"fields":[{"type":6,"off":0,"count":0,"array":false}]},
+                    {"type":8,"off":136,"count":0,"array":false},
+                    {"type":8,"off":144,"count":0,"array":false},
+                    {"type":8,"off":152,"count":0,"array":false},
+                    {"type":8,"off":160,"count":0,"array":false}
+                ]
+            }
+        }"#,
+    )
+    .expect("inline combat schemas should parse")
+}
 
 #[test]
 fn conformance_corpora_parse_and_cover_all_32_heroes() {
@@ -36,6 +131,549 @@ fn conformance_report_renderer_produces_valid_markdown() {
     assert!(md.contains("Memcpy Rust"));
     assert!(md.contains("Python ZXYM12.11"));
     assert!(md.contains("pr_bot_headshot_zone_vs_bodyshot"));
+    assert!(md.contains("SMOKE_ONLY"));
+    assert!(md.contains("| Current Rust (feat/memcpy-unified) | 1 | 0 | 0 | 0 | 0 | 0 | 1 |"));
+    assert!(!VerdictV2::SmokeOnly.is_pass());
+}
+
+#[test]
+fn combat_notice_encode_decode_roundtrip_all_variants() {
+    let schemas = combat_roundtrip_schemas();
+    let notices = [
+        CombatNotice::DamageReceived {
+            source: 0xA000_0101,
+            victim: 0xC000_1002,
+            dealt: 70.0,
+            origin: Some([1.0, 2.0, 3.0]),
+            impact_point: Some([4.0, 5.0, 6.0]),
+            normal: Some([0.0, 1.0, 0.0]),
+            contact_set: 42,
+            critical: true,
+            armor_or_shield: true,
+            special_vfx: false,
+        },
+        CombatNotice::Hit {
+            target: 0xC000_1002,
+            dealt: 140.0,
+            critical: true,
+            killed: true,
+            shot_frame: 1042,
+        },
+        CombatNotice::HealConfirm {
+            target: 0xA000_0201,
+            amount: 55.0,
+            shot_frame: 1045,
+        },
+        CombatNotice::HealEvent {
+            healer: 0xA000_0101,
+            target: 0xA000_0201,
+            amount: 75.0,
+            full: true,
+            loadout: 0x0A90_0000_0000_0001,
+        },
+        CombatNotice::Death {
+            source: 0xA000_0101,
+            killed_by: true,
+        },
+        CombatNotice::Death {
+            source: 0xC000_1002,
+            killed_by: false,
+        },
+        CombatNotice::Elimination {
+            killer: 0xA000_0101,
+            victim: 0xC000_1002,
+            loadout: 0x0A90_0000_0000_0042,
+            fire: 85,
+            assist: true,
+        },
+        CombatNotice::Voice {
+            anchor: 0xC000_1002,
+            speaker: 0xA000_0101,
+            listener: 0xA000_0201,
+            stimulus: 0x0EE0_0000_0000_06B5,
+            line: 0x0760_0000_0000_8CB1,
+        },
+    ];
+
+    let reliable: Vec<(u32, _)> = notices
+        .iter()
+        .enumerate()
+        .map(|(i, notice)| {
+            (
+                (i + 1) as u32,
+                notice.encode(&schemas).expect("CombatNotice should encode"),
+            )
+        })
+        .collect();
+    let payload = frame(500, 499, &reliable, &[], &[]).expect("frame should encode");
+    let mut telemetry = WireTelemetry::default();
+    apply_world_frame_payload(&mut telemetry, &schemas, &payload)
+        .expect("world frame should decode");
+
+    assert_eq!(telemetry.server_tick, 500);
+    assert_eq!(telemetry.damage_received.len(), 1);
+    let dmg = &telemetry.damage_received[0];
+    assert_eq!(dmg.source, 0xA000_0101);
+    assert_eq!(dmg.victim, 0xC000_1002);
+    assert_eq!(dmg.dealt, 70.0);
+    assert_eq!(dmg.origin, Some([1.0, 2.0, 3.0]));
+    assert_eq!(dmg.impact_point, Some([4.0, 5.0, 6.0]));
+    assert_eq!(dmg.normal, Some([0.0, 1.0, 0.0]));
+    assert_eq!(dmg.contact_set, 42);
+    assert!(dmg.critical);
+    assert!(dmg.armor_or_shield);
+    assert!(!dmg.special_vfx);
+
+    assert_eq!(telemetry.hits.len(), 1);
+    assert_eq!(telemetry.hits[0].target, 0xC000_1002);
+    assert_eq!(telemetry.hits[0].dealt, 140);
+    assert!(telemetry.hits[0].critical);
+    assert!(telemetry.hits[0].killed);
+    assert_eq!(telemetry.hits[0].shot_frame, 1042);
+
+    assert_eq!(telemetry.heal_confirms.len(), 1);
+    assert_eq!(telemetry.heal_confirms[0].target, 0xA000_0201);
+    assert_eq!(telemetry.heal_confirms[0].amount, 55);
+    assert_eq!(telemetry.heal_confirms[0].shot_frame, 1045);
+
+    assert_eq!(telemetry.heal_events.len(), 1);
+    assert_eq!(telemetry.heal_events[0].healer, 0xA000_0101);
+    assert_eq!(telemetry.heal_events[0].target, 0xA000_0201);
+    assert_eq!(telemetry.heal_events[0].amount, 75);
+    assert!(telemetry.heal_events[0].full);
+    assert_eq!(telemetry.heal_events[0].loadout, 0x0A90_0000_0000_0001);
+
+    assert_eq!(telemetry.deaths.len(), 2);
+    assert_eq!(telemetry.deaths[0].source, 0xA000_0101);
+    assert!(telemetry.deaths[0].killed_by);
+    assert_eq!(telemetry.deaths[1].source, 0xC000_1002);
+    assert!(!telemetry.deaths[1].killed_by);
+
+    assert_eq!(telemetry.eliminations.len(), 1);
+    assert_eq!(telemetry.eliminations[0].killer, 0xA000_0101);
+    assert_eq!(telemetry.eliminations[0].victim, 0xC000_1002);
+    assert_eq!(telemetry.eliminations[0].loadout, 0x0A90_0000_0000_0042);
+    assert_eq!(telemetry.eliminations[0].fire, 85);
+    assert!(telemetry.eliminations[0].assist);
+
+    assert_eq!(telemetry.voices.len(), 1);
+    assert_eq!(telemetry.voices[0].speaker, 0xA000_0101);
+    assert_eq!(telemetry.voices[0].listener, 0xA000_0201);
+    assert_eq!(telemetry.voices[0].stimulus, 0x0EE0_0000_0000_06B5);
+    assert_eq!(telemetry.voices[0].line, 0x0760_0000_0000_8CB1);
+}
+
+#[test]
+fn world_components_26_44_51_multi_component_roundtrip() {
+    let schemas = Schemas::from_json("{}").unwrap();
+    let ctrl_id = 0xA000_0100;
+    let body_id = 0xA000_0101;
+    let new_body_id = 0xA000_0102;
+
+    let comp_team = Component {
+        index: 26,
+        fields: vec![Some(ComponentValue::Id(0x0080_0000_u64 << 1))],
+    };
+    let comp_possess = Component {
+        index: 44,
+        fields: vec![Some(ComponentValue::Entity(body_id))],
+    };
+    let mut hp_fields = vec![None; 53];
+    hp_fields[0] = Some(ComponentValue::Blob20(pool(
+        1,
+        HEALTH_POOL as u32,
+        200.0,
+        150.0,
+    )));
+    hp_fields[16] = Some(ComponentValue::Blob20(pool(
+        2,
+        ARMOUR_POOL as u32,
+        200.0,
+        200.0,
+    )));
+    hp_fields[32] = Some(ComponentValue::Blob20(pool(
+        3,
+        SHIELDS_POOL as u32,
+        200.0,
+        200.0,
+    )));
+    let comp_health = Component {
+        index: 51,
+        fields: hp_fields,
+    };
+
+    let mut create_ctrl = Create::new(0x02E0_0000_0000_0001, vec![comp_team.clone(), comp_possess]);
+    create_ctrl.movement = Some(Movement {
+        position: [1.0, 2.0, 3.0],
+        ..Movement::default()
+    });
+    let create_body = Create::new(0x0400_0000_0000_0002, vec![comp_team, comp_health]);
+
+    let u_ctrl = EntityUpdate {
+        entity: ctrl_id,
+        operation: Some(Operation::Create(Box::new(create_ctrl))),
+        ..EntityUpdate::default()
+    };
+    let u_body = EntityUpdate {
+        entity: body_id,
+        operation: Some(Operation::Create(Box::new(create_body))),
+        ..EntityUpdate::default()
+    };
+
+    let mut telemetry = WireTelemetry::default();
+    let p1 = frame(100, 99, &[], &[], &[&u_ctrl, &u_body]).unwrap();
+    apply_world_frame_payload(&mut telemetry, &schemas, &p1).unwrap();
+
+    let ctrl = &telemetry.entities[&ctrl_id];
+    assert_eq!(ctrl.team, Some(1));
+    assert_eq!(ctrl.possessed_body, Some(body_id));
+    let body = &telemetry.entities[&body_id];
+    assert_eq!(body.team, Some(1));
+    assert_eq!(body.base_health, Some(150.0));
+    assert_eq!(body.armor_health, Some(200.0));
+    assert_eq!(body.shield_health, Some(200.0));
+    assert_eq!(body.total_health, Some(550.0));
+    assert_eq!(body.total_max_health, Some(600.0));
+
+    // Multi-component OP_UPDATE (29 + 44) and OP_DESTROY on old body
+    let comp_info = Component {
+        index: 29,
+        fields: vec![
+            Some(ComponentValue::DbId(1234, 5678)),
+            Some(ComponentValue::Text("Test".to_owned())),
+        ],
+    };
+    let comp_repossess = Component {
+        index: 44,
+        fields: vec![Some(ComponentValue::Entity(new_body_id))],
+    };
+    let u_ctrl_upd = EntityUpdate {
+        entity: ctrl_id,
+        operation: Some(Operation::Update(vec![comp_info, comp_repossess])),
+        ..EntityUpdate::default()
+    };
+    let u_destroy = EntityUpdate {
+        entity: body_id,
+        operation: Some(Operation::Destroy),
+        ..EntityUpdate::default()
+    };
+    let p2 = frame(105, 104, &[], &[], &[&u_ctrl_upd, &u_destroy]).unwrap();
+    apply_world_frame_payload(&mut telemetry, &schemas, &p2).unwrap();
+
+    assert_eq!(
+        telemetry.entities[&ctrl_id].possessed_body,
+        Some(new_body_id)
+    );
+    assert!(telemetry.entities[&body_id].destroyed);
+    assert_eq!(telemetry.destroyed_events, vec![(105, body_id)]);
+}
+
+#[test]
+fn movement_decoder_matches_native_receiver_goldens() {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../fixtures/behavior/native-movement-receiver-goldens-v1.json"
+    ))
+    .expect("golden fixture should parse");
+    assert_eq!(fixture["evidence"], "independent-pinned-reference-bytes");
+    let schemas = Schemas::from_json("{}").unwrap();
+    for row in fixture["cases"].as_array().unwrap() {
+        let hex = row["packet_hex"].as_str().unwrap();
+        let payload: Vec<u8> = (0..hex.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap())
+            .collect();
+        let mut telemetry = WireTelemetry::default();
+        apply_world_frame_payload(&mut telemetry, &schemas, &payload)
+            .expect("golden movement packet should decode");
+        let expected = &row["expected"];
+        let entity_id = expected["entity"].as_u64().unwrap() as u32;
+        let entity = &telemetry.entities[&entity_id];
+        let mv = entity
+            .movement
+            .expect("golden movement packet must decode movement pose");
+        assert_eq!(
+            mv.record_frame,
+            expected["record_frame"].as_u64().unwrap() as u32
+        );
+        assert_eq!(mv.flags, expected["flags"].as_u64().unwrap() as u32);
+        assert_eq!(mv.yaw, expected["yaw"].as_i64().unwrap() as i32);
+        assert_eq!(mv.pitch, expected["pitch"].as_i64().unwrap() as i32);
+        assert_eq!(
+            mv.body_pitch,
+            expected["body_pitch"].as_i64().unwrap() as i32
+        );
+        let pos: [f64; 3] = serde_json::from_value(expected["position"].clone()).unwrap();
+        let vel: [f64; 3] = serde_json::from_value(expected["velocity"].clone()).unwrap();
+        assert_eq!(mv.position, pos, "{} position", row["name"]);
+        assert_eq!(mv.velocity, vel, "{} velocity", row["name"]);
+        let expected_qpos = pos.map(|p| (p * POSITION_UNITS).round_ties_even() as i64);
+        assert_eq!(mv.quantized_position, expected_qpos);
+        assert_eq!(
+            mv.throttles,
+            serde_json::from_value::<[i8; 2]>(expected["throttles"].clone()).unwrap()
+        );
+        assert_eq!(
+            mv.input_throttles,
+            serde_json::from_value::<[i8; 2]>(expected["input_throttles"].clone()).unwrap()
+        );
+        assert_eq!(
+            mv.input_frame,
+            expected["input_frame"].as_u64().map(|n| n as u32)
+        );
+        assert_eq!(
+            mv.speed_scale,
+            expected["speed_scale"].as_f64().unwrap() as f32
+        );
+    }
+}
+
+#[test]
+fn v2_oracle_entity_alignment_and_severity_tiers() {
+    let mut t_a = WireTelemetry::default();
+    t_a.entities.insert(
+        0xA000_0100,
+        wire_client::TrackedEntity {
+            entity: 0xA000_0100,
+            possessed_body: Some(0xA000_0101),
+            ..Default::default()
+        },
+    );
+    t_a.entities.insert(
+        0xC000_1001,
+        wire_client::TrackedEntity {
+            entity: 0xC000_1001,
+            pos: Some([10.0, 0.0, 5.0]),
+            ..Default::default()
+        },
+    );
+    t_a.created_events.push((12, 0x8000_0009, Some(0xDEAD)));
+
+    let mut t_b = WireTelemetry::default();
+    t_b.entities.insert(
+        0xA000_0200,
+        wire_client::TrackedEntity {
+            entity: 0xA000_0200,
+            possessed_body: Some(0xA000_0299),
+            ..Default::default()
+        },
+    );
+    t_b.entities.insert(
+        0xC000_2005,
+        wire_client::TrackedEntity {
+            entity: 0xC000_2005,
+            pos: Some([10.02, 0.0, 4.99]),
+            ..Default::default()
+        },
+    );
+    t_b.created_events.push((13, 0x8000_0042, Some(0xDEAD)));
+
+    let spawners = [[10.0, 0.0, 5.0], [-5.0, 0.0, 0.0]];
+    let align_a = EntityAlignment::from_telemetry(&t_a, &spawners, &[(0x8000_0009, 0xA000_0101)]);
+    let align_b = EntityAlignment::from_telemetry(&t_b, &spawners, &[(0x8000_0042, 0xA000_0299)]);
+
+    assert_eq!(
+        align_a.canonical_of(0xA000_0100),
+        CanonicalEntity::SelfController
+    );
+    assert_eq!(
+        align_b.canonical_of(0xA000_0200),
+        CanonicalEntity::SelfController
+    );
+    assert_eq!(align_a.canonical_of(0xA000_0101), CanonicalEntity::SelfBody);
+    assert_eq!(align_b.canonical_of(0xA000_0299), CanonicalEntity::SelfBody);
+    assert_eq!(align_a.canonical_of(0xC000_1001), CanonicalEntity::Bot(0));
+    assert_eq!(align_b.canonical_of(0xC000_2005), CanonicalEntity::Bot(0));
+    assert_eq!(
+        align_a.canonical_of(0x8000_0009),
+        align_b.canonical_of(0x8000_0042)
+    );
+
+    // Bit-exact quantized grid (1/1024 m)
+    assert_eq!(
+        compare_quantized_position([1024, 0, 0], [1024, 0, 0], false),
+        VerdictV2::ExactParity
+    );
+    assert_eq!(
+        compare_quantized_position([1024, 0, 0], [1025, 0, 0], false),
+        VerdictV2::Divergence(DivergenceSeverity::Low)
+    );
+    assert_eq!(
+        compare_quantized_position([1024, 0, 0], [2048, 0, 0], false),
+        VerdictV2::Divergence(DivergenceSeverity::Medium)
+    );
+    assert_eq!(
+        compare_quantized_position([1024, 0, 0], [4096, 0, 0], false),
+        VerdictV2::Divergence(DivergenceSeverity::High)
+    );
+    assert_eq!(
+        compare_timing_ticks(Some(10), Some(12)),
+        VerdictV2::Divergence(DivergenceSeverity::Low)
+    );
+    assert_eq!(
+        compare_timing_ticks(Some(10), None),
+        VerdictV2::Divergence(DivergenceSeverity::High)
+    );
+    assert_eq!(
+        compare_numeric(100.0, 105.0),
+        VerdictV2::Divergence(DivergenceSeverity::Medium)
+    );
+    let s1 = BTreeSet::from([1_u64, 2]);
+    let s2 = BTreeSet::from([1_u64, 3]);
+    assert_eq!(
+        compare_guid_sets(&s1, &s2, true),
+        VerdictV2::Divergence(DivergenceSeverity::High)
+    );
+
+    // Frame alignment & replay instability
+    let aligned = align_events_by_frame(&[(100, "a")], &[(101, "b")], 2);
+    assert_eq!(aligned.len(), 1);
+    assert_eq!(
+        resolve_with_replay(VerdictV2::Fail, Some(VerdictV2::Pass)),
+        VerdictV2::Unstable
+    );
+    assert_eq!(
+        resolve_with_replay(VerdictV2::Fail, Some(VerdictV2::Fail)),
+        VerdictV2::Fail
+    );
+
+    // Dependency propagation & capability gating
+    let mut layered = vec![
+        LayeredCase {
+            id: "l2_move".to_owned(),
+            layer: DependencyLayer::L2Movement,
+            depends_on: vec![],
+            verdict: VerdictV2::Fail,
+        },
+        LayeredCase {
+            id: "l4_anchor".to_owned(),
+            layer: DependencyLayer::L4TerrainInteraction,
+            depends_on: vec!["l2_move".to_owned()],
+            verdict: VerdictV2::Pass,
+        },
+    ];
+    propagate_blocks(&mut layered);
+    assert_eq!(
+        layered[1].verdict,
+        VerdictV2::Blocked {
+            root_cause: "l2_move".to_owned()
+        }
+    );
+    assert!(matches!(
+        require_observable(ObservableCapability::ControllerHeroSelectVar),
+        Err(VerdictV2::NotObservable { .. })
+    ));
+}
+
+#[test]
+fn v2_oracle_mutation_tests_catch_all_five_tamperings() {
+    let schemas = combat_roundtrip_schemas();
+
+    // Mutation 1: Flip critical bit on head/body hit -> O2 head/body fails
+    let head_notice = CombatNotice::Hit {
+        target: 0xC000_1002,
+        dealt: 140.0,
+        critical: true,
+        killed: false,
+        shot_frame: 10,
+    };
+    let body_notice = CombatNotice::Hit {
+        target: 0xC000_1002,
+        dealt: 70.0,
+        critical: false,
+        killed: false,
+        shot_frame: 12,
+    };
+    let mut t_head = WireTelemetry::default();
+    apply_world_frame_payload(
+        &mut t_head,
+        &schemas,
+        &frame(
+            10,
+            9,
+            &[(1, head_notice.encode(&schemas).unwrap())],
+            &[],
+            &[],
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let mut t_body = WireTelemetry::default();
+    apply_world_frame_payload(
+        &mut t_body,
+        &schemas,
+        &frame(
+            12,
+            11,
+            &[(2, body_notice.encode(&schemas).unwrap())],
+            &[],
+            &[],
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        eval_o2_head_vs_body(&t_head.hits, &t_body.hits, true).verdict,
+        VerdictV2::Pass
+    );
+    let mut mutated_head = t_head.hits.clone();
+    mutated_head[0].critical = false;
+    let m1 = eval_o2_head_vs_body(&mutated_head, &t_body.hits, true);
+    assert_eq!(m1.verdict, VerdictV2::Fail);
+    assert!(matches!(m1.source, OracleSource::O2Metamorphic { .. }));
+
+    // Mutation 2: Delete an OP_DESTROY record -> INV-06 fails
+    let turret = 0x8000_0010;
+    let destroy = EntityUpdate {
+        entity: turret,
+        operation: Some(Operation::Destroy),
+        ..EntityUpdate::default()
+    };
+    let mut t_life = WireTelemetry::default();
+    apply_world_frame_payload(
+        &mut t_life,
+        &schemas,
+        &frame(200, 199, &[], &[], &[&destroy]).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        eval_inv06_lifecycle_zero_leak(&[turret], 190, 60, &t_life.destroyed_events).verdict,
+        VerdictV2::Pass
+    );
+    let m2 = eval_inv06_lifecycle_zero_leak(&[turret], 190, 60, &[]);
+    assert_eq!(m2.verdict, VerdictV2::Fail);
+
+    // Mutation 3: Raise placement end_y by +3.0m with solid ceiling -> INV-01 fails
+    assert_eq!(
+        eval_inv01_low_ceiling_snap(0.0, 0.2, 0.0, false, true).verdict,
+        VerdictV2::Pass
+    );
+    let m3 = eval_inv01_low_ceiling_snap(0.0, 3.0, 0.0, false, true);
+    assert_eq!(m3.verdict, VerdictV2::Fail);
+
+    // Mutation 4: Collapse multi-tick DOT into 1 tick (or linger past cleanse) -> INV-08 fails
+    assert_eq!(
+        eval_inv08_dot_temporal(&[100, 105, 110, 115], Some(115), 3, 3).verdict,
+        VerdictV2::Pass
+    );
+    let m4_collapsed = eval_inv08_dot_temporal(&[100], Some(115), 3, 3);
+    assert_eq!(m4_collapsed.verdict, VerdictV2::Fail);
+    let m4_lingered = eval_inv08_dot_temporal(&[100, 105, 110, 125], Some(115), 3, 3);
+    assert_eq!(m4_lingered.verdict, VerdictV2::Fail);
+
+    // Mutation 5: Corrupt Component 26 team bit on one viewer (or omit deflect ownership transfer) -> INV-09 fails
+    let team_0_filter = 0x0080_0000_u64;
+    let team_1_filter = 0x0080_0000_u64 << 1;
+    assert_eq!(
+        eval_inv09_team_consistency(&[(0, team_0_filter), (1, team_0_filter)], 0, Some(true))
+            .verdict,
+        VerdictV2::Pass
+    );
+    let m5_team =
+        eval_inv09_team_consistency(&[(0, team_0_filter), (1, team_1_filter)], 0, Some(true));
+    assert_eq!(m5_team.verdict, VerdictV2::Fail);
+    let m5_deflect =
+        eval_inv09_team_consistency(&[(0, team_0_filter), (1, team_0_filter)], 0, Some(false));
+    assert_eq!(m5_deflect.verdict, VerdictV2::Fail);
 }
 
 #[test]

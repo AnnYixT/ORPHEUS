@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "tier": "tier2_passives_and_controls",
-  "description": "44 2-peer scenarios covering hard CC counter-proof, root vs stun, hack/EMP silence+interrupt, knockback/pull/immunity, deflect/DM/grasp/barriers, and all signature passives.",
+  "description": "[LEGACY V1 SMOKE-ONLY CORPUS — NON-PASS] 44 2-peer scenarios covering hard CC counter-proof, root vs stun, hack/EMP silence+interrupt, knockback/pull/immunity, deflect/DM/grasp/barriers, and all signature passives.",
   "scenarios": [
     {
       "id": "cc_cassidy_flashbang_stun",

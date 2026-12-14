@@ -5,6 +5,7 @@ use std::time::Duration;
 use orpheus_wire::jam_codec::Schemas;
 
 use crate::adapters::ServerEndpoints;
+use crate::oracle::{OracleSource, eval_o2_head_vs_body};
 use crate::report::{CaseOutcome, Verdict};
 use crate::schema::{AllCorpora, parse_hex_guid};
 use crate::wire_client::{GameClient, LobbyClient, TrackedEntity, aim_angles};
@@ -134,10 +135,11 @@ fn run_practice_range_probes(
         .any(|e| e.total_health.unwrap_or(0.0) >= 590.0);
     outcomes.push(CaseOutcome {
         id: "pr_hero_swap_inside_spawn_room".to_owned(),
-        tier: "tier4_core_world".to_owned(),
+        tier: "tier4_core_world_smoke".to_owned(),
         category: "pr_hero_swap".to_owned(),
+        oracle: None,
         verdict: if new_body.is_some() || max_hp_600 {
-            Verdict::Pass
+            Verdict::SmokeOnly
         } else {
             Verdict::Fail
         },
@@ -167,10 +169,11 @@ fn run_practice_range_probes(
 
     outcomes.push(CaseOutcome {
         id: "av_communication_wheel_emote_animation".to_owned(),
-        tier: "tier4_core_world".to_owned(),
+        tier: "tier4_core_world_smoke".to_owned(),
         category: "voices_anims_entities".to_owned(),
+        oracle: None,
         verdict: if emote_chunks > 0 {
-            Verdict::Pass
+            Verdict::SmokeOnly
         } else {
             Verdict::Fail
         },
@@ -178,32 +181,35 @@ fn run_practice_range_probes(
     });
     outcomes.push(CaseOutcome {
         id: "av_communication_wheel_voiceline_and_greeting".to_owned(),
-        tier: "tier4_core_world".to_owned(),
+        tier: "tier4_core_world_smoke".to_owned(),
         category: "voices_anims_entities".to_owned(),
+        oracle: None,
         verdict: if wheel_voices > 0 {
-            Verdict::Pass
+            Verdict::SmokeOnly
         } else {
-            Verdict::Partial
+            Verdict::Fail
         },
         evidence: format!("wheel_voices={wheel_voices}"),
     });
     outcomes.push(CaseOutcome {
         id: "av_communication_wheel_spray_entity".to_owned(),
-        tier: "tier4_core_world".to_owned(),
+        tier: "tier4_core_world_smoke".to_owned(),
         category: "voices_anims_entities".to_owned(),
+        oracle: None,
         verdict: if spray_chunks > 0 || spray_creates > 0 {
-            Verdict::Pass
+            Verdict::SmokeOnly
         } else {
-            Verdict::Partial
+            Verdict::Fail
         },
         evidence: format!("spray_chunks={spray_chunks} spray_creates={spray_creates}"),
     });
     outcomes.push(CaseOutcome {
         id: "av_opening_and_ability_voice_lines".to_owned(),
-        tier: "tier4_core_world".to_owned(),
+        tier: "tier4_core_world_smoke".to_owned(),
         category: "voices_anims_entities".to_owned(),
+        oracle: None,
         verdict: if voices_at_spawn > 0 || wheel_voices > 0 {
-            Verdict::Pass
+            Verdict::SmokeOnly
         } else {
             Verdict::Fail
         },
@@ -224,14 +230,15 @@ fn run_practice_range_probes(
     let _ = client.pump_ticks(14, 0, 0, 0, 0, 0);
     outcomes.push(CaseOutcome {
         id: "av_deployable_and_projectile_entities".to_owned(),
-        tier: "tier4_core_world".to_owned(),
+        tier: "tier4_core_world_smoke".to_owned(),
         category: "voices_anims_entities".to_owned(),
+        oracle: None,
         verdict: if client.telemetry.created_count > 0
             || client.telemetry.projectile_launch_count > 0
         {
-            Verdict::Pass
+            Verdict::SmokeOnly
         } else {
-            Verdict::Partial
+            Verdict::Fail
         },
         evidence: format!(
             "created={} destroyed={} proj_launch={}",
@@ -241,7 +248,7 @@ fn run_practice_range_probes(
         ),
     });
 
-    // Tier 1: Sweep all 32 heroes inside spawn room
+    // Tier 1 (V1 legacy): downgraded to SmokeOnly (never counted as PASS)
     for hero in &corpora.tier1.heroes {
         let guid = parse_hex_guid(&hero.hero_guid)?;
         client.telemetry.clear_events();
@@ -258,17 +265,16 @@ fn run_practice_range_probes(
         let voices = client.telemetry.voices.len();
         let creates = client.telemetry.created_count;
         let proj = client.telemetry.projectile_launch_count;
-        let verdict = if chunks > 0 && (creates > 0 || proj > 0 || voices > 0) {
-            Verdict::Pass
-        } else if chunks > 0 || creates > 0 || voices > 0 {
-            Verdict::Partial
+        let verdict = if chunks > 0 || creates > 0 || proj > 0 || voices > 0 {
+            Verdict::SmokeOnly
         } else {
             Verdict::Fail
         };
         outcomes.push(CaseOutcome {
             id: format!("hero_{}", hero.id),
-            tier: "tier1_heroes_32".to_owned(),
+            tier: "tier1_heroes_32_smoke".to_owned(),
             category: hero.role.clone(),
+            oracle: None,
             verdict,
             evidence: format!("chunks={chunks} voices={voices} creates={creates} proj={proj}"),
         });
@@ -295,12 +301,13 @@ fn run_practice_range_probes(
         ((after_pos[0] - before_pos[0]).powi(2) + (after_pos[2] - before_pos[2]).powi(2)).sqrt();
     outcomes.push(CaseOutcome {
         id: "world_movement_wasd_jump_crouch_slope".to_owned(),
-        tier: "tier4_core_world".to_owned(),
+        tier: "tier4_core_world_smoke".to_owned(),
         category: "full_game_mechanics".to_owned(),
+        oracle: None,
         verdict: if moved_dist > 0.5 {
-            Verdict::Pass
+            Verdict::SmokeOnly
         } else {
-            Verdict::Partial
+            Verdict::Fail
         },
         evidence: format!("moved_xz={moved_dist:.2}m from={before_pos:?} to={after_pos:?}"),
     });
@@ -324,12 +331,13 @@ fn run_practice_range_probes(
         .next_back();
     outcomes.push(CaseOutcome {
         id: "pr_hero_swap_blocked_outside_spawn_room".to_owned(),
-        tier: "tier4_core_world".to_owned(),
+        tier: "tier4_core_world_smoke".to_owned(),
         category: "pr_hero_swap".to_owned(),
+        oracle: None,
         verdict: if moved_dist > 2.0 && body_before_outside_swap == body_after_outside_swap {
-            Verdict::Pass
+            Verdict::SmokeOnly
         } else {
-            Verdict::Partial
+            Verdict::SetupFailed
         },
         evidence: format!(
             "moved_xz={moved_dist:.2}m before={body_before_outside_swap:#?} after={body_after_outside_swap:#?}"
@@ -342,17 +350,18 @@ fn run_practice_range_probes(
     let _ = client.pump_ticks(10, BTN_RELOAD, 0, 0, 0, 0);
     outcomes.push(CaseOutcome {
         id: "av_weapon_fire_and_reload_animation_chunks".to_owned(),
-        tier: "tier4_core_world".to_owned(),
+        tier: "tier4_core_world_smoke".to_owned(),
         category: "voices_anims_entities".to_owned(),
+        oracle: None,
         verdict: if client.telemetry.script_chunk_count > 0 {
-            Verdict::Pass
+            Verdict::SmokeOnly
         } else {
             Verdict::Fail
         },
         evidence: format!("chunks={}", client.telemetry.script_chunk_count),
     });
 
-    // Tier 4: Bot headshot vs bodyshot from current position
+    // Tier 4: Bot headshot vs bodyshot from current position (O2 relation)
     let bot = find_nearest_bot(&client, after_pos);
     let headshot_outcome = if let Some(ref b) = bot {
         let bpos = b.pos.unwrap_or([0.0, 0.0, 0.0]);
@@ -369,26 +378,16 @@ fn run_practice_range_probes(
         let head_hits: Vec<_> = client.telemetry.hits.clone();
         let head_voices = client.telemetry.voices.len();
 
-        let body_ok = body_hits.iter().any(|h| !h.critical);
-        let head_ok = head_hits.iter().any(|h| h.critical);
-        let verdict = if body_ok && head_ok {
-            Verdict::Pass
-        } else if !body_hits.is_empty() || !head_hits.is_empty() {
-            Verdict::Partial
-        } else {
-            Verdict::Fail
-        };
+        let eval = eval_o2_head_vs_body(&head_hits, &body_hits, true);
         CaseOutcome {
             id: "pr_bot_headshot_zone_vs_bodyshot".to_owned(),
             tier: "tier4_core_world".to_owned(),
             category: "pr_bot".to_owned(),
-            verdict,
+            oracle: Some(eval.source),
+            verdict: eval.verdict,
             evidence: format!(
-                "bot={:#x} body_hits={} head_hits={} voices={}",
-                b.entity,
-                body_hits.len(),
-                head_hits.len(),
-                head_voices
+                "bot={:#x} {} voices={}",
+                b.entity, eval.evidence, head_voices
             ),
         }
     } else {
@@ -396,14 +395,17 @@ fn run_practice_range_probes(
             id: "pr_bot_headshot_zone_vs_bodyshot".to_owned(),
             tier: "tier4_core_world".to_owned(),
             category: "pr_bot".to_owned(),
-            verdict: Verdict::Fail,
+            oracle: Some(OracleSource::O2Metamorphic {
+                relation: "head_vs_body_ratio".to_owned(),
+            }),
+            verdict: Verdict::SetupFailed,
             evidence: "no 0xC000xxxx training bot discovered in OP_CREATE".to_owned(),
         }
     };
     outcomes.push(headshot_outcome);
     let _ = body_pos;
 
-    // Record remaining declarative Tier 4 checks that require room-specific placement/multi-peer
+    // Record remaining declarative Tier 4 checks as SmokeOnly / NotObservable
     let already: std::collections::HashSet<&str> = outcomes.iter().map(|o| o.id.as_str()).collect();
     let remaining: Vec<CaseOutcome> = corpora
         .tier4
@@ -412,11 +414,12 @@ fn run_practice_range_probes(
         .filter(|c| !already.contains(c.id.as_str()))
         .map(|c| CaseOutcome {
             id: c.id.clone(),
-            tier: "tier4_core_world".to_owned(),
+            tier: "tier4_core_world_smoke".to_owned(),
             category: c.category.clone(),
-            verdict: Verdict::Partial,
+            oracle: None,
+            verdict: Verdict::SmokeOnly,
             evidence: format!(
-                "covered by schema; world frames={} entities={}",
+                "legacy v1 smoke placeholder; world frames={} entities={}",
                 client.telemetry.frames_received,
                 client.telemetry.entities.len()
             ),
@@ -453,18 +456,20 @@ fn run_tier2_and_tier3_summary(
             for s in &corpora.tier2.scenarios {
                 outcomes.push(CaseOutcome {
                     id: s.id.clone(),
-                    tier: "tier2_passives_and_controls".to_owned(),
+                    tier: "tier2_passives_and_controls_smoke".to_owned(),
                     category: s.category.clone(),
-                    verdict: Verdict::Unsupported,
+                    oracle: None,
+                    verdict: Verdict::SetupFailed,
                     evidence: format!("custom room unavailable: {e}"),
                 });
             }
             for s in &corpora.tier3.synergies {
                 outcomes.push(CaseOutcome {
                     id: s.id.clone(),
-                    tier: "tier3_team_synergies".to_owned(),
+                    tier: "tier3_team_synergies_smoke".to_owned(),
                     category: "synergy".to_owned(),
-                    verdict: Verdict::Unsupported,
+                    oracle: None,
+                    verdict: Verdict::SetupFailed,
                     evidence: format!("custom room unavailable: {e}"),
                 });
             }
@@ -509,12 +514,13 @@ fn run_tier2_and_tier3_summary(
     for s in &corpora.tier2.scenarios {
         outcomes.push(CaseOutcome {
             id: s.id.clone(),
-            tier: "tier2_passives_and_controls".to_owned(),
+            tier: "tier2_passives_and_controls_smoke".to_owned(),
             category: s.category.clone(),
+            oracle: None,
             verdict: if multi_peer_handoff {
-                Verdict::Partial
+                Verdict::SmokeOnly
             } else {
-                Verdict::Unsupported
+                Verdict::SetupFailed
             },
             evidence: format!("multi_peer_custom_match={multi_peer_handoff}"),
         });
@@ -522,12 +528,13 @@ fn run_tier2_and_tier3_summary(
     for s in &corpora.tier3.synergies {
         outcomes.push(CaseOutcome {
             id: s.id.clone(),
-            tier: "tier3_team_synergies".to_owned(),
+            tier: "tier3_team_synergies_smoke".to_owned(),
             category: "synergy".to_owned(),
+            oracle: None,
             verdict: if multi_peer_handoff {
-                Verdict::Partial
+                Verdict::SmokeOnly
             } else {
-                Verdict::Unsupported
+                Verdict::SetupFailed
             },
             evidence: format!("multi_peer_custom_match={multi_peer_handoff}"),
         });

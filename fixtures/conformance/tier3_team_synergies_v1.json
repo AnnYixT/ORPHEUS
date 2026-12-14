@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "tier": "tier3_team_synergies",
-  "description": "20 multi-hero team synergy & combo scenarios (Nano Blade, Amp Matrix, Immortality Field, Grav+Dragon, Damage Boost, Resurrect, Anti-Nade, BioNade Heal Boost, Guardian Angel, Projected Bubble, Lucio Speed, Sound Barrier, Rally, Discord, Supercharger, Teleporter, Zarya Peel, EMP+Shatter, Ice Wall Lift, Halt+Hook).",
+  "description": "[LEGACY V1 SMOKE-ONLY CORPUS — NON-PASS] 20 multi-hero team synergy & combo scenarios (Nano Blade, Amp Matrix, Immortality Field, Grav+Dragon, Damage Boost, Resurrect, Anti-Nade, BioNade Heal Boost, Guardian Angel, Projected Bubble, Lucio Speed, Sound Barrier, Rally, Discord, Supercharger, Teleporter, Zarya Peel, EMP+Shatter, Ice Wall Lift, Halt+Hook).",
   "synergies": [
     {
       "id": "syn_nano_boost_genji_damage_and_dr",

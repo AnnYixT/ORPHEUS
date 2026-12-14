@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "tier": "tier1_heroes_32",
-  "description": "All 32 Overwatch 1.74 playable heroes: exact hero GUIDs, roles, base vitals, signature passives, ability slot probes, and 4-channel expectations (entities, voices, animation StateScript chunks).",
+  "description": "[LEGACY V1 SMOKE-ONLY CORPUS — NON-PASS] All 32 Overwatch 1.74 playable heroes: exact hero GUIDs, roles, base vitals, signature passives, ability slot probes, and 4-channel expectations (entities, voices, animation StateScript chunks).",
   "heroes": [
     {
       "id": "reaper",

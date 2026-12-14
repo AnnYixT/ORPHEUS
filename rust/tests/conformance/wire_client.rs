@@ -21,8 +21,8 @@ use orpheus::lobby_login::{LOGIN_MESSAGE, OUT_CONNECT};
 use orpheus::match_handoff::{HANDOFF, HANDOFF_MESSAGE, Handoff, MATCH_LOBBY};
 use orpheus::retail_templates::IN_CONNECT;
 use orpheus::world::{
-    GAME_MODE_ENTITY, MOVEMENT_AXIS_BITS, POSITION_UNITS, SKIN_THEME, WITH_MOVEMENT, WITH_SCALE,
-    WITH_SKIN, WITH_TRANSFORM,
+    ARMOUR_POOL, GAME_MODE_ENTITY, MOVEMENT_AXIS_BITS, POSITION_UNITS, SHIELDS_POOL, SKIN_THEME,
+    WITH_MOVEMENT, WITH_SCALE, WITH_SKIN, WITH_TRANSFORM,
 };
 use orpheus_wire::bits::{BitReader, BitWriter};
 use orpheus_wire::game_link::{
@@ -308,47 +308,99 @@ fn client_handshake(stream: &mut TcpStream) -> Result<(Jam, Jam), String> {
     Ok((Jam::new(&server_proof), rx))
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct DecodedHit {
+    pub tick: u32,
     pub target: u32,
     pub dealt: u64,
     pub critical: bool,
     pub killed: bool,
+    pub shot_frame: u32,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct DecodedHealConfirm {
+    pub tick: u32,
     pub target: u32,
     pub amount: u64,
+    pub shot_frame: u32,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
+pub struct DecodedHealEvent {
+    pub tick: u32,
+    pub healer: u32,
+    pub target: u32,
+    pub amount: u64,
+    pub full: bool,
+    pub loadout: u64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct DecodedDamageReceived {
+    pub tick: u32,
     pub source: u32,
     pub victim: u32,
+    pub dealt: f32,
+    pub origin: Option<[f32; 3]>,
+    pub impact_point: Option<[f32; 3]>,
+    pub normal: Option<[f32; 3]>,
+    pub contact_set: u16,
+    pub critical: bool,
     pub armor_or_shield: bool,
+    pub special_vfx: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct DecodedDeath {
+    pub tick: u32,
     pub source: u32,
     pub killed_by: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct DecodedElim {
+    pub tick: u32,
     pub killer: u32,
     pub victim: u32,
+    pub loadout: u64,
+    pub fire: u8,
     pub assist: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct DecodedVoice {
-    pub anchor: u32,
+    pub tick: u32,
     pub speaker: u32,
     pub listener: u32,
     pub stimulus: u64,
     pub line: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HealthPoolSlot {
+    pub id: u32,
+    pub kind: u32,
+    pub max: f32,
+    pub current: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DecodedMovement {
+    pub record_frame: u32,
+    pub flags: u32,
+    pub yaw: i32,
+    pub pitch: i32,
+    pub body_pitch: i32,
+    pub quantized_position: [i64; 3],
+    pub position: [f64; 3],
+    pub quantized_velocity: [i64; 3],
+    pub velocity: [f64; 3],
+    pub throttles: [i8; 2],
+    pub input_frame: Option<u32>,
+    pub input_throttles: [i8; 2],
+    pub speed_scale: f32,
+    pub parent: Option<(u32, u32)>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -356,9 +408,18 @@ pub struct TrackedEntity {
     pub entity: u32,
     pub definition: Option<u32>,
     pub pos: Option<[f32; 3]>,
+    pub quantized_pos: Option<[i64; 3]>,
     pub movement_flags: Option<u32>,
+    pub movement: Option<DecodedMovement>,
+    pub team_filter: Option<u64>,
+    pub team: Option<u8>,
+    pub health_pools: BTreeMap<usize, HealthPoolSlot>,
     pub base_health: Option<f32>,
+    pub base_max_health: Option<f32>,
     pub total_health: Option<f32>,
+    pub total_max_health: Option<f32>,
+    pub armor_health: Option<f32>,
+    pub shield_health: Option<f32>,
     pub possessed_body: Option<u32>,
     pub destroyed: bool,
     pub anim_chunks: usize,
@@ -372,6 +433,7 @@ pub struct WireTelemetry {
     pub frames_received: usize,
     pub hits: Vec<DecodedHit>,
     pub heal_confirms: Vec<DecodedHealConfirm>,
+    pub heal_events: Vec<DecodedHealEvent>,
     pub damage_received: Vec<DecodedDamageReceived>,
     pub deaths: Vec<DecodedDeath>,
     pub eliminations: Vec<DecodedElim>,
@@ -379,6 +441,8 @@ pub struct WireTelemetry {
     pub entities: BTreeMap<u32, TrackedEntity>,
     pub created_count: usize,
     pub destroyed_count: usize,
+    pub created_events: Vec<(u32, u32, Option<u32>)>,
+    pub destroyed_events: Vec<(u32, u32)>,
     pub script_chunk_count: usize,
     pub projectile_launch_count: usize,
     pub projectile_release_count: usize,
@@ -391,12 +455,15 @@ impl WireTelemetry {
     pub fn clear_events(&mut self) {
         self.hits.clear();
         self.heal_confirms.clear();
+        self.heal_events.clear();
         self.damage_received.clear();
         self.deaths.clear();
         self.eliminations.clear();
         self.voices.clear();
         self.created_count = 0;
         self.destroyed_count = 0;
+        self.created_events.clear();
+        self.destroyed_events.clear();
         self.script_chunk_count = 0;
         self.projectile_launch_count = 0;
         self.projectile_release_count = 0;
@@ -754,143 +821,157 @@ impl GameClient {
     }
 
     fn decode_world_frame(&mut self, payload: &[u8]) {
-        let mut reader = BitReader::new(payload);
-        let Ok(tick) = reader.var_a() else {
-            return;
-        };
-        self.telemetry.server_tick = tick;
-        self.telemetry.frames_received += 1;
+        let _ = apply_world_frame_payload(&mut self.telemetry, &self.schemas, payload);
+    }
+}
 
-        let Ok(channel) = game_messages::read_channel(&mut reader, &self.schemas) else {
-            return;
-        };
-        let Ok(_ack) = reader.var_a() else {
-            return;
-        };
-        for rel in channel.reliable {
-            self.record_message(&rel.message);
-        }
-        for unrel in channel.unreliable {
-            self.record_message(&unrel);
-        }
+pub fn apply_world_frame_payload(
+    telemetry: &mut WireTelemetry,
+    schemas: &Schemas,
+    payload: &[u8],
+) -> Result<(), String> {
+    let mut reader = BitReader::new(payload);
+    let tick = reader.var_a().map_err(|e| format!("frame tick: {e}"))?;
+    telemetry.server_tick = tick;
+    telemetry.frames_received += 1;
 
-        let Ok(flags_prefix) = reader.bits(7) else {
-            return;
-        };
-        if flags_prefix != 0b010_0000 {
-            return;
-        }
-        let Ok(count) = reader.bits(7) else {
-            return;
-        };
+    let channel =
+        game_messages::read_channel(&mut reader, schemas).map_err(|e| format!("channel: {e}"))?;
+    let _ack = reader.var_a().map_err(|e| format!("frame ack: {e}"))?;
+    for rel in channel.reliable {
+        record_message(telemetry, tick, &rel.message);
+    }
+    for unrel in channel.unreliable {
+        record_message(telemetry, tick, &unrel);
+    }
 
-        for _ in 0..count {
-            let Ok(Some(entity)) = reader.entity_id() else {
+    let flags_prefix = reader.bits(6).map_err(|e| format!("frame flags: {e}"))?;
+    if flags_prefix != 0b10_0000 {
+        return Err(format!("unexpected frame flags prefix {flags_prefix:#b}"));
+    }
+    while reader.bit().map_err(|e| format!("fracture bit: {e}"))? {
+        reader
+            .advance(16)
+            .map_err(|e| format!("fracture entry: {e}"))?;
+    }
+    let count = reader.bits(7).map_err(|e| format!("entity count: {e}"))?;
+
+    for _ in 0..count {
+        let Ok(Some(entity)) = reader.entity_id() else {
+            break;
+        };
+        let entry = telemetry
+            .entities
+            .entry(entity)
+            .or_insert_with(|| TrackedEntity {
+                entity,
+                ..TrackedEntity::default()
+            });
+
+        if !reader.bit().unwrap_or(false) {
+            break;
+        }
+        if !reader.bit().unwrap_or(false) {
+            continue;
+        }
+        if reader.bit().unwrap_or(false) {
+            if reader.bit().unwrap_or(true) {
+                break;
+            }
+            if reader.w_u32().is_err() || reader.w_var().is_err() {
+                break;
+            }
+            if reader.bit().unwrap_or(true) {
+                break;
+            }
+            let Ok(width) = reader.w_var() else {
                 break;
             };
-            let entry = self
-                .telemetry
-                .entities
-                .entry(entity)
-                .or_insert_with(|| TrackedEntity {
-                    entity,
-                    ..TrackedEntity::default()
-                });
-
-            if !reader.bit().unwrap_or(false) {
+            if reader.advance(width as usize).is_err() {
                 break;
             }
-            if !reader.bit().unwrap_or(false) {
-                continue;
-            }
-            if reader.bit().unwrap_or(false) {
-                if reader.bit().unwrap_or(true) {
-                    break;
-                }
-                if reader.w_u32().is_err() || reader.w_var().is_err() {
-                    break;
-                }
-                if reader.bit().unwrap_or(true) {
-                    break;
-                }
-                let Ok(width) = reader.w_var() else {
-                    break;
-                };
-                if reader.advance(width as usize).is_err() {
-                    break;
-                }
-                entry.anim_chunks += 1;
-                self.telemetry.script_chunk_count += 1;
-            }
+            entry.anim_chunks += 1;
+            telemetry.script_chunk_count += 1;
+        }
 
-            if !reader.bit().unwrap_or(false) {
-                continue;
-            }
+        if !reader.bit().unwrap_or(false) {
+            continue;
+        }
 
-            let launches = skip_projectile_launches(&mut reader);
-            if launches > 0 {
-                entry.projectile_launches += launches;
-                self.telemetry.projectile_launch_count += launches;
-            }
+        let launches = skip_projectile_launches(&mut reader);
+        if launches > 0 {
+            entry.projectile_launches += launches;
+            telemetry.projectile_launch_count += launches;
+        }
 
-            if reader.bit().unwrap_or(false) {
-                if reader.var_b().is_err() || reader.var_b().is_err() || reader.bits(2).is_err() {
-                    break;
-                }
-                for _ in 0..3 {
-                    if reader.f32().is_err() {
-                        return;
-                    }
-                }
-                if reader.bits(5).is_err() {
-                    break;
-                }
-                if reader.bit().unwrap_or(false) {
-                    let w = if reader.bit().unwrap_or(false) {
-                        4
-                    } else if reader.bit().unwrap_or(false) {
-                        8
-                    } else {
-                        32
-                    };
-                    if reader.bits(w).is_err() {
-                        break;
-                    }
-                }
-                if reader.bits(6).is_err() {
-                    break;
-                }
-                entry.projectile_releases += 1;
-                self.telemetry.projectile_release_count += 1;
+        if reader.bit().unwrap_or(false) {
+            if reader.var_b().is_err() || reader.var_b().is_err() || reader.bits(2).is_err() {
+                break;
             }
-
-            if !reader.bit().unwrap_or(false) {
+            for _ in 0..3 {
+                if reader.f32().is_err() {
+                    return Ok(());
+                }
+            }
+            if reader.bits(5).is_err() {
                 break;
             }
             if reader.bit().unwrap_or(false) {
-                let Ok(len) = reader.bits(12) else { break };
-                let len = len as usize;
-                let mut mv = reader;
-                if let Some((pos, flags)) = read_movement_summary(&mut mv) {
-                    entry.pos = Some(pos);
-                    entry.movement_flags = Some(flags);
-                }
-                if reader.advance(len.saturating_sub(12)).is_err() {
-                    break;
-                }
-            }
-            if reader.bit().unwrap_or(false) {
-                let Ok(op) = reader.bits(2) else { break };
-                if op == 3 {
-                    entry.destroyed = true;
-                    self.telemetry.destroyed_count += 1;
+                let w = if reader.bit().unwrap_or(false) {
+                    4
+                } else if reader.bit().unwrap_or(false) {
+                    8
                 } else {
-                    let Ok(len) = reader.bits(14) else { break };
-                    let len = len as usize;
-                    let start = reader.position();
-                    if op == 1 {
-                        self.telemetry.created_count += 1;
-                        if let Ok(false) = reader.bit() {
+                    32
+                };
+                if reader.bits(w).is_err() {
+                    break;
+                }
+            }
+            if reader.bits(6).is_err() {
+                break;
+            }
+            entry.projectile_releases += 1;
+            telemetry.projectile_release_count += 1;
+        }
+
+        if !reader.bit().unwrap_or(false) {
+            break;
+        }
+        if reader.bit().unwrap_or(false) {
+            let Ok(len) = reader.bits(12) else { break };
+            let len = len as usize;
+            let mut mv = reader;
+            if let Some(decoded) = read_movement_record(&mut mv, tick) {
+                entry.pos = Some(decoded.position.map(|v| v as f32));
+                entry.quantized_pos = Some(decoded.quantized_position);
+                entry.movement_flags = Some(decoded.flags);
+                entry.movement = Some(decoded);
+            }
+            if reader.advance(len.saturating_sub(12)).is_err() {
+                break;
+            }
+        }
+        if reader.bit().unwrap_or(false) {
+            let Ok(op) = reader.bits(2) else { break };
+            if op == 3 {
+                entry.destroyed = true;
+                telemetry.destroyed_count += 1;
+                telemetry.destroyed_events.push((tick, entity));
+            } else {
+                let Ok(len) = reader.bits(14) else { break };
+                let len = len as usize;
+                let start = reader.position();
+                if op == 1 {
+                    telemetry.created_count += 1;
+                    if let Ok(is_placeable) = reader.bit() {
+                        if is_placeable {
+                            let _ = reader.bits(32);
+                            if reader.bit().unwrap_or(false) {
+                                let _ = reader.advance(7 * 32);
+                            }
+                            let _ = decode_components(&mut reader, entry);
+                        } else {
                             if let Ok(def) = reader.guid_index() {
                                 entry.definition = Some(def);
                             }
@@ -911,135 +992,418 @@ impl GameClient {
                                 if flags & (WITH_TRANSFORM | WITH_SCALE) != 0 {
                                     let _ = reader.advance(3 * 32);
                                 }
+                                if flags & WITH_MOVEMENT != 0 {
+                                    if let Some(decoded) = read_movement_body(&mut reader, u32::MAX)
+                                    {
+                                        entry.pos = Some(decoded.position.map(|v| v as f32));
+                                        entry.quantized_pos = Some(decoded.quantized_position);
+                                        entry.movement_flags = Some(decoded.flags);
+                                        entry.movement = Some(decoded);
+                                    }
+                                }
+                                let _ = decode_components(&mut reader, entry);
                                 let _ = WITH_SKIN;
-                                let _ = WITH_MOVEMENT;
-                            }
-                        }
-                    } else if op == 2 {
-                        let mut comp = reader;
-                        if let (Ok(count), Ok(index)) = (comp.bits(8), comp.bits(8)) {
-                            if count == 1 && index == 51 {
-                                comp.align();
-                                if comp.bits(8).ok() == Some(7) {
-                                    if let Ok(mut fields) = comp.bits(56) {
-                                        let mut total = 0.0f32;
-                                        while fields != 0 {
-                                            let field = fields.trailing_zeros();
-                                            fields &= fields - 1;
-                                            let _ = comp.advance(64);
-                                            let current = comp.f32().unwrap_or(0.0);
-                                            let _ = comp.advance(64);
-                                            if field == 0 {
-                                                entry.base_health = Some(current);
-                                            }
-                                            total += current;
-                                        }
-                                        entry.total_health = Some(total);
-                                    }
-                                }
-                            } else if index == 44 {
-                                comp.align();
-                                if comp.bits(8).ok() == Some(1) {
-                                    if let Ok(present) = comp.bits(8) {
-                                        if (present & 1) != 0 {
-                                            if let Some(body) = read_byte_mask(&mut comp) {
-                                                entry.possessed_body = Some(body as u32);
-                                            }
-                                        }
-                                    }
-                                }
                             }
                         }
                     }
-                    let consumed = reader.position().saturating_sub(start);
-                    if len > consumed {
-                        let _ = reader.advance(len - consumed);
-                    }
+                    telemetry
+                        .created_events
+                        .push((tick, entity, entry.definition));
+                } else if op == 2 {
+                    let _ = decode_components(&mut reader, entry);
                 }
-                let _ = reader.bit();
+                let consumed = reader.position().saturating_sub(start);
+                if len > consumed {
+                    let _ = reader.advance(len - consumed);
+                }
             }
+            let _ = reader.bit();
         }
-        let _ = GAME_MODE_ENTITY;
     }
+    let _ = GAME_MODE_ENTITY;
+    Ok(())
+}
 
-    fn record_message(&mut self, msg: &Message) {
-        match msg.id {
-            25000 => {
-                let source = extract_entity(&msg.fields, 0x78).unwrap_or(0);
-                let victim = extract_entity(&msg.fields, 0x80).unwrap_or(0);
-                let armor_or_shield = matches!(msg.fields.get(&0xb0), Some(Value::Bool(true)));
-                self.telemetry.damage_received.push(DecodedDamageReceived {
-                    source,
-                    victim,
-                    armor_or_shield,
-                });
-            }
-            25001 => {
-                if let Some(Value::Struct(s)) = msg.fields.get(&0x78) {
-                    let target = extract_entity(s, 0).unwrap_or(0);
-                    let dealt = s.get(&4).and_then(|v| codec_u64(v).ok()).unwrap_or(0);
-                    let flags = s.get(&8).and_then(|v| codec_u64(v).ok()).unwrap_or(0);
-                    self.telemetry.hits.push(DecodedHit {
-                        target,
-                        dealt,
-                        critical: (flags & 1) != 0,
-                        killed: (flags & 2) != 0,
-                    });
-                }
-            }
-            25002 => {
-                if let Some(Value::Struct(s)) = msg.fields.get(&0x78) {
-                    let target = extract_entity(s, 0).unwrap_or(0);
-                    let amount = s.get(&4).and_then(|v| codec_u64(v).ok()).unwrap_or(0);
-                    self.telemetry
-                        .heal_confirms
-                        .push(DecodedHealConfirm { target, amount });
-                }
-            }
-            25004 => {
-                let source = extract_entity(&msg.fields, 0x78).unwrap_or(0);
-                let killed_by = matches!(msg.fields.get(&0x80), Some(Value::Bool(true)));
-                self.telemetry
-                    .deaths
-                    .push(DecodedDeath { source, killed_by });
-            }
-            25005 => {
-                let killer = extract_entity(&msg.fields, 0x78).unwrap_or(0);
-                let victim = extract_entity(&msg.fields, 0x80).unwrap_or(0);
-                let assist = matches!(msg.fields.get(&0x89), Some(Value::Bool(true)));
-                self.telemetry.eliminations.push(DecodedElim {
-                    killer,
-                    victim,
-                    assist,
-                });
-            }
-            27500 => {
-                let anchor = extract_entity(&msg.fields, 0x78).unwrap_or(0);
-                let speaker = extract_entity(&msg.fields, 0x80).unwrap_or(0);
-                let listener = extract_entity(&msg.fields, 0x88).unwrap_or(0);
-                let stimulus = msg
+fn record_message(telemetry: &mut WireTelemetry, tick: u32, msg: &Message) {
+    match msg.id {
+        25000 => {
+            let source = extract_entity(&msg.fields, 0x7c).unwrap_or(0);
+            let victim = extract_entity(&msg.fields, 0x80).unwrap_or(0);
+            let normal = extract_vec3(&msg.fields, 0x84);
+            let impact_point = extract_vec3(&msg.fields, 0x90);
+            let origin = extract_vec3(&msg.fields, 0x9c);
+            let flags = match msg.fields.get(&0xa8) {
+                Some(Value::Array(items)) => [
+                    items.first().and_then(|v| codec_u64(v).ok()).unwrap_or(0) != 0,
+                    items.get(1).and_then(|v| codec_u64(v).ok()).unwrap_or(0) != 0,
+                    items.get(2).and_then(|v| codec_u64(v).ok()).unwrap_or(0) != 0,
+                ],
+                _ => [
+                    false,
+                    matches!(msg.fields.get(&0x108), Some(Value::Bool(true)))
+                        || msg
+                            .fields
+                            .get(&0xc4)
+                            .and_then(|v| codec_u64(v).ok())
+                            .unwrap_or(0)
+                            != 0,
+                    matches!(msg.fields.get(&0xd0), Some(Value::Bool(true))),
+                ],
+            };
+            let dealt = msg
+                .fields
+                .get(&0xc0)
+                .and_then(|v| match v {
+                    Value::Float32(f) => Some(*f),
+                    Value::Float64(f) => Some(*f as f32),
+                    _ => None,
+                })
+                .unwrap_or(0.0);
+            let contact_set = msg
+                .fields
+                .get(&0xca)
+                .and_then(|v| codec_u64(v).ok())
+                .and_then(|v| u16::try_from(v).ok())
+                .unwrap_or(0);
+            telemetry.damage_received.push(DecodedDamageReceived {
+                tick,
+                source,
+                victim,
+                dealt,
+                origin,
+                impact_point,
+                normal,
+                contact_set,
+                critical: flags[0],
+                armor_or_shield: flags[1],
+                special_vfx: flags[2],
+            });
+        }
+        25001 => {
+            if let Some(Value::Struct(s)) = msg.fields.get(&0x78) {
+                let target = extract_entity(s, 0).unwrap_or(0);
+                let dealt = s.get(&4).and_then(|v| codec_u64(v).ok()).unwrap_or(0);
+                let flags = s.get(&8).and_then(|v| codec_u64(v).ok()).unwrap_or(0);
+                let shot_frame = msg
                     .fields
-                    .get(&0x90)
+                    .get(&0x84)
+                    .and_then(|v| codec_u64(v).ok())
+                    .and_then(|v| u32::try_from(v).ok())
+                    .unwrap_or(0);
+                telemetry.hits.push(DecodedHit {
+                    tick,
+                    target,
+                    dealt,
+                    critical: (flags & 1) != 0,
+                    killed: (flags & 2) != 0,
+                    shot_frame,
+                });
+            }
+        }
+        25002 => {
+            if let Some(Value::Struct(s)) = msg.fields.get(&0x78) {
+                let target = extract_entity(s, 0).unwrap_or(0);
+                let amount = s.get(&4).and_then(|v| codec_u64(v).ok()).unwrap_or(0);
+                let shot_frame = msg
+                    .fields
+                    .get(&0x84)
+                    .and_then(|v| codec_u64(v).ok())
+                    .and_then(|v| u32::try_from(v).ok())
+                    .unwrap_or(0);
+                telemetry.heal_confirms.push(DecodedHealConfirm {
+                    tick,
+                    target,
+                    amount,
+                    shot_frame,
+                });
+            }
+        }
+        25003 => {
+            let healer = extract_entity(&msg.fields, 0x78).unwrap_or(0);
+            if let Some(Value::Struct(s)) = msg.fields.get(&0x7c) {
+                let target = extract_entity(s, 0).unwrap_or(0);
+                let amount = s.get(&4).and_then(|v| codec_u64(v).ok()).unwrap_or(0);
+                let full = s.get(&8).and_then(|v| codec_u64(v).ok()).unwrap_or(0) != 0;
+                let loadout = msg
+                    .fields
+                    .get(&0x88)
                     .and_then(|v| codec_u64(v).ok())
                     .unwrap_or(0);
-                let line = msg
-                    .fields
-                    .get(&0x98)
-                    .and_then(|v| codec_u64(v).ok())
-                    .unwrap_or(0);
-                self.telemetry.voices.push(DecodedVoice {
-                    anchor,
-                    speaker,
-                    listener,
-                    stimulus,
-                    line,
+                telemetry.heal_events.push(DecodedHealEvent {
+                    tick,
+                    healer,
+                    target,
+                    amount,
+                    full,
+                    loadout,
                 });
             }
-            20300 => self.telemetry.saw_load_20300 = true,
-            20302 => self.telemetry.saw_ownership_20302 = true,
-            other => self.telemetry.other_messages.push(other),
+        }
+        25004 => {
+            let killed_by = msg
+                .fields
+                .get(&0x78)
+                .and_then(|v| codec_u64(v).ok())
+                .unwrap_or(0)
+                != 0;
+            let source = extract_entity(&msg.fields, 0x7c).unwrap_or(0);
+            telemetry.deaths.push(DecodedDeath {
+                tick,
+                source,
+                killed_by,
+            });
+        }
+        25005 => {
+            let loadout = msg
+                .fields
+                .get(&0x78)
+                .and_then(|v| codec_u64(v).ok())
+                .unwrap_or(0);
+            let killer = extract_entity(&msg.fields, 0x80).unwrap_or(0);
+            let victim = extract_entity(&msg.fields, 0x84).unwrap_or(0);
+            let fire = msg
+                .fields
+                .get(&0x88)
+                .and_then(|v| codec_u64(v).ok())
+                .and_then(|v| u8::try_from(v).ok())
+                .unwrap_or(0);
+            let assist = matches!(msg.fields.get(&0x89), Some(Value::Bool(true)));
+            telemetry.eliminations.push(DecodedElim {
+                tick,
+                killer,
+                victim,
+                loadout,
+                fire,
+                assist,
+            });
+        }
+        27500 => {
+            let speaker = extract_entity(&msg.fields, 0x78).unwrap_or(0);
+            let listener = extract_entity(&msg.fields, 0x7c).unwrap_or(0);
+            let stimulus = msg
+                .fields
+                .get(&0x88)
+                .and_then(|v| codec_u64(v).ok())
+                .unwrap_or(0);
+            let line = msg
+                .fields
+                .get(&0x90)
+                .and_then(|v| codec_u64(v).ok())
+                .unwrap_or(0);
+            telemetry.voices.push(DecodedVoice {
+                tick,
+                speaker,
+                listener,
+                stimulus,
+                line,
+            });
+        }
+        20300 => telemetry.saw_load_20300 = true,
+        20302 => telemetry.saw_ownership_20302 = true,
+        other => telemetry.other_messages.push(other),
+    }
+}
+
+fn extract_vec3(fields: &Fields, key: u32) -> Option<[f32; 3]> {
+    let Value::Struct(s) = fields.get(&key)? else {
+        return None;
+    };
+    let read_axis = |offset: u32| -> Option<f32> {
+        match s.get(&offset)? {
+            Value::Float32(f) => Some(*f),
+            Value::Float64(f) => Some(*f as f32),
+            _ => None,
+        }
+    };
+    Some([read_axis(0)?, read_axis(4)?, read_axis(8)?])
+}
+
+#[derive(Clone, Copy)]
+enum CompFieldKind {
+    Unsupported,
+    Id,
+    DbId,
+    Entity,
+    Text,
+    Blob20,
+    Leases,
+    U32Array,
+    U8,
+    I8,
+    I16,
+    U16,
+    U32,
+    I32,
+    U64,
+    F32,
+}
+
+fn component_layout(index: u8) -> Option<&'static [CompFieldKind]> {
+    use CompFieldKind::*;
+    const HEALTH: [CompFieldKind; 53] = {
+        let mut fields = [Blob20; 53];
+        fields[48] = U32;
+        fields[49] = U32;
+        fields[50] = Entity;
+        fields[51] = U8;
+        fields[52] = U8;
+        fields
+    };
+    const STATS: [CompFieldKind; 45] = {
+        let mut fields = [U8; 45];
+        let mut i = 0;
+        while i < 35 {
+            fields[i] = match i {
+                0..=4 => Unsupported,
+                5..=18 => Id,
+                _ => F32,
+            };
+            i += 1;
+        }
+        fields[35] = U16;
+        fields
+    };
+    Some(match index {
+        26 | 123 => &[Id],
+        29 => &[DbId, Text, U32, I32, I32, I32, I32, I16, I16, I8, U8],
+        44 => &[Entity, Entity, Entity],
+        51 => &HEALTH,
+        64 => &STATS,
+        65 => &[Id; 9],
+        72 => &[Entity],
+        74 => &[Id, I16, I8, U8, U8, I8, U8, U8, U8],
+        75 => &[Id; 6],
+        90 => &[Leases],
+        114 => &[
+            U32Array, Id, Id, U64, U64, U64, U64, I32, F32, F32, U32, U8, U8, U8, U8, U8, U8, U8,
+            U8, U8,
+        ],
+        _ => return None,
+    })
+}
+
+fn decode_components(reader: &mut BitReader<'_>, entry: &mut TrackedEntity) -> Option<()> {
+    let count = reader.bits(8).ok()? as usize;
+    for _ in 0..count {
+        let index = reader.bits(8).ok()? as u8;
+        reader.align();
+        let mask_len = reader.bits(8).ok()? as usize;
+        let mut mask = Vec::with_capacity(mask_len);
+        for _ in 0..mask_len {
+            mask.push(reader.bits(8).ok()? as u8);
+        }
+        let layout = component_layout(index)?;
+        let mut touched_health = false;
+        for (byte_idx, &byte) in mask.iter().enumerate() {
+            for bit_idx in 0..8 {
+                if (byte & (1 << bit_idx)) == 0 {
+                    continue;
+                }
+                let field_idx = byte_idx * 8 + bit_idx;
+                let kind = *layout.get(field_idx)?;
+                match kind {
+                    CompFieldKind::Unsupported => return None,
+                    CompFieldKind::Id => {
+                        reader.align();
+                        let val = read_byte_mask(reader)?;
+                        if index == 26 && field_idx == 0 {
+                            entry.team_filter = Some(val);
+                            let team_bits = ((val >> 23) & 0x1FF) as u32;
+                            if team_bits != 0 {
+                                entry.team = Some(team_bits.trailing_zeros() as u8);
+                            }
+                        }
+                    }
+                    CompFieldKind::DbId => {
+                        let _ = read_byte_mask(reader)?;
+                        let _ = read_byte_mask(reader)?;
+                    }
+                    CompFieldKind::Entity => {
+                        let val = reader.bits(32).ok()? as u32;
+                        if index == 44 && field_idx == 0 {
+                            entry.possessed_body = Some(val);
+                        }
+                    }
+                    CompFieldKind::Text => {
+                        reader.align();
+                        let len = reader.bits(32).ok()? as usize;
+                        reader.advance(len.saturating_mul(8)).ok()?;
+                    }
+                    CompFieldKind::Blob20 => {
+                        let mut bytes = [0u8; 20];
+                        for slot in &mut bytes {
+                            *slot = reader.bits(8).ok()? as u8;
+                        }
+                        if index == 51 && field_idx < 48 {
+                            let id = u32::from_le_bytes(bytes[0..4].try_into().ok()?);
+                            let max = f32::from_le_bytes(bytes[4..8].try_into().ok()?);
+                            let current = f32::from_le_bytes(bytes[8..12].try_into().ok()?);
+                            let pool_kind = u32::from_le_bytes(bytes[12..16].try_into().ok()?);
+                            if id == 0 {
+                                entry.health_pools.remove(&field_idx);
+                            } else {
+                                entry.health_pools.insert(
+                                    field_idx,
+                                    HealthPoolSlot {
+                                        id,
+                                        kind: pool_kind,
+                                        max,
+                                        current,
+                                    },
+                                );
+                            }
+                            touched_health = true;
+                        }
+                    }
+                    CompFieldKind::Leases => {
+                        reader.align();
+                        let len = reader.bits(32).ok()? as usize;
+                        reader.advance(len.saturating_mul(168)).ok()?;
+                    }
+                    CompFieldKind::U32Array => {
+                        reader.align();
+                        let len = reader.bits(32).ok()? as usize;
+                        reader.advance(len.saturating_mul(32)).ok()?;
+                    }
+                    CompFieldKind::U32 | CompFieldKind::I32 | CompFieldKind::F32 => {
+                        reader.advance(32).ok()?;
+                    }
+                    CompFieldKind::U64 => {
+                        reader.advance(64).ok()?;
+                    }
+                    CompFieldKind::I16 | CompFieldKind::U16 => {
+                        reader.advance(16).ok()?;
+                    }
+                    CompFieldKind::U8 | CompFieldKind::I8 => {
+                        reader.advance(8).ok()?;
+                    }
+                }
+            }
+        }
+        if touched_health {
+            let base = entry.health_pools.get(&0).copied();
+            entry.base_health = base.map(|s| s.current);
+            entry.base_max_health = base.map(|s| s.max);
+            let mut total = 0.0f32;
+            let mut total_max = 0.0f32;
+            let mut armor = 0.0f32;
+            let mut shield = 0.0f32;
+            for pool in entry.health_pools.values() {
+                total += pool.current;
+                total_max += pool.max;
+                if pool.kind == ARMOUR_POOL as u32 {
+                    armor += pool.current;
+                } else if pool.kind == SHIELDS_POOL as u32 {
+                    shield += pool.current;
+                }
+            }
+            entry.total_health = Some(total);
+            entry.total_max_health = Some(total_max);
+            entry.armor_health = Some(armor);
+            entry.shield_health = Some(shield);
         }
     }
+    Some(())
 }
 
 fn extract_entity(fields: &Fields, key: u32) -> Option<u32> {
@@ -1121,7 +1485,14 @@ fn skip_projectile_launches(reader: &mut BitReader<'_>) -> usize {
     launched
 }
 
-fn read_movement_summary(mv: &mut BitReader<'_>) -> Option<([f32; 3], u32)> {
+fn read_movement_record(mv: &mut BitReader<'_>, tick: u32) -> Option<DecodedMovement> {
+    if mv.bit().ok()? {
+        return None;
+    }
+    read_movement_body(mv, tick)
+}
+
+fn read_movement_body(mv: &mut BitReader<'_>, tick: u32) -> Option<DecodedMovement> {
     fn signed_axis(r: &mut BitReader<'_>, width: usize) -> Option<i64> {
         if !r.bit().ok()? {
             return Some(0);
@@ -1145,10 +1516,14 @@ fn read_movement_summary(mv: &mut BitReader<'_>) -> Option<([f32; 3], u32)> {
         }
         r.advance(chosen).ok()
     }
-
-    if mv.bit().ok()? {
-        return None;
+    fn throttle(r: &mut BitReader<'_>) -> Option<i8> {
+        if r.bit().ok()? {
+            Some(r.signed(8).ok()? as i8)
+        } else {
+            Some(0)
+        }
     }
+
     let mut flags = 0u32;
     if mv.bit().ok()? {
         for byte in 0..4 {
@@ -1160,7 +1535,7 @@ fn read_movement_summary(mv: &mut BitReader<'_>) -> Option<([f32; 3], u32)> {
     if mv.bit().ok()? {
         return None;
     }
-    if mv.bit().ok()? {
+    let frame_back = if mv.bit().ok()? {
         let w = if mv.bit().ok()? {
             4
         } else if mv.bit().ok()? {
@@ -1168,55 +1543,106 @@ fn read_movement_summary(mv: &mut BitReader<'_>) -> Option<([f32; 3], u32)> {
         } else {
             32
         };
-        mv.bits(w).ok()?;
-    }
+        mv.bits(w).ok()? as u32
+    } else {
+        0
+    };
+    let record_frame = tick.wrapping_sub(frame_back);
 
     if mv.bit().ok()? {
         return None;
     }
-    let _pitch = signed_axis(mv, 16)?;
+    let pitch = signed_axis(mv, 16)? as i32;
     delta(mv, &[4, 10])?;
     if mv.bit().ok()? {
         return None;
     }
     delta(mv, &[8, 10, 24])?;
-    if mv.bit().ok()? {
-        let _ = mv.f32().ok()?;
-    }
+    let speed_scale = if mv.bit().ok()? { mv.f32().ok()? } else { 1.0 };
     let historical_input = mv.bit().ok()?;
-    if historical_input && mv.bit().ok()? {
+    let input_frame = if historical_input {
         if mv.bit().ok()? {
-            return None;
+            if mv.bit().ok()? {
+                return None;
+            }
+            Some(mv.bits(32).ok()? as u32)
+        } else {
+            Some(orpheus::world::NO_INPUT)
         }
-        mv.advance(32).ok()?;
-    }
+    } else {
+        None
+    };
     if mv.bit().ok()? {
         if mv.bit().ok()? {
             return None;
         }
         mv.advance(32).ok()?;
     }
-    for _ in 0..2 {
-        if mv.bit().ok()? {
-            let _ = mv.signed(8).ok()?;
-        }
-    }
-    if historical_input {
-        for _ in 0..2 {
-            if mv.bit().ok()? {
-                let _ = mv.signed(8).ok()?;
-            }
-        }
-    }
-    let _yaw = signed_axis(mv, 16)?;
-    let _body_pitch = signed_axis(mv, 16)?;
+    let throttles = [throttle(mv)?, throttle(mv)?];
+    let input_throttles = if historical_input {
+        [throttle(mv)?, throttle(mv)?]
+    } else {
+        throttles
+    };
+    let yaw = signed_axis(mv, 16)? as i32;
+    let body_pitch = signed_axis(mv, 16)? as i32;
     if mv.bit().ok()? {
         return None;
     }
-    let x = (signed_axis(mv, MOVEMENT_AXIS_BITS)? as f64 / POSITION_UNITS) as f32;
-    let y = (signed_axis(mv, MOVEMENT_AXIS_BITS)? as f64 / POSITION_UNITS) as f32;
-    let z = (signed_axis(mv, MOVEMENT_AXIS_BITS)? as f64 / POSITION_UNITS) as f32;
-    Some(([x, y, z], flags))
+    let quantized_position = [
+        signed_axis(mv, MOVEMENT_AXIS_BITS)?,
+        signed_axis(mv, MOVEMENT_AXIS_BITS)?,
+        signed_axis(mv, MOVEMENT_AXIS_BITS)?,
+    ];
+    let position = quantized_position.map(|q| q as f64 / POSITION_UNITS);
+    let quantized_velocity = if mv.bit().ok()? {
+        [
+            signed_axis(mv, MOVEMENT_AXIS_BITS)?,
+            signed_axis(mv, MOVEMENT_AXIS_BITS)?,
+            signed_axis(mv, MOVEMENT_AXIS_BITS)?,
+        ]
+    } else {
+        [0; 3]
+    };
+    let velocity = quantized_velocity.map(|q| q as f64 / POSITION_UNITS);
+
+    if mv.bits(9).ok()? != 0 {
+        return None;
+    }
+    let parent = if mv.bit().ok()? {
+        Some((mv.bits(32).ok()? as u32, mv.bits(32).ok()? as u32))
+    } else {
+        None
+    };
+    delta(mv, &[8, 12, 17])?;
+    delta(mv, &[8, 10, 24])?;
+    delta(mv, &[8, 12, 17])?;
+    if mv.bit().ok()? {
+        return None;
+    }
+    if mv.bit().ok()? {
+        let _ = mv.bit().ok()?;
+        let _ = mv.bit().ok()?;
+        mv.advance(32).ok()?;
+        let _ = mv.bit().ok()?;
+    }
+
+    Some(DecodedMovement {
+        record_frame,
+        flags,
+        yaw,
+        pitch,
+        body_pitch,
+        quantized_position,
+        position,
+        quantized_velocity,
+        velocity,
+        throttles,
+        input_frame,
+        input_throttles,
+        speed_scale,
+        parent,
+    })
 }
 
 fn read_byte_mask(r: &mut BitReader<'_>) -> Option<u64> {
