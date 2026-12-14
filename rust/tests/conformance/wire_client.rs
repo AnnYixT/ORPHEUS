@@ -1,0 +1,1245 @@
+use std::collections::BTreeMap;
+use std::io::{Read, Write};
+use std::net::{SocketAddr, SocketAddrV4, TcpStream, UdpSocket};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use hmac::{Hmac, Mac};
+use sha2::Sha256;
+
+use orpheus::bnet_session_key::session_key;
+use orpheus::game_messages::{self, EncodedMessage, Message};
+use orpheus::game_parameters::{
+    CLIENT_GAME_MESSAGE, CLIENT_WHEEL_ACTION, CLOSE_TARGET_HERO, OPEN_OR_CLOSE, OPEN_TARGET_HERO,
+    PICK_HERO, PICK_TARGET_HERO,
+};
+use orpheus::lobby_custom_room::{
+    CREATE_GAME, CUSTOM_GAMES, CUSTOM_LOBBY, GAME_REQUEST, JOIN_MATCH_LOBBY, MATCH_LOBBY_OUT,
+    MOVE_PLAYER, ROOM_ACTION,
+};
+use orpheus::lobby_login::{LOGIN_MESSAGE, OUT_CONNECT};
+use orpheus::match_handoff::{HANDOFF, HANDOFF_MESSAGE, Handoff, MATCH_LOBBY};
+use orpheus::retail_templates::IN_CONNECT;
+use orpheus::world::{
+    GAME_MODE_ENTITY, MOVEMENT_AXIS_BITS, POSITION_UNITS, SKIN_THEME, WITH_MOVEMENT, WITH_SCALE,
+    WITH_SKIN, WITH_TRANSFORM,
+};
+use orpheus_wire::bits::{BitReader, BitWriter};
+use orpheus_wire::game_link::{
+    ACK, FIN, KIND_CONTROL, KIND_FRAME, LinkCipher, MAX_DATAGRAM, Packet, ReceiveWindow, SYN,
+};
+use orpheus_wire::jam_cipher::Jam;
+use orpheus_wire::jam_codec::{Fields, Schemas, Value};
+use orpheus_wire::jam_framing::{self, FrameReader};
+
+const GROUPS: [u32; 7] = [
+    IN_CONNECT,
+    OUT_CONNECT,
+    GAME_REQUEST,
+    CUSTOM_GAMES,
+    MATCH_LOBBY,
+    MATCH_LOBBY_OUT,
+    HANDOFF,
+];
+const ROOM_JOINED: u32 = 53000;
+const ROOM_ROSTER: u32 = 53002;
+const START_ACTION: u64 = 0x0240_0000_0000_0000;
+
+pub struct LobbyClient {
+    stream: TcpStream,
+    tx: Jam,
+    reader: FrameReader,
+    frames: Vec<Vec<u8>>,
+    schemas: Arc<Schemas>,
+    pub name: String,
+}
+
+impl LobbyClient {
+    pub fn login(addr: SocketAddrV4, schemas: Arc<Schemas>, name: &str) -> Result<Self, String> {
+        let mut stream = TcpStream::connect_timeout(&addr.into(), Duration::from_secs(10))
+            .map_err(|e| format!("tcp connect {addr}: {e}"))?;
+        stream
+            .set_read_timeout(Some(Duration::from_secs(15)))
+            .map_err(|e| format!("set_read_timeout: {e}"))?;
+        stream
+            .set_write_timeout(Some(Duration::from_secs(10)))
+            .map_err(|e| format!("set_write_timeout: {e}"))?;
+
+        let (mut tx, rx) = client_handshake(&mut stream)?;
+        let mut announcement = vec![0u8, 0u8];
+        announcement.extend_from_slice(&(GROUPS.len() as u32).to_le_bytes());
+        for group in GROUPS {
+            announcement.extend_from_slice(&group.to_le_bytes());
+        }
+        jam_framing::send_frame(&mut stream, &mut tx, &announcement)
+            .map_err(|e| format!("send announcement: {e}"))?;
+
+        let key = session_key(name).map_err(|e| format!("session_key: {e}"))?;
+        let mut client = Self {
+            stream,
+            tx,
+            reader: FrameReader::new(rx),
+            frames: Vec::new(),
+            schemas,
+            name: name.to_owned(),
+        };
+        client.send(
+            OUT_CONNECT,
+            LOGIN_MESSAGE,
+            Fields::from([(
+                0xb8,
+                Value::Struct(Fields::from([(
+                    0x20,
+                    Value::Array(
+                        key.into_iter()
+                            .map(|b| Value::Unsigned(u64::from(b)))
+                            .collect(),
+                    ),
+                )])),
+            )]),
+        )?;
+        Ok(client)
+    }
+
+    fn header(&self, group: u32, id: u32) -> Result<Vec<u8>, String> {
+        let wire = GROUPS
+            .iter()
+            .position(|&g| g == group)
+            .ok_or_else(|| format!("unknown group {group:#x}"))? as u8
+            + 1;
+        self.schemas
+            .header(group, wire, id)
+            .map_err(|e| format!("schema header {group:#x}/{id}: {e}"))
+    }
+
+    pub fn send(&mut self, group: u32, id: u32, fields: Fields) -> Result<(), String> {
+        let mut frame = self.header(group, id)?;
+        let encoded = self
+            .schemas
+            .encode(group, id, &fields)
+            .map_err(|e| format!("encode {group:#x}/{id}: {e}"))?;
+        frame.extend(encoded);
+        jam_framing::send_frame(&mut self.stream, &mut self.tx, &frame)
+            .map_err(|e| format!("send_frame: {e}"))
+    }
+
+    fn read_matching(&mut self, prefix: &[u8], timeout: Duration) -> Result<Vec<u8>, String> {
+        let deadline = Instant::now() + timeout;
+        let mut buf = [0u8; 8192];
+        loop {
+            if let Some(pos) = self.frames.iter().position(|f| f.starts_with(prefix)) {
+                return Ok(self.frames.remove(pos));
+            }
+            if Instant::now() >= deadline {
+                return Err(format!(
+                    "{} timed out waiting for prefix {prefix:?}",
+                    self.name
+                ));
+            }
+            let n = self
+                .stream
+                .read(&mut buf)
+                .map_err(|e| format!("{} read {prefix:?}: {e}", self.name))?;
+            if n == 0 {
+                return Err(format!("{} EOF waiting for {prefix:?}", self.name));
+            }
+            self.frames.extend(self.reader.feed(&buf[..n]));
+        }
+    }
+
+    pub fn read_msg(&mut self, group: u32, id: u32, timeout: Duration) -> Result<Fields, String> {
+        let header = self.header(group, id)?;
+        let frame = self.read_matching(&header, timeout)?;
+        self.schemas
+            .decode(group, id, &frame[header.len()..], true)
+            .map_err(|e| format!("decode {group:#x}/{id}: {e}"))
+    }
+
+    pub fn request_practice_range(&mut self) -> Result<(Handoff, u16), String> {
+        self.send(
+            GAME_REQUEST,
+            CREATE_GAME,
+            Fields::from([(0x78, Value::Unsigned(2)), (0xa8, Value::Unsigned(4))]),
+        )?;
+        self.receive_handoff(Duration::from_secs(20))
+    }
+
+    pub fn create_custom_game(&mut self, name: &str) -> Result<Value, String> {
+        self.send(
+            GAME_REQUEST,
+            CREATE_GAME,
+            Fields::from([
+                (0x78, Value::Unsigned(1)),
+                (0x80, Value::String(name.to_owned())),
+                (0xa8, Value::Unsigned(4)),
+            ]),
+        )?;
+        let joined = self.read_msg(MATCH_LOBBY, ROOM_JOINED, Duration::from_secs(15))?;
+        let Value::Struct(inner) = joined.get(&0x78).ok_or("missing 0x78 in ROOM_JOINED")? else {
+            return Err("ROOM_JOINED 0x78 not struct".to_owned());
+        };
+        inner
+            .get(&0x30)
+            .cloned()
+            .ok_or_else(|| "ROOM_JOINED missing 0x30 room key".to_owned())
+    }
+
+    pub fn join_custom_game(&mut self, room_key: &Value) -> Result<(), String> {
+        self.send(
+            MATCH_LOBBY_OUT,
+            JOIN_MATCH_LOBBY,
+            Fields::from([
+                (0x78, room_key.clone()),
+                (0x98, Value::Signed(CUSTOM_LOBBY as i64)),
+            ]),
+        )?;
+        let _ = self.read_msg(MATCH_LOBBY, ROOM_JOINED, Duration::from_secs(15))?;
+        let _ = self.read_msg(MATCH_LOBBY, ROOM_ROSTER, Duration::from_secs(15))?;
+        Ok(())
+    }
+
+    pub fn move_to_team(&mut self, account_val: Value, team: u8, slot: u8) -> Result<(), String> {
+        self.send(
+            GAME_REQUEST,
+            MOVE_PLAYER,
+            Fields::from([
+                (0x78, account_val),
+                (0x89, Value::Unsigned(u64::from(team))),
+                (0x8a, Value::Unsigned(u64::from(slot))),
+            ]),
+        )?;
+        Ok(())
+    }
+
+    pub fn start_custom_game(&mut self) -> Result<(), String> {
+        let _ = jam_framing::send_frame(&mut self.stream, &mut self.tx, &jam_framing::PONG);
+        self.send(
+            GAME_REQUEST,
+            ROOM_ACTION,
+            Fields::from([(0x78, Value::Unsigned(START_ACTION))]),
+        )
+    }
+
+    pub fn receive_handoff(&mut self, timeout: Duration) -> Result<(Handoff, u16), String> {
+        let referral = self.read_msg(HANDOFF, HANDOFF_MESSAGE, timeout)?;
+        let Some(Value::Struct(ticket)) = referral.get(&0x80) else {
+            return Err("handoff missing 0x80".to_owned());
+        };
+        let key = |offset: u32| -> Result<[u8; 32], String> {
+            let Some(Value::Array(bytes)) = ticket.get(&offset) else {
+                return Err(format!("handoff missing key at {offset:#x}"));
+            };
+            if bytes.len() != 32 {
+                return Err(format!("handoff key len {} != 32", bytes.len()));
+            }
+            let mut out = [0u8; 32];
+            for (i, v) in bytes.iter().enumerate() {
+                out[i] = u8::try_from(codec_u64(v)?).map_err(|e| format!("key byte: {e}"))?;
+            }
+            Ok(out)
+        };
+        let Some(Value::Struct(id)) = ticket.get(&0) else {
+            return Err("handoff missing match id".to_owned());
+        };
+        let port = codec_u64(ticket.get(&0x2c).ok_or("handoff missing port")?)? as u16;
+        let conn = codec_u64(ticket.get(&0x28).ok_or("handoff missing conn")?)? as u32;
+        let handoff = Handoff {
+            conn,
+            key_in: key(0xae)?,
+            key_out: key(0xce)?,
+            match_id: [
+                codec_u64(id.get(&0).ok_or("match id 0")?)?,
+                codec_u64(id.get(&8).ok_or("match id 8")?)?,
+            ],
+        };
+        Ok((handoff, port))
+    }
+}
+
+fn codec_u64(v: &Value) -> Result<u64, String> {
+    match v {
+        Value::Unsigned(x) => Ok(*x),
+        Value::Signed(x) => u64::try_from(*x).map_err(|e| format!("signed u64: {e}")),
+        other => Err(format!("expected integer, got {other:?}")),
+    }
+}
+
+fn client_handshake(stream: &mut TcpStream) -> Result<(Jam, Jam), String> {
+    fn proof(first: &[u8], second: &[u8]) -> [u8; 32] {
+        let mut mac = Hmac::<Sha256>::new_from_slice(&[0u8; 32]).expect("HMAC accepts zero key");
+        mac.update(first);
+        mac.update(second);
+        mac.finalize().into_bytes().into()
+    }
+    stream
+        .write_all(b"HELLO PRO CLIENT\0")
+        .map_err(|e| format!("write hello: {e}"))?;
+    let mut hello = [0u8; 17];
+    stream
+        .read_exact(&mut hello)
+        .map_err(|e| format!("read hello: {e}"))?;
+    if &hello != b"HELLO PRO SERVER\0" {
+        return Err(format!("unexpected server hello: {hello:?}"));
+    }
+    let nonce = [0x83u8; 40];
+    stream
+        .write_all(&nonce)
+        .map_err(|e| format!("write nonce: {e}"))?;
+    let mut challenge = [0u8; 65];
+    stream
+        .read_exact(&mut challenge)
+        .map_err(|e| format!("read challenge: {e}"))?;
+    let mut answer = [0u8; 40];
+    let client_proof = proof(&nonce[8..], &challenge[33..]);
+    answer[8..].copy_from_slice(&client_proof);
+    stream
+        .write_all(&answer)
+        .map_err(|e| format!("write answer: {e}"))?;
+    let mut state = [0u8; 324];
+    stream
+        .read_exact(&mut state)
+        .map_err(|e| format!("read state: {e}"))?;
+    let server_proof = proof(&challenge[33..], &nonce[8..]);
+    if state[..32] != server_proof {
+        return Err("server proof mismatch".to_owned());
+    }
+    let mut rx = Jam::new(&client_proof);
+    rx.crypt_in_place(&mut state[32..]);
+    Ok((Jam::new(&server_proof), rx))
+}
+
+#[derive(Clone, Debug)]
+pub struct DecodedHit {
+    pub target: u32,
+    pub dealt: u64,
+    pub critical: bool,
+    pub killed: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct DecodedHealConfirm {
+    pub target: u32,
+    pub amount: u64,
+}
+
+#[derive(Clone, Debug)]
+pub struct DecodedDamageReceived {
+    pub source: u32,
+    pub victim: u32,
+    pub armor_or_shield: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct DecodedDeath {
+    pub source: u32,
+    pub killed_by: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct DecodedElim {
+    pub killer: u32,
+    pub victim: u32,
+    pub assist: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct DecodedVoice {
+    pub anchor: u32,
+    pub speaker: u32,
+    pub listener: u32,
+    pub stimulus: u64,
+    pub line: u64,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct TrackedEntity {
+    pub entity: u32,
+    pub definition: Option<u32>,
+    pub pos: Option<[f32; 3]>,
+    pub movement_flags: Option<u32>,
+    pub base_health: Option<f32>,
+    pub total_health: Option<f32>,
+    pub possessed_body: Option<u32>,
+    pub destroyed: bool,
+    pub anim_chunks: usize,
+    pub projectile_launches: usize,
+    pub projectile_releases: usize,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct WireTelemetry {
+    pub server_tick: u32,
+    pub frames_received: usize,
+    pub hits: Vec<DecodedHit>,
+    pub heal_confirms: Vec<DecodedHealConfirm>,
+    pub damage_received: Vec<DecodedDamageReceived>,
+    pub deaths: Vec<DecodedDeath>,
+    pub eliminations: Vec<DecodedElim>,
+    pub voices: Vec<DecodedVoice>,
+    pub entities: BTreeMap<u32, TrackedEntity>,
+    pub created_count: usize,
+    pub destroyed_count: usize,
+    pub script_chunk_count: usize,
+    pub projectile_launch_count: usize,
+    pub projectile_release_count: usize,
+    pub other_messages: Vec<u32>,
+    pub saw_load_20300: bool,
+    pub saw_ownership_20302: bool,
+}
+
+impl WireTelemetry {
+    pub fn clear_events(&mut self) {
+        self.hits.clear();
+        self.heal_confirms.clear();
+        self.damage_received.clear();
+        self.deaths.clear();
+        self.eliminations.clear();
+        self.voices.clear();
+        self.created_count = 0;
+        self.destroyed_count = 0;
+        self.script_chunk_count = 0;
+        self.projectile_launch_count = 0;
+        self.projectile_release_count = 0;
+        self.other_messages.clear();
+    }
+}
+
+pub struct GameClient {
+    socket: UdpSocket,
+    cipher: LinkCipher,
+    connection: u32,
+    next_seq: u32,
+    window: ReceiveWindow,
+    schemas: Arc<Schemas>,
+    queued_reliable: Vec<EncodedMessage>,
+    queued_unreliable: Vec<EncodedMessage>,
+    next_reliable_seq: u32,
+    pub cmd_seq: u32,
+    pub telemetry: WireTelemetry,
+}
+
+impl GameClient {
+    pub fn connect(
+        addr: SocketAddr,
+        handoff: &Handoff,
+        schemas: Arc<Schemas>,
+    ) -> Result<Self, String> {
+        let socket = UdpSocket::bind("127.0.0.1:0").map_err(|e| format!("udp bind: {e}"))?;
+        socket
+            .connect(addr)
+            .map_err(|e| format!("udp connect {addr}: {e}"))?;
+        socket
+            .set_read_timeout(Some(Duration::from_millis(80)))
+            .map_err(|e| format!("set_read_timeout: {e}"))?;
+
+        let mut client = Self {
+            socket,
+            cipher: LinkCipher::new(handoff.key_out, handoff.key_in),
+            connection: handoff.conn,
+            next_seq: 0,
+            window: ReceiveWindow::default(),
+            schemas,
+            queued_reliable: Vec::new(),
+            queued_unreliable: Vec::new(),
+            next_reliable_seq: 1,
+            cmd_seq: 1,
+            telemetry: WireTelemetry::default(),
+        };
+
+        client.send_packet(SYN, Vec::new())?;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut buf = [0u8; MAX_DATAGRAM];
+        loop {
+            if Instant::now() >= deadline {
+                return Err("timed out waiting for UDP SYN|ACK".to_owned());
+            }
+            match client.socket.recv(&mut buf) {
+                Ok(n) => {
+                    let pkt = client
+                        .cipher
+                        .open(&buf[..n])
+                        .ok_or_else(|| "open SYN|ACK failed".to_owned())?;
+                    if pkt.kind == KIND_CONTROL && (pkt.flags & (SYN | ACK)) == (SYN | ACK) {
+                        client.window.accept(pkt.seq);
+                        client.send_packet(ACK, Vec::new())?;
+                        break;
+                    }
+                }
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::WouldBlock
+                        || e.kind() == std::io::ErrorKind::TimedOut => {}
+                Err(e) => return Err(format!("recv SYN|ACK: {e}")),
+            }
+        }
+
+        // Wait for 20300 (load instance) and reply with 21602 (loaded) at reliable seq 0
+        let load_deadline = Instant::now() + Duration::from_secs(10);
+        while !client.telemetry.saw_load_20300 {
+            if Instant::now() >= load_deadline {
+                return Err("timed out waiting for 20300 load message".to_owned());
+            }
+            let _ = client.poll_once();
+        }
+        let loaded = game_messages::encode(&client.schemas, 21602, &Fields::new())
+            .map_err(|e| format!("encode 21602: {e}"))?;
+        let mut payload = BitWriter::new();
+        game_messages::write_channel(&mut payload, &[(0, loaded)], &[])
+            .map_err(|e| format!("write_channel 21602: {e}"))?;
+        client.send_packet(ACK, payload.into_bytes())?;
+
+        // Wait for 20302 (ownership) and initial world baseline
+        let base_deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < base_deadline {
+            let _ = client.poll_once();
+            if client.telemetry.saw_ownership_20302 && !client.telemetry.entities.is_empty() {
+                break;
+            }
+        }
+        client.cmd_seq = client.telemetry.server_tick.saturating_add(1);
+        Ok(client)
+    }
+
+    fn send_packet(&mut self, flags: u8, payload: Vec<u8>) -> Result<(), String> {
+        let packet = Packet {
+            conn: self.connection,
+            kind: if payload.is_empty() {
+                KIND_CONTROL
+            } else {
+                KIND_FRAME
+            },
+            seq: self.next_seq,
+            ack: self.window.expected,
+            ack_bits: self.window.bits,
+            flags,
+            payload,
+        };
+        self.next_seq += 1;
+        let sealed = self
+            .cipher
+            .seal(&packet)
+            .map_err(|e| format!("seal packet: {e}"))?;
+        self.socket
+            .send(&sealed)
+            .map_err(|e| format!("udp send: {e}"))?;
+        Ok(())
+    }
+
+    pub fn queue_game_message(&mut self, id: u32, fields: Fields) -> Result<(), String> {
+        let enc = game_messages::encode(&self.schemas, id, &fields)
+            .map_err(|e| format!("encode game msg {id}: {e}"))?;
+        self.queued_reliable.push(enc);
+        Ok(())
+    }
+
+    pub fn send_game_msg(&mut self, guid: u64, parameters: Vec<u8>) -> Result<(), String> {
+        let controller = self
+            .telemetry
+            .entities
+            .keys()
+            .copied()
+            .find(|&e| (e & 0xFFFF_F0FF) == 0xA000_0000 && e != 0)
+            .unwrap_or(orpheus::world::player_entity(0));
+        self.queue_game_message(
+            CLIENT_GAME_MESSAGE,
+            Fields::from([
+                (
+                    0x78,
+                    Value::Struct(Fields::from([(0, Value::Unsigned(u64::from(controller)))])),
+                ),
+                (0x80, Value::Blob(parameters)),
+                (0xa8, Value::Unsigned(guid)),
+                (0xb0, Value::Signed(3)),
+            ]),
+        )
+    }
+
+    pub fn send_pick_hero(&mut self, hero_guid: u64) -> Result<(), String> {
+        self.send_game_msg(PICK_HERO, hero_guid.to_le_bytes().to_vec())
+    }
+
+    pub fn send_open_or_close_hero_select(&mut self, open: bool) -> Result<(), String> {
+        self.send_game_msg(OPEN_OR_CLOSE, vec![u8::from(open)])
+    }
+
+    pub fn send_target_hero_console(&mut self, hero_guid: u64) -> Result<(), String> {
+        self.send_game_msg(OPEN_TARGET_HERO, Vec::new())?;
+        self.send_game_msg(PICK_TARGET_HERO, hero_guid.to_le_bytes().to_vec())?;
+        self.send_game_msg(CLOSE_TARGET_HERO, Vec::new())
+    }
+
+    pub fn send_wheel_action(&mut self, action_guid: u64) -> Result<(), String> {
+        self.queue_game_message(
+            CLIENT_WHEEL_ACTION,
+            Fields::from([
+                (0x78, Value::Unsigned(action_guid)),
+                (0x80, Value::Bool(true)),
+            ]),
+        )
+    }
+
+    pub fn send_reliable_only(&mut self) -> Result<(), String> {
+        if self.queued_reliable.is_empty() && self.queued_unreliable.is_empty() {
+            return Ok(());
+        }
+        let reliable: Vec<(u32, EncodedMessage)> = self
+            .queued_reliable
+            .drain(..)
+            .map(|msg| {
+                let seq = self.next_reliable_seq;
+                self.next_reliable_seq = self.next_reliable_seq.wrapping_add(1);
+                (seq, msg)
+            })
+            .collect();
+        let unreliable = std::mem::take(&mut self.queued_unreliable);
+        let mut payload = BitWriter::new();
+        game_messages::write_channel(&mut payload, &reliable, &unreliable)
+            .map_err(|e| format!("write_channel: {e}"))?;
+        self.send_packet(ACK, payload.into_bytes())
+    }
+
+    pub fn send_frame_with_messages(
+        &mut self,
+        buttons: u16,
+        _move_x: i8,
+        move_y: i8,
+        yaw: u16,
+        pitch: i16,
+    ) -> Result<(), String> {
+        let forward = move_y > 0;
+        if self.cmd_seq <= self.telemetry.server_tick {
+            self.cmd_seq = self.telemetry.server_tick.saturating_add(1);
+        }
+        let first = self.cmd_seq;
+        self.cmd_seq = self.cmd_seq.wrapping_add(1);
+
+        let mut input = BitWriter::new();
+        input.bits(0, 24).map_err(|e| e.to_string())?;
+        input.bits(1, 8).map_err(|e| e.to_string())?;
+        input
+            .bits(u64::from(first), 32)
+            .map_err(|e| e.to_string())?;
+        input.bit(forward);
+        if forward {
+            input.bit(true);
+            input.bit(true);
+            input.bits(2, 3).map_err(|e| e.to_string())?;
+        }
+        input
+            .signed(i64::from(yaw as i16), 16)
+            .map_err(|e| e.to_string())?;
+        input
+            .signed(i64::from(pitch), 16)
+            .map_err(|e| e.to_string())?;
+        input
+            .bits(u64::from(buttons), 24)
+            .map_err(|e| e.to_string())?;
+        input.bits(0, 8).map_err(|e| e.to_string())?;
+        input.bits(0, 16).map_err(|e| e.to_string())?;
+
+        let reliable: Vec<(u32, EncodedMessage)> = self
+            .queued_reliable
+            .drain(..)
+            .map(|msg| {
+                let seq = self.next_reliable_seq;
+                self.next_reliable_seq = self.next_reliable_seq.wrapping_add(1);
+                (seq, msg)
+            })
+            .collect();
+        let unreliable = std::mem::take(&mut self.queued_unreliable);
+
+        let mut payload = BitWriter::new();
+        game_messages::write_channel(&mut payload, &reliable, &unreliable)
+            .map_err(|e| format!("write_channel: {e}"))?;
+        payload.bit(true);
+        payload
+            .bits(input.bit_len() as u64, 32)
+            .map_err(|e| e.to_string())?;
+        payload
+            .raw_bits(input.as_bytes(), input.bit_len())
+            .map_err(|e| e.to_string())?;
+        self.send_packet(ACK, payload.into_bytes())
+    }
+
+    pub fn poll_once(&mut self) -> Result<bool, String> {
+        let mut buf = [0u8; MAX_DATAGRAM];
+        match self.socket.recv(&mut buf) {
+            Ok(n) => {
+                let pkt = self
+                    .cipher
+                    .open(&buf[..n])
+                    .ok_or_else(|| "open frame failed".to_owned())?;
+                self.window.accept(pkt.seq);
+                if pkt.kind == KIND_FRAME && !pkt.payload.is_empty() {
+                    self.decode_world_frame(&pkt.payload);
+                    let _ = self.send_packet(ACK, Vec::new());
+                    return Ok(true);
+                }
+                Ok(false)
+            }
+            Err(e)
+                if e.kind() == std::io::ErrorKind::WouldBlock
+                    || e.kind() == std::io::ErrorKind::TimedOut =>
+            {
+                Ok(false)
+            }
+            Err(e) => Err(format!("udp recv: {e}")),
+        }
+    }
+
+    pub fn poll_drain(&mut self) -> Result<usize, String> {
+        let _ = self.socket.set_nonblocking(true);
+        let mut count = 0usize;
+        loop {
+            match self.poll_once() {
+                Ok(true) => count += 1,
+                Ok(false) => break,
+                Err(e) => {
+                    let _ = self.socket.set_nonblocking(false);
+                    return Err(e);
+                }
+            }
+        }
+        let _ = self.socket.set_nonblocking(false);
+        Ok(count)
+    }
+
+    pub fn pump_ticks(
+        &mut self,
+        ticks: u32,
+        buttons: u16,
+        move_x: i8,
+        move_y: i8,
+        yaw: u16,
+        pitch: i16,
+    ) -> Result<(), String> {
+        let start_tick = self.telemetry.server_tick;
+        let deadline = Instant::now() + Duration::from_millis(u64::from(ticks) * 60 + 2500);
+        while self.telemetry.server_tick.saturating_sub(start_tick) < ticks
+            && Instant::now() < deadline
+        {
+            self.send_frame_with_messages(buttons, move_x, move_y, yaw, pitch)?;
+            std::thread::sleep(Duration::from_millis(16));
+            let _ = self.poll_drain();
+        }
+        Ok(())
+    }
+
+    pub fn wait_until_spawned(&mut self, timeout: Duration) -> Result<u32, String> {
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            let _ = self.send_frame_with_messages(0, 0, 0, 0, 0);
+            let _ = self.poll_once();
+            for entity in self.telemetry.entities.values() {
+                if let Some(body) = entity.possessed_body {
+                    if body != 0 {
+                        return Ok(body);
+                    }
+                }
+            }
+            if let Some(body) = self
+                .telemetry
+                .entities
+                .values()
+                .find(|e| (e.entity & 0xF000_0000) == 0xA000_0000 && e.pos.is_some())
+                .map(|e| e.entity)
+            {
+                return Ok(body);
+            }
+        }
+        Err("timed out waiting for player body spawn".to_owned())
+    }
+
+    pub fn disconnect(mut self) {
+        let _ = self.send_packet(FIN, Vec::new());
+    }
+
+    fn decode_world_frame(&mut self, payload: &[u8]) {
+        let mut reader = BitReader::new(payload);
+        let Ok(tick) = reader.var_a() else {
+            return;
+        };
+        self.telemetry.server_tick = tick;
+        self.telemetry.frames_received += 1;
+
+        let Ok(channel) = game_messages::read_channel(&mut reader, &self.schemas) else {
+            return;
+        };
+        let Ok(_ack) = reader.var_a() else {
+            return;
+        };
+        for rel in channel.reliable {
+            self.record_message(&rel.message);
+        }
+        for unrel in channel.unreliable {
+            self.record_message(&unrel);
+        }
+
+        let Ok(flags_prefix) = reader.bits(7) else {
+            return;
+        };
+        if flags_prefix != 0b010_0000 {
+            return;
+        }
+        let Ok(count) = reader.bits(7) else {
+            return;
+        };
+
+        for _ in 0..count {
+            let Ok(Some(entity)) = reader.entity_id() else {
+                break;
+            };
+            let entry = self
+                .telemetry
+                .entities
+                .entry(entity)
+                .or_insert_with(|| TrackedEntity {
+                    entity,
+                    ..TrackedEntity::default()
+                });
+
+            if !reader.bit().unwrap_or(false) {
+                break;
+            }
+            if !reader.bit().unwrap_or(false) {
+                continue;
+            }
+            if reader.bit().unwrap_or(false) {
+                if reader.bit().unwrap_or(true) {
+                    break;
+                }
+                if reader.w_u32().is_err() || reader.w_var().is_err() {
+                    break;
+                }
+                if reader.bit().unwrap_or(true) {
+                    break;
+                }
+                let Ok(width) = reader.w_var() else {
+                    break;
+                };
+                if reader.advance(width as usize).is_err() {
+                    break;
+                }
+                entry.anim_chunks += 1;
+                self.telemetry.script_chunk_count += 1;
+            }
+
+            if !reader.bit().unwrap_or(false) {
+                continue;
+            }
+
+            let launches = skip_projectile_launches(&mut reader);
+            if launches > 0 {
+                entry.projectile_launches += launches;
+                self.telemetry.projectile_launch_count += launches;
+            }
+
+            if reader.bit().unwrap_or(false) {
+                if reader.var_b().is_err() || reader.var_b().is_err() || reader.bits(2).is_err() {
+                    break;
+                }
+                for _ in 0..3 {
+                    if reader.f32().is_err() {
+                        return;
+                    }
+                }
+                if reader.bits(5).is_err() {
+                    break;
+                }
+                if reader.bit().unwrap_or(false) {
+                    let w = if reader.bit().unwrap_or(false) {
+                        4
+                    } else if reader.bit().unwrap_or(false) {
+                        8
+                    } else {
+                        32
+                    };
+                    if reader.bits(w).is_err() {
+                        break;
+                    }
+                }
+                if reader.bits(6).is_err() {
+                    break;
+                }
+                entry.projectile_releases += 1;
+                self.telemetry.projectile_release_count += 1;
+            }
+
+            if !reader.bit().unwrap_or(false) {
+                break;
+            }
+            if reader.bit().unwrap_or(false) {
+                let Ok(len) = reader.bits(12) else { break };
+                let len = len as usize;
+                let mut mv = reader;
+                if let Some((pos, flags)) = read_movement_summary(&mut mv) {
+                    entry.pos = Some(pos);
+                    entry.movement_flags = Some(flags);
+                }
+                if reader.advance(len.saturating_sub(12)).is_err() {
+                    break;
+                }
+            }
+            if reader.bit().unwrap_or(false) {
+                let Ok(op) = reader.bits(2) else { break };
+                if op == 3 {
+                    entry.destroyed = true;
+                    self.telemetry.destroyed_count += 1;
+                } else {
+                    let Ok(len) = reader.bits(14) else { break };
+                    let len = len as usize;
+                    let start = reader.position();
+                    if op == 1 {
+                        self.telemetry.created_count += 1;
+                        if let Ok(false) = reader.bit() {
+                            if let Ok(def) = reader.guid_index() {
+                                entry.definition = Some(def);
+                            }
+                            if let Ok(flags) = reader.bits(8) {
+                                let flags = flags as u8;
+                                if flags & SKIN_THEME != 0 {
+                                    let _ = reader.bits(32);
+                                    let _ = reader.bit();
+                                }
+                                if flags & WITH_TRANSFORM != 0 {
+                                    if let (Ok(x), Ok(y), Ok(z)) =
+                                        (reader.f32(), reader.f32(), reader.f32())
+                                    {
+                                        entry.pos = Some([x, y, z]);
+                                    }
+                                    let _ = reader.advance(4 * 32);
+                                }
+                                if flags & (WITH_TRANSFORM | WITH_SCALE) != 0 {
+                                    let _ = reader.advance(3 * 32);
+                                }
+                                let _ = WITH_SKIN;
+                                let _ = WITH_MOVEMENT;
+                            }
+                        }
+                    } else if op == 2 {
+                        let mut comp = reader;
+                        if let (Ok(count), Ok(index)) = (comp.bits(8), comp.bits(8)) {
+                            if count == 1 && index == 51 {
+                                comp.align();
+                                if comp.bits(8).ok() == Some(7) {
+                                    if let Ok(mut fields) = comp.bits(56) {
+                                        let mut total = 0.0f32;
+                                        while fields != 0 {
+                                            let field = fields.trailing_zeros();
+                                            fields &= fields - 1;
+                                            let _ = comp.advance(64);
+                                            let current = comp.f32().unwrap_or(0.0);
+                                            let _ = comp.advance(64);
+                                            if field == 0 {
+                                                entry.base_health = Some(current);
+                                            }
+                                            total += current;
+                                        }
+                                        entry.total_health = Some(total);
+                                    }
+                                }
+                            } else if index == 44 {
+                                comp.align();
+                                if comp.bits(8).ok() == Some(1) {
+                                    if let Ok(present) = comp.bits(8) {
+                                        if (present & 1) != 0 {
+                                            if let Some(body) = read_byte_mask(&mut comp) {
+                                                entry.possessed_body = Some(body as u32);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let consumed = reader.position().saturating_sub(start);
+                    if len > consumed {
+                        let _ = reader.advance(len - consumed);
+                    }
+                }
+                let _ = reader.bit();
+            }
+        }
+        let _ = GAME_MODE_ENTITY;
+    }
+
+    fn record_message(&mut self, msg: &Message) {
+        match msg.id {
+            25000 => {
+                let source = extract_entity(&msg.fields, 0x78).unwrap_or(0);
+                let victim = extract_entity(&msg.fields, 0x80).unwrap_or(0);
+                let armor_or_shield = matches!(msg.fields.get(&0xb0), Some(Value::Bool(true)));
+                self.telemetry.damage_received.push(DecodedDamageReceived {
+                    source,
+                    victim,
+                    armor_or_shield,
+                });
+            }
+            25001 => {
+                if let Some(Value::Struct(s)) = msg.fields.get(&0x78) {
+                    let target = extract_entity(s, 0).unwrap_or(0);
+                    let dealt = s.get(&4).and_then(|v| codec_u64(v).ok()).unwrap_or(0);
+                    let flags = s.get(&8).and_then(|v| codec_u64(v).ok()).unwrap_or(0);
+                    self.telemetry.hits.push(DecodedHit {
+                        target,
+                        dealt,
+                        critical: (flags & 1) != 0,
+                        killed: (flags & 2) != 0,
+                    });
+                }
+            }
+            25002 => {
+                if let Some(Value::Struct(s)) = msg.fields.get(&0x78) {
+                    let target = extract_entity(s, 0).unwrap_or(0);
+                    let amount = s.get(&4).and_then(|v| codec_u64(v).ok()).unwrap_or(0);
+                    self.telemetry
+                        .heal_confirms
+                        .push(DecodedHealConfirm { target, amount });
+                }
+            }
+            25004 => {
+                let source = extract_entity(&msg.fields, 0x78).unwrap_or(0);
+                let killed_by = matches!(msg.fields.get(&0x80), Some(Value::Bool(true)));
+                self.telemetry
+                    .deaths
+                    .push(DecodedDeath { source, killed_by });
+            }
+            25005 => {
+                let killer = extract_entity(&msg.fields, 0x78).unwrap_or(0);
+                let victim = extract_entity(&msg.fields, 0x80).unwrap_or(0);
+                let assist = matches!(msg.fields.get(&0x89), Some(Value::Bool(true)));
+                self.telemetry.eliminations.push(DecodedElim {
+                    killer,
+                    victim,
+                    assist,
+                });
+            }
+            27500 => {
+                let anchor = extract_entity(&msg.fields, 0x78).unwrap_or(0);
+                let speaker = extract_entity(&msg.fields, 0x80).unwrap_or(0);
+                let listener = extract_entity(&msg.fields, 0x88).unwrap_or(0);
+                let stimulus = msg
+                    .fields
+                    .get(&0x90)
+                    .and_then(|v| codec_u64(v).ok())
+                    .unwrap_or(0);
+                let line = msg
+                    .fields
+                    .get(&0x98)
+                    .and_then(|v| codec_u64(v).ok())
+                    .unwrap_or(0);
+                self.telemetry.voices.push(DecodedVoice {
+                    anchor,
+                    speaker,
+                    listener,
+                    stimulus,
+                    line,
+                });
+            }
+            20300 => self.telemetry.saw_load_20300 = true,
+            20302 => self.telemetry.saw_ownership_20302 = true,
+            other => self.telemetry.other_messages.push(other),
+        }
+    }
+}
+
+fn extract_entity(fields: &Fields, key: u32) -> Option<u32> {
+    match fields.get(&key) {
+        Some(Value::Struct(inner)) => inner
+            .get(&0)
+            .and_then(|v| codec_u64(v).ok())
+            .and_then(|id| u32::try_from(id).ok()),
+        Some(Value::Unsigned(id)) => u32::try_from(*id).ok(),
+        _ => None,
+    }
+}
+
+fn skip_projectile_launches(reader: &mut BitReader<'_>) -> usize {
+    fn escape(r: &mut BitReader<'_>, short: usize, long: usize) -> Option<()> {
+        if r.bit().ok()? {
+            let _ = r.bits(short).ok()?;
+        } else if r.bit().ok()? {
+            let _ = r.bits(long).ok()?;
+        } else {
+            let _ = r.bits(32).ok()?;
+        }
+        Some(())
+    }
+    if !reader.bit().unwrap_or(false) {
+        return 0;
+    }
+    let mut launched = 0usize;
+    let mut first = true;
+    while reader.bit().unwrap_or(false) {
+        if first {
+            if reader.var_b().is_err() {
+                break;
+            }
+            first = false;
+        } else {
+            let w = if !reader.bit().unwrap_or(true) {
+                4
+            } else if !reader.bit().unwrap_or(true) {
+                8
+            } else {
+                32
+            };
+            if reader.advance(w).is_err() {
+                break;
+            }
+        }
+        if escape(reader, 4, 8).is_none() {
+            break;
+        }
+        if reader.bits(2).is_err() {
+            break;
+        }
+        if reader.w_u16().is_err() || reader.w_u16().is_err() || reader.advance(6).is_err() {
+            break;
+        }
+        if !reader.bit().unwrap_or(true) && reader.w_u16().is_err() {
+            break;
+        }
+        if reader.w_u16().is_err() || reader.advance(96 + 32).is_err() {
+            break;
+        }
+        if reader.bit().unwrap_or(false) {
+            let Ok(count) = reader.w_u16() else { break };
+            if reader.bits(2).is_err() || escape(reader, 8, 16).is_none() {
+                break;
+            }
+            launched += usize::from(count);
+            for _ in 1..count {
+                if !reader.bit().unwrap_or(false) {
+                    let _ = reader.bit();
+                    if escape(reader, 4, 8).is_none() {
+                        return launched;
+                    }
+                }
+            }
+        }
+    }
+    launched
+}
+
+fn read_movement_summary(mv: &mut BitReader<'_>) -> Option<([f32; 3], u32)> {
+    fn signed_axis(r: &mut BitReader<'_>, width: usize) -> Option<i64> {
+        if !r.bit().ok()? {
+            return Some(0);
+        }
+        let kind = r.bits(3).ok()?;
+        if kind != 4 {
+            return None;
+        }
+        r.signed(width).ok()
+    }
+    fn delta(r: &mut BitReader<'_>, widths: &[usize]) -> Option<()> {
+        if !r.bit().ok()? {
+            return Some(());
+        }
+        let mut chosen = 32;
+        for &w in widths {
+            if r.bit().ok()? {
+                chosen = w;
+                break;
+            }
+        }
+        r.advance(chosen).ok()
+    }
+
+    if mv.bit().ok()? {
+        return None;
+    }
+    let mut flags = 0u32;
+    if mv.bit().ok()? {
+        for byte in 0..4 {
+            if mv.bit().ok()? {
+                flags |= (mv.bits(8).ok()? as u32) << (byte * 8);
+            }
+        }
+    }
+    if mv.bit().ok()? {
+        return None;
+    }
+    if mv.bit().ok()? {
+        let w = if mv.bit().ok()? {
+            4
+        } else if mv.bit().ok()? {
+            10
+        } else {
+            32
+        };
+        mv.bits(w).ok()?;
+    }
+
+    if mv.bit().ok()? {
+        return None;
+    }
+    let _pitch = signed_axis(mv, 16)?;
+    delta(mv, &[4, 10])?;
+    if mv.bit().ok()? {
+        return None;
+    }
+    delta(mv, &[8, 10, 24])?;
+    if mv.bit().ok()? {
+        let _ = mv.f32().ok()?;
+    }
+    let historical_input = mv.bit().ok()?;
+    if historical_input && mv.bit().ok()? {
+        if mv.bit().ok()? {
+            return None;
+        }
+        mv.advance(32).ok()?;
+    }
+    if mv.bit().ok()? {
+        if mv.bit().ok()? {
+            return None;
+        }
+        mv.advance(32).ok()?;
+    }
+    for _ in 0..2 {
+        if mv.bit().ok()? {
+            let _ = mv.signed(8).ok()?;
+        }
+    }
+    if historical_input {
+        for _ in 0..2 {
+            if mv.bit().ok()? {
+                let _ = mv.signed(8).ok()?;
+            }
+        }
+    }
+    let _yaw = signed_axis(mv, 16)?;
+    let _body_pitch = signed_axis(mv, 16)?;
+    if mv.bit().ok()? {
+        return None;
+    }
+    let x = (signed_axis(mv, MOVEMENT_AXIS_BITS)? as f64 / POSITION_UNITS) as f32;
+    let y = (signed_axis(mv, MOVEMENT_AXIS_BITS)? as f64 / POSITION_UNITS) as f32;
+    let z = (signed_axis(mv, MOVEMENT_AXIS_BITS)? as f64 / POSITION_UNITS) as f32;
+    Some(([x, y, z], flags))
+}
+
+fn read_byte_mask(r: &mut BitReader<'_>) -> Option<u64> {
+    let mask = r.bits(8).ok()? as u8;
+    let mut bytes = [0u8; 8];
+    for (i, slot) in bytes.iter_mut().enumerate() {
+        if (mask & (1 << i)) != 0 {
+            *slot = r.bits(8).ok()? as u8;
+        }
+    }
+    Some(u64::from_le_bytes(bytes))
+}
+
+pub fn aim_angles(from: [f32; 3], to: [f32; 3]) -> (u16, i16) {
+    let dx = f64::from(to[0] - from[0]);
+    let dy = f64::from(to[1] - (from[1] + 1.5));
+    let dz = f64::from(to[2] - from[2]);
+    let horiz = dx.hypot(dz).max(1e-6);
+    let yaw_rad = dx.atan2(dz);
+    let pitch_rad = (-dy).atan2(horiz);
+    let yaw = ((yaw_rad * 65536.0 / std::f64::consts::TAU).round() as i64).rem_euclid(65536) as u16;
+    let pitch = (pitch_rad * 65536.0 / std::f64::consts::TAU)
+        .round()
+        .clamp(-16384.0, 16384.0) as i16;
+    (yaw, pitch)
+}
