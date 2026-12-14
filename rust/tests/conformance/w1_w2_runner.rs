@@ -21,10 +21,10 @@ use crate::wire_client::{GameClient, LobbyClient};
 
 const BTN_PRIMARY: u16 = 0x0001;
 const BTN_SECONDARY: u16 = 0x0002;
-const BTN_ABILITY1: u16 = 0x0004;
-const BTN_ABILITY2: u16 = 0x0008;
-const BTN_ULTIMATE: u16 = 0x0010;
-const BTN_JUMP: u16 = 0x0020;
+const BTN_ABILITY1: u16 = 0x0008;
+const BTN_ABILITY2: u16 = 0x0010;
+const BTN_ULTIMATE: u16 = 0x0020;
+const BTN_JUMP: u16 = 0x0040;
 
 const CASSIDY_GUID: u64 = 0x02E0_0000_0000_0042;
 const ROADHOG_GUID: u64 = 0x02E0_0000_0000_0040;
@@ -56,6 +56,7 @@ struct ServerW1W2Data {
     move_vel: Option<[f64; 3]>,
     // W1-KB01-HSELECT-INSIDE
     hselect_in_spawn_swapped: bool,
+    hselect_in_spawn_toggle_opened: bool,
     hselect_in_spawn_chunks: usize,
     hselect_in_spawn_s2: String,
     hselect_in_spawn_note: String,
@@ -121,6 +122,7 @@ impl ServerW1W2Data {
             move_throttles: None,
             move_vel: None,
             hselect_in_spawn_swapped: false,
+            hselect_in_spawn_toggle_opened: false,
             hselect_in_spawn_chunks: 0,
             hselect_in_spawn_s2: String::new(),
             hselect_in_spawn_note: String::new(),
@@ -519,6 +521,7 @@ fn collect_server_data(
         let h_after = active_body_id(&h_client);
         let h_hp = active_body_hp(&h_client);
         data.hselect_in_spawn_swapped = h_after != Some(h_init) || h_hp.is_some_and(|h| h >= 590.0);
+        data.hselect_in_spawn_toggle_opened = s2_toggle_seq.contains(&true);
         data.hselect_in_spawn_chunks = chunks_after_open;
         let raw_dbg =
             crate::wire_client::format_script_chunks_debug(&h_client.telemetry.controller_scripts);
@@ -661,13 +664,13 @@ fn collect_server_data(
             }
         }
 
-        // 2b. KB-07 Outside spawn PICK_HERO via T8-PR-02 if walk didn't reach outside
+        // 2b. KB-07 Outside spawn PICK_HERO via T6-PR-01 if walk didn't reach outside
         if data.outside_pick_swapped.is_none() {
-            if let Ok(t8_out) = find_anchor(anchors, "T8-PR-02") {
+            if let Ok(t6_out) = find_anchor(anchors, "T6-PR-01") {
                 let script_path = tmp_dir.path().join("kb07_outside.lua");
                 let _ = fs::write(
                     &script_path,
-                    generate_oneshot_lua(t8_out.position, None, false),
+                    generate_oneshot_lua(t6_out.position, None, false),
                 );
                 if let Ok(srv2) = ManagedServer::spawn_with_options(
                     kind,
@@ -853,7 +856,7 @@ pub fn run_w1_w2_three_way() -> Result<PathBuf, String> {
     let servers = [&cur, &mem, &py];
 
     // Evaluate KB-01..KB-07 on Current Rust
-    let kb01_verdict = if !cur.hselect_in_spawn_swapped {
+    let kb01_verdict = if !cur.hselect_in_spawn_swapped || !cur.hselect_in_spawn_toggle_opened {
         VerdictV2::Fail
     } else {
         VerdictV2::Pass

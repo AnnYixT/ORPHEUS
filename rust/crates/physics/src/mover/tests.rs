@@ -2817,3 +2817,74 @@ fn grounded_lock_braking_and_yaw_lock_prevent_sliding_and_enforce_facing() {
         mover.pose().velocity
     );
 }
+
+#[test]
+fn surface_target_stays_under_low_overhang_when_stepping_under_ceiling() {
+    use orpheus_collision::{collision_index::SceneTriangle, contact_world::ContactWorld};
+
+    let category = 0x18;
+    let floor_tris = [
+        [[-5.0, 1.0, -5.0], [-5.0, 1.0, 10.0], [5.0, 1.0, -5.0]],
+        [[5.0, 1.0, -5.0], [-5.0, 1.0, 10.0], [5.0, 1.0, 10.0]],
+    ];
+    // Low ceiling covers z in [-5, 10]: underside at y = 2.9, top surface at y = 3.30.
+    let overhang_underside = [
+        [[-5.0, 2.9, -5.0], [5.0, 2.9, -5.0], [-5.0, 2.9, 10.0]],
+        [[5.0, 2.9, -5.0], [5.0, 2.9, 10.0], [-5.0, 2.9, 10.0]],
+    ];
+    let overhang_top = [
+        [[-5.0, 3.3, -5.0], [-5.0, 3.3, 10.0], [5.0, 3.3, -5.0]],
+        [[5.0, 3.3, -5.0], [-5.0, 3.3, 10.0], [5.0, 3.3, 10.0]],
+    ];
+    let mut tris = Vec::new();
+    for vertices in floor_tris
+        .into_iter()
+        .chain(overhang_underside)
+        .chain(overhang_top)
+    {
+        tris.push(SceneTriangle {
+            vertices,
+            mask: category,
+            surface: 0,
+        });
+    }
+    let rays = TriangleIndex::new(tris).unwrap();
+    let world = Arc::new(ContactWorld::new(Vec::new()).unwrap());
+    let mut mover = Mover::new(
+        MoverSettings::default(),
+        world,
+        [0.0, 1.0, 0.0],
+        0,
+        category,
+    )
+    .unwrap();
+    mover.set_surface_target_mode(Some(orpheus_statescript::script_init::SurfaceTargetMode {
+        min_y: -10.0,
+        stay_under_roof: true,
+        max_climb_height: 6.0,
+    }));
+    for frame in 1..=30 {
+        mover
+            .step(
+                &rays,
+                Command {
+                    frame,
+                    forward: 127,
+                    ..Command::default()
+                },
+                0.016,
+                |_, _| {},
+            )
+            .unwrap();
+        assert!(
+            mover.pose().position[1] <= 1.05,
+            "surface target snapped onto overhang top at frame {frame}: {:?}",
+            mover.pose().position
+        );
+    }
+    assert!(
+        mover.pose().position[2] > 1.5,
+        "{:?}",
+        mover.pose().position
+    );
+}

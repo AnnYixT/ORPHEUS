@@ -338,6 +338,12 @@ impl RoomScriptWorld<'_> {
                 filter,
             );
         }
+        if self.subject_comp().is_none() {
+            if angle < 359.999 || sight_origin.is_some() {
+                return None;
+            }
+            return self.placed_radius_targets(site, origin, offset, radius, visible);
+        }
         let sub = self.subject_comp()?;
         if site.entity != sub.entity
             || !radius.is_finite()

@@ -387,6 +387,18 @@ impl WorldDelivery {
                     self.assembly_confirmed = assembling;
                     return self.queue_controller(scene, tick, true, Some(hero.guid));
                 }
+                if !assembling
+                    && scene.hero_select_zoned()
+                    && self.body.is_some_and(|body| {
+                        scene
+                            .simulation()
+                            .player_body(body.id)
+                            .is_some_and(PlayerBodyState::alive)
+                            && !scene.player_in_spawn_room(body.id.entity)
+                    })
+                {
+                    return Ok(());
+                }
                 if assembling && scene.has_objective_presenter() {
                     self.assembly_choice = Some(hero.guid);
                     self.assembly_confirmed = true;

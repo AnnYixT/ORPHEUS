@@ -898,7 +898,11 @@ impl RoomScriptWorld<'_> {
             }
             wire
         } else {
-            return None;
+            let pub_sub = self.publication_subject()?;
+            if site.entity != pub_sub.wire {
+                return None;
+            }
+            pub_sub.wire
         };
         if source == 0 || target == 0 || source == target {
             return Some(false);
@@ -951,7 +955,11 @@ impl RoomScriptWorld<'_> {
         {
             return None;
         }
-        let own = self.subject_comp()?.entity;
+        let own = if let Some(sub) = self.subject_comp() {
+            sub.entity
+        } else {
+            self.publication_subject()?.wire
+        };
         if site.entity != own {
             return None;
         }

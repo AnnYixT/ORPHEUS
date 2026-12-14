@@ -12,13 +12,13 @@ use crate::wire_client::{GameClient, LobbyClient, TrackedEntity, aim_angles};
 
 const BTN_PRIMARY: u16 = 0x0001;
 const BTN_SECONDARY: u16 = 0x0002;
-const BTN_ABILITY1: u16 = 0x0004;
-const BTN_ABILITY2: u16 = 0x0008;
-const BTN_ULTIMATE: u16 = 0x0010;
-const BTN_JUMP: u16 = 0x0020;
-const BTN_CROUCH: u16 = 0x0040;
-const BTN_RELOAD: u16 = 0x0080;
-const BTN_MELEE: u16 = 0x0100;
+const BTN_ABILITY1: u16 = 0x0008;
+const BTN_ABILITY2: u16 = 0x0010;
+const BTN_ULTIMATE: u16 = 0x0020;
+const BTN_JUMP: u16 = 0x0040;
+const BTN_CROUCH: u16 = 0x0080;
+const BTN_RELOAD: u16 = 0x0400;
+const BTN_MELEE: u16 = 0x0800;
 
 const CASSIDY_GUID: u64 = 0x02E0_0000_0000_0042;
 const TRACER_GUID: u64 = 0x02E0_0000_0000_0003;

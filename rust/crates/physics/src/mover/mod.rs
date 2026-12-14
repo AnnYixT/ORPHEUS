@@ -1244,7 +1244,7 @@ impl Mover {
         let movement = self.body.move_capsule_against(displacement, dt, blockers)?;
         let actor_contact = movement.actor_contact;
         let [mut x, mut y, mut z] = clip_velocity(velocity, movement.planes).map(f64::from);
-        let tether_liftoff = grounded && limited.is_some() && y > 0.1;
+        let tether_liftoff = grounded && limited.is_some() && y > 0.5;
         if tether_liftoff {
             self.posture.flags |= u32::from(crate::mover_ground::NOT_GROUND);
             self.posture.air_ticks = self.posture.air_ticks.max(1);
