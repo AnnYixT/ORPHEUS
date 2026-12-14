@@ -19,6 +19,8 @@ mod runner;
 mod schema;
 #[path = "conformance/v2_cases.rs"]
 mod v2_cases;
+#[path = "conformance/w1_w2_runner.rs"]
+mod w1_w2_runner;
 #[path = "conformance/wire_client.rs"]
 mod wire_client;
 
@@ -1078,6 +1080,14 @@ fn generate_p3_v2_artifacts() {
     let corpora = schema::load_all_corpora().expect("conformance corpora should load");
     v2_cases::write_generated_hero_slot_cases_and_catalog(&corpora.tier1.heroes)
         .expect("P3 V2 artifacts should generate cleanly");
+}
+
+#[test]
+#[ignore = "requires 104319 runtime and target servers"]
+fn live_w1_w2_three_way_conformance() {
+    let path =
+        w1_w2_runner::run_w1_w2_three_way().expect("live W1+W2 3-way conformance suite failed");
+    eprintln!("[W1+W2] Report written to {}", path.display());
 }
 
 #[test]

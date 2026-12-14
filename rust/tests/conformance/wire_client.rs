@@ -700,6 +700,8 @@ impl GameClient {
         let forward = move_y > 0;
         if self.cmd_seq <= self.telemetry.server_tick {
             self.cmd_seq = self.telemetry.server_tick.saturating_add(1);
+        } else if self.cmd_seq > self.telemetry.server_tick.saturating_add(8) {
+            self.cmd_seq = self.telemetry.server_tick.saturating_add(2);
         }
         let first = self.cmd_seq;
         self.cmd_seq = self.cmd_seq.wrapping_add(1);
@@ -817,10 +819,11 @@ impl GameClient {
     }
 
     pub fn wait_until_spawned(&mut self, timeout: Duration) -> Result<u32, String> {
+        let _ = self.send_reliable_only();
         let deadline = Instant::now() + timeout;
         while Instant::now() < deadline {
-            let _ = self.send_frame_with_messages(0, 0, 0, 0, 0);
-            let _ = self.poll_once();
+            let _ = self.send_reliable_only();
+            let _ = self.poll_drain();
             if let Some(ctrl) = self.telemetry.local_controller {
                 if let Some(body) = self
                     .telemetry
@@ -829,6 +832,7 @@ impl GameClient {
                     .and_then(|e| e.possessed_body)
                 {
                     if body != 0 {
+                        self.cmd_seq = self.telemetry.server_tick.saturating_add(1);
                         return Ok(body);
                     }
                 }
@@ -836,6 +840,7 @@ impl GameClient {
                 for entity in self.telemetry.entities.values() {
                     if let Some(body) = entity.possessed_body {
                         if body != 0 {
+                            self.cmd_seq = self.telemetry.server_tick.saturating_add(1);
                             return Ok(body);
                         }
                     }
@@ -851,9 +856,11 @@ impl GameClient {
                     })
                     .map(|e| e.entity)
                 {
+                    self.cmd_seq = self.telemetry.server_tick.saturating_add(1);
                     return Ok(body);
                 }
             }
+            std::thread::sleep(Duration::from_millis(16));
         }
         Err("timed out waiting for player body spawn".to_owned())
     }
