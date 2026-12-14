@@ -437,6 +437,41 @@ pub struct RawScriptChunk {
     pub data: Vec<u8>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HighlightHeaderEvent {
+    pub tick: u32,
+    pub star_entity: u32,
+    pub target_entity: u32,
+    pub category: u32,
+    pub star_hero: u64,
+    pub start_tick: u32,
+    pub end_tick: u32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CommendationCardEvent {
+    pub tick: u32,
+    pub card_index: i64,
+    pub owner: u32,
+    pub hero: u64,
+    pub stat_guid: u64,
+    pub value: f32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct CardVoteUpdateEvent {
+    pub tick: u32,
+    pub card_index: u32,
+    pub votes: u32,
+    pub epic: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct NetworkFaultProfile {
+    pub drop_every_n: Option<u32>,
+    pub reorder_pairs: bool,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct WireTelemetry {
     pub server_tick: u32,
@@ -448,6 +483,9 @@ pub struct WireTelemetry {
     pub deaths: Vec<DecodedDeath>,
     pub eliminations: Vec<DecodedElim>,
     pub voices: Vec<DecodedVoice>,
+    pub highlight_headers: Vec<HighlightHeaderEvent>,
+    pub commendation_cards: Vec<CommendationCardEvent>,
+    pub card_vote_updates: Vec<CardVoteUpdateEvent>,
     pub entities: BTreeMap<u32, TrackedEntity>,
     pub created_count: usize,
     pub destroyed_count: usize,
@@ -463,6 +501,7 @@ pub struct WireTelemetry {
     pub record_raw_frames: bool,
     pub raw_world_frames: Vec<(u32, Vec<u8>)>,
     pub controller_scripts: Vec<RawScriptChunk>,
+    pub body_scripts: Vec<RawScriptChunk>,
 }
 
 impl WireTelemetry {
@@ -474,6 +513,9 @@ impl WireTelemetry {
         self.deaths.clear();
         self.eliminations.clear();
         self.voices.clear();
+        self.highlight_headers.clear();
+        self.commendation_cards.clear();
+        self.card_vote_updates.clear();
         self.created_count = 0;
         self.destroyed_count = 0;
         self.created_events.clear();
@@ -484,6 +526,7 @@ impl WireTelemetry {
         self.other_messages.clear();
         self.raw_world_frames.clear();
         self.controller_scripts.clear();
+        self.body_scripts.clear();
     }
 }
 
@@ -497,6 +540,9 @@ pub struct GameClient {
     queued_reliable: Vec<EncodedMessage>,
     queued_unreliable: Vec<EncodedMessage>,
     next_reliable_seq: u32,
+    fault_profile: Option<NetworkFaultProfile>,
+    fault_tx_counter: u32,
+    reorder_hold: Option<Vec<u8>>,
     pub cmd_seq: u32,
     pub telemetry: WireTelemetry,
 }
@@ -537,6 +583,9 @@ impl GameClient {
             queued_reliable: Vec::new(),
             queued_unreliable: Vec::new(),
             next_reliable_seq: 1,
+            fault_profile: None,
+            fault_tx_counter: 0,
+            reorder_hold: None,
             cmd_seq: 1,
             telemetry: WireTelemetry::default(),
         };
@@ -599,6 +648,27 @@ impl GameClient {
         Ok(client)
     }
 
+    pub fn set_fault_profile(
+        &mut self,
+        profile: Option<NetworkFaultProfile>,
+    ) -> Result<(), String> {
+        self.fault_profile = profile;
+        self.fault_tx_counter = 0;
+        if profile.is_none() {
+            self.flush_reordered()?;
+        }
+        Ok(())
+    }
+
+    pub fn flush_reordered(&mut self) -> Result<(), String> {
+        if let Some(held) = self.reorder_hold.take() {
+            self.socket
+                .send(&held)
+                .map_err(|e| format!("udp send held: {e}"))?;
+        }
+        Ok(())
+    }
+
     fn send_packet(&mut self, flags: u8, payload: Vec<u8>) -> Result<(), String> {
         let packet = Packet {
             conn: self.connection,
@@ -618,6 +688,27 @@ impl GameClient {
             .cipher
             .seal(&packet)
             .map_err(|e| format!("seal packet: {e}"))?;
+        if let Some(fault) = self.fault_profile {
+            self.fault_tx_counter = self.fault_tx_counter.wrapping_add(1);
+            if let Some(n) = fault.drop_every_n.filter(|&n| n > 0) {
+                if self.fault_tx_counter % n == 0 {
+                    return Ok(());
+                }
+            }
+            if fault.reorder_pairs {
+                if let Some(prev) = self.reorder_hold.take() {
+                    self.socket
+                        .send(&sealed)
+                        .map_err(|e| format!("udp send: {e}"))?;
+                    self.socket
+                        .send(&prev)
+                        .map_err(|e| format!("udp send reordered: {e}"))?;
+                } else {
+                    self.reorder_hold = Some(sealed);
+                }
+                return Ok(());
+            }
+        }
         self.socket
             .send(&sealed)
             .map_err(|e| format!("udp send: {e}"))?;
@@ -957,7 +1048,7 @@ pub fn apply_world_frame_payload(
             };
             let is_ctrl = telemetry.local_controller == Some(entity)
                 || ((entity & 0xFFFF_F0FF) == 0xA000_0000 && entity != 0);
-            if is_ctrl && width > 0 && width <= 65_536 {
+            if width > 0 && width <= 65_536 {
                 let mut sub = reader;
                 let mut bw = BitWriter::new();
                 let mut rem = width as usize;
@@ -972,14 +1063,19 @@ pub fn apply_world_frame_payload(
                         let _ = bw.bits(v, rem);
                     }
                 }
-                telemetry.controller_scripts.push(RawScriptChunk {
+                let raw_chunk = RawScriptChunk {
                     tick,
                     entity,
                     first,
                     span,
                     width: width as usize,
                     data: bw.into_bytes(),
-                });
+                };
+                if is_ctrl {
+                    telemetry.controller_scripts.push(raw_chunk);
+                } else {
+                    telemetry.body_scripts.push(raw_chunk);
+                }
             }
             if reader.advance(width as usize).is_err() {
                 break;
@@ -1270,6 +1366,77 @@ fn record_message(telemetry: &mut WireTelemetry, tick: u32, msg: &Message) {
                 fire,
                 assist,
             });
+        }
+        25011 => {
+            let star_entity = extract_entity(&msg.fields, 0x78).unwrap_or(0);
+            let target_entity = extract_entity(&msg.fields, 0x7c).unwrap_or(0);
+            let category = msg
+                .fields
+                .get(&0xa8)
+                .and_then(|v| codec_u64(v).ok())
+                .unwrap_or(0) as u32;
+            let star_hero = msg
+                .fields
+                .get(&0xb0)
+                .and_then(|v| codec_u64(v).ok())
+                .unwrap_or(0);
+            let start_tick = msg
+                .fields
+                .get(&0xb8)
+                .and_then(|v| codec_u64(v).ok())
+                .unwrap_or(0) as u32;
+            let end_tick = msg
+                .fields
+                .get(&0xe0)
+                .and_then(|v| codec_u64(v).ok())
+                .unwrap_or(0) as u32;
+            telemetry.highlight_headers.push(HighlightHeaderEvent {
+                tick,
+                star_entity,
+                target_entity,
+                category,
+                star_hero,
+                start_tick,
+                end_tick,
+            });
+        }
+        25012 => {
+            let card_index = msg
+                .fields
+                .get(&0x158)
+                .and_then(|v| match v {
+                    Value::Signed(n) => Some(*n),
+                    Value::Unsigned(n) => Some(*n as i64),
+                    _ => None,
+                })
+                .unwrap_or(0);
+            if let Some(Value::Struct(s)) = msg.fields.get(&0x78) {
+                let owner = s.get(&0x10).and_then(|v| codec_u64(v).ok()).unwrap_or(0) as u32;
+                let hero = s.get(&0x18).and_then(|v| codec_u64(v).ok()).unwrap_or(0);
+                let stat_guid = s.get(&0x20).and_then(|v| codec_u64(v).ok()).unwrap_or(0);
+                let val_bits = s.get(&0x38).and_then(|v| codec_u64(v).ok()).unwrap_or(0) as u32;
+                telemetry.commendation_cards.push(CommendationCardEvent {
+                    tick,
+                    card_index,
+                    owner,
+                    hero,
+                    stat_guid,
+                    value: f32::from_bits(val_bits),
+                });
+            }
+        }
+        25013 => {
+            if let Some(Value::Struct(s)) = msg.fields.get(&0x78) {
+                let card_index = s.get(&0x00).and_then(|v| codec_u64(v).ok()).unwrap_or(0) as u32;
+                let votes = s.get(&0x08).and_then(|v| codec_u64(v).ok()).unwrap_or(0) as u32;
+                let epic = matches!(msg.fields.get(&0xe0), Some(Value::Bool(true)));
+                telemetry.card_vote_updates.push(CardVoteUpdateEvent {
+                    tick,
+                    card_index,
+                    votes,
+                    epic,
+                });
+            }
         }
         27500 => {
             let speaker = extract_entity(&msg.fields, 0x78).unwrap_or(0);

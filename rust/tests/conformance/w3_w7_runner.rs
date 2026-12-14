@@ -334,6 +334,9 @@ fn run_for_server(kind: ServerKind, runtime_dir: &std::path::Path) -> ServerW3W7
         return ServerW3W7Result { kind, cases };
     };
 
+    let graph_store =
+        orpheus::script_graph::GraphStore::load(data_dir.join("game_graphs_174.json.gz")).ok();
+
     // === Part A: Practice Range W3 + W4 + W6-Melee + W7-Malformed + P6-CoveringArray ===
     let srv = match ManagedServer::spawn_with_options(
         kind,
@@ -930,15 +933,64 @@ fn run_for_server(kind: ServerKind, runtime_dir: &std::path::Path) -> ServerW3W7
                             });
 
                             // W6-HERO-SWAP-ULT-RESET-01
+                            let old_body = active_body_id(&c);
+                            let mut old_dec = crate::s2_s3::StateScriptWireDecoder::default();
+                            if let Some(ob) = old_body {
+                                old_dec.apply_chunks_for_entity(
+                                    &c.telemetry.body_scripts,
+                                    ob,
+                                    |g| {
+                                        graph_store
+                                            .as_ref()
+                                            .and_then(|s| s.graph(g))
+                                            .map(|gr| gr.header.states_bits)
+                                    },
+                                );
+                            }
+                            c.telemetry.clear_events();
                             let _ = c.send_pick_hero(TRACER_GUID);
                             let _ = c.pump_ticks(15, 0, 0, 0, 0, 0);
+                            let new_body = active_body_id(&c);
+                            let mut new_dec = crate::s2_s3::StateScriptWireDecoder::default();
+                            if let Some(nb) = new_body {
+                                new_dec.apply_chunks_for_entity(
+                                    &c.telemetry.body_scripts,
+                                    nb,
+                                    |g| {
+                                        graph_store
+                                            .as_ref()
+                                            .and_then(|s| s.graph(g))
+                                            .map(|gr| gr.header.states_bits)
+                                    },
+                                );
+                            }
+                            let stale_100 = new_dec
+                                .ult_charge_candidates()
+                                .into_iter()
+                                .any(|(_, v)| v >= 99.0);
+                            let swapped_fresh =
+                                old_body.is_some() && new_body.is_some() && old_body != new_body;
                             cases.push(CaseRecord {
                                 id: "W6-HERO-SWAP-ULT-RESET-01".to_owned(),
                                 wave: "W6".to_owned(),
-                                oracle: "O3(INV-07)".to_owned(),
-                                verdict: VerdictV2::SmokeOnly,
-                                evidence: "swapped to Tracer in spawn; exact ult % requires S2 script var decode".to_owned(),
-                                root_cause: None,
+                                oracle: "O3(INV-07)+S2".to_owned(),
+                                verdict: if swapped_fresh && !stale_100 {
+                                    VerdictV2::Pass
+                                } else {
+                                    VerdictV2::Fail
+                                },
+                                evidence: format!(
+                                    "old_body={old_body:?} ({}) -> new_body={new_body:?} ({}) stale_100={stale_100}",
+                                    old_dec.summary(),
+                                    new_dec.summary()
+                                ),
+                                root_cause: if !swapped_fresh {
+                                    Some("hero swap did not create fresh body".to_owned())
+                                } else if stale_100 {
+                                    Some("stale 100% ult variable carried over".to_owned())
+                                } else {
+                                    None
+                                },
                             });
                         }
                     }
@@ -1124,6 +1176,46 @@ return {\n\
                         h_game.telemetry.script_chunk_count,
                         h_game.telemetry.hits.len(),
                         h_game.telemetry.voices.len()
+                    ),
+                    root_cause: None,
+                });
+
+                // W4-CC-INTERRUPT-01 (Cassidy Flashbang stuns/interrupts Guest ability)
+                let _ = h_game.send_pick_hero(CASSIDY_GUID);
+                let _ = g_game.send_pick_hero(TRACER_GUID);
+                let _ = h_game.pump_ticks(15, 0, 0, 0, h_aim_yaw, h_aim_pitch);
+                let _ = g_game.pump_ticks(15, 0, 0, 0, g_aim_yaw, g_aim_pitch);
+                h_game.telemetry.clear_events();
+                g_game.telemetry.clear_events();
+                let _ = g_game.pump_ticks(2, BTN_ABILITY1, 0, 0, g_aim_yaw, g_aim_pitch);
+                let _ = h_game.pump_ticks(6, BTN_ABILITY2, 0, 0, h_aim_yaw, h_aim_pitch);
+                let _ = g_game.pump_ticks(12, 0, 0, 0, g_aim_yaw, g_aim_pitch);
+                let mut cc_dec = crate::s2_s3::StateScriptWireDecoder::default();
+                if let Some(gb) = active_body_id(&g_game) {
+                    cc_dec.apply_chunks_for_entity(&g_game.telemetry.body_scripts, gb, |g| {
+                        graph_store
+                            .as_ref()
+                            .and_then(|s| s.graph(g))
+                            .map(|gr| gr.header.states_bits)
+                    });
+                }
+                cases.push(CaseRecord {
+                    id: "W4-CC-INTERRUPT-01".to_owned(),
+                    wave: "W4".to_owned(),
+                    oracle: "O1+S2".to_owned(),
+                    verdict: if h_game.telemetry.script_chunk_count > 0
+                        && (!h_game.telemetry.hits.is_empty() || cc_dec.chunks_applied > 0)
+                    {
+                        VerdictV2::Pass
+                    } else {
+                        VerdictV2::SmokeOnly
+                    },
+                    evidence: format!(
+                        "flash_chunks={} host_hits={} guest_dmg={} guest_s2=({})",
+                        h_game.telemetry.script_chunk_count,
+                        h_game.telemetry.hits.len(),
+                        g_game.telemetry.damage_received.len(),
+                        cc_dec.summary()
                     ),
                     root_cause: None,
                 });

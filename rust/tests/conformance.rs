@@ -15,8 +15,12 @@ mod probes;
 mod report;
 #[path = "conformance/runner.rs"]
 mod runner;
+#[path = "conformance/s2_s3.rs"]
+mod s2_s3;
 #[path = "conformance/schema.rs"]
 mod schema;
+#[path = "conformance/stage_c_runner.rs"]
+mod stage_c_runner;
 #[path = "conformance/v2_cases.rs"]
 mod v2_cases;
 #[path = "conformance/w1_w2_runner.rs"]
@@ -101,6 +105,61 @@ fn combat_roundtrip_schemas() -> Schemas {
                     {"type":14,"off":132,"count":0,"array":false,"fields":[{"type":6,"off":0,"count":0,"array":false}]},
                     {"type":1,"off":136,"count":0,"array":false},
                     {"type":0,"off":137,"count":0,"array":false}
+                ],
+                "25011": [
+                    {"type":14,"off":120,"size":4,"count":0,"array":false,"fields":[{"type":6,"off":0,"size":4,"count":0,"array":false}]},
+                    {"type":14,"off":124,"size":4,"count":0,"array":false,"fields":[{"type":6,"off":0,"size":4,"count":0,"array":false}]},
+                    {"type":12,"off":128,"size":40,"count":0,"array":false},
+                    {"type":6,"off":168,"size":4,"count":0,"array":false},
+                    {"type":8,"off":176,"size":8,"count":0,"array":false},
+                    {"type":8,"off":184,"size":8,"count":0,"array":false},
+                    {"type":14,"off":192,"size":4,"count":-1,"array":true,"fields":[{"type":6,"off":0,"size":4,"count":0,"array":false}]},
+                    {"type":7,"off":216,"size":4,"count":0,"array":false},
+                    {"type":14,"off":220,"size":4,"count":0,"array":false,"fields":[{"type":6,"off":0,"size":4,"count":0,"array":false}]},
+                    {"type":8,"off":224,"size":8,"count":0,"array":false}
+                ],
+                "25012": [
+                    {"type":14,"off":120,"size":224,"count":0,"array":false,"fields":[
+                        {"type":14,"off":0,"size":16,"count":0,"array":false,"fields":[{"type":8,"off":0,"size":8,"count":2,"array":false}]},
+                        {"type":8,"off":16,"size":8,"count":0,"array":false},
+                        {"type":8,"off":24,"size":8,"count":0,"array":false},
+                        {"type":8,"off":32,"size":8,"count":0,"array":false},
+                        {"type":8,"off":40,"size":8,"count":0,"array":false},
+                        {"type":8,"off":48,"size":8,"count":0,"array":false},
+                        {"type":8,"off":56,"size":8,"count":0,"array":false},
+                        {"type":8,"off":64,"size":8,"count":0,"array":false},
+                        {"type":8,"off":72,"size":8,"count":0,"array":false},
+                        {"type":14,"off":80,"size":12,"count":0,"array":false,"fields":[{"type":10,"off":0,"size":4,"count":0,"array":false},{"type":10,"off":4,"size":4,"count":0,"array":false},{"type":10,"off":8,"size":4,"count":0,"array":false}]},
+                        {"type":14,"off":92,"size":12,"count":0,"array":false,"fields":[{"type":10,"off":0,"size":4,"count":0,"array":false},{"type":10,"off":4,"size":4,"count":0,"array":false},{"type":10,"off":8,"size":4,"count":0,"array":false}]},
+                        {"type":14,"off":104,"size":12,"count":0,"array":false,"fields":[{"type":10,"off":0,"size":4,"count":0,"array":false},{"type":10,"off":4,"size":4,"count":0,"array":false},{"type":10,"off":8,"size":4,"count":0,"array":false}]},
+                        {"type":14,"off":116,"size":4,"count":0,"array":false,"fields":[{"type":6,"off":0,"size":4,"count":0,"array":false}]},
+                        {"type":14,"off":120,"size":4,"count":0,"array":false,"fields":[{"type":6,"off":0,"size":4,"count":0,"array":false}]},
+                        {"type":10,"off":124,"size":4,"count":0,"array":false},
+                        {"type":10,"off":128,"size":4,"count":0,"array":false},
+                        {"type":7,"off":132,"size":4,"count":0,"array":false},
+                        {"type":7,"off":136,"size":4,"count":0,"array":false},
+                        {"type":0,"off":140,"size":1,"count":0,"array":false},
+                        {"type":0,"off":141,"size":1,"count":0,"array":false},
+                        {"type":0,"off":142,"size":1,"count":0,"array":false},
+                        {"type":12,"off":144,"size":40,"count":0,"array":false},
+                        {"type":12,"off":184,"size":40,"count":0,"array":false}
+                    ]},
+                    {"type":7,"off":344,"size":4,"count":0,"array":false},
+                    {"type":0,"off":348,"size":1,"count":0,"array":false}
+                ],
+                "25013": [
+                    {"type":14,"off":120,"size":104,"count":0,"array":false,"fields":[
+                        {"type":8,"off":0,"size":8,"count":0,"array":false},
+                        {"type":6,"off":8,"size":4,"count":0,"array":false},
+                        {"type":6,"off":12,"size":4,"count":0,"array":false},
+                        {"type":6,"off":16,"size":4,"count":0,"array":false},
+                        {"type":6,"off":24,"size":4,"count":-1,"array":true},
+                        {"type":6,"off":48,"size":4,"count":-1,"array":true},
+                        {"type":6,"off":72,"size":4,"count":-1,"array":true},
+                        {"type":7,"off":96,"size":4,"count":0,"array":false}
+                    ]},
+                    {"type":0,"off":224,"size":1,"count":0,"array":false},
+                    {"type":10,"off":228,"size":4,"count":0,"array":false}
                 ]
             },
             "82A2F991": {
@@ -1150,6 +1209,144 @@ fn s2_controller_select_open_roundtrip_if_runtime_present() {
 }
 
 #[test]
+fn p0_roundtrip_post_match_25011_25012_25013_notices() {
+    let schemas = combat_roundtrip_schemas();
+    let notices = [
+        CombatNotice::HighlightHeader {
+            star_entity: 0xa000_0101,
+            target_entity: 0xa000_0201,
+            category: 3,
+            star_hero: 0x02E0_0000_0000_0042,
+            start_tick: 1200,
+            end_tick: 1560,
+        },
+        CombatNotice::CommendationCardNotice {
+            card_index: 2,
+            owner: 0xa000_0101,
+            hero: 0x02E0_0000_0000_0042,
+            stat_guid: 0x0580_0000_0000_0123,
+            value: 42.5,
+        },
+        CombatNotice::CardVoteUpdate {
+            card_index: 2,
+            votes: 5,
+            epic: true,
+        },
+    ];
+    let encoded: Vec<(u32, _)> = notices
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (i as u32, n.encode(&schemas).expect("encode post-match")))
+        .collect();
+    let payload = frame(900, 899, &encoded, &[], &[]).expect("frame");
+    let mut telemetry = WireTelemetry::default();
+    apply_world_frame_payload(&mut telemetry, &schemas, &payload)
+        .expect("apply_world_frame_payload");
+
+    assert_eq!(telemetry.highlight_headers.len(), 1);
+    assert_eq!(telemetry.highlight_headers[0].star_entity, 0xa000_0101);
+    assert_eq!(telemetry.highlight_headers[0].target_entity, 0xa000_0201);
+    assert_eq!(telemetry.highlight_headers[0].category, 3);
+    assert_eq!(
+        telemetry.highlight_headers[0].star_hero,
+        0x02E0_0000_0000_0042
+    );
+    assert_eq!(telemetry.highlight_headers[0].start_tick, 1200);
+    assert_eq!(telemetry.highlight_headers[0].end_tick, 1560);
+
+    assert_eq!(telemetry.commendation_cards.len(), 1);
+    assert_eq!(telemetry.commendation_cards[0].card_index, 2);
+    assert_eq!(telemetry.commendation_cards[0].owner, 0xa000_0101);
+    assert_eq!(telemetry.commendation_cards[0].hero, 0x02E0_0000_0000_0042);
+    assert!((telemetry.commendation_cards[0].value - 42.5).abs() < 1e-4);
+
+    assert_eq!(telemetry.card_vote_updates.len(), 1);
+    assert_eq!(telemetry.card_vote_updates[0].card_index, 2);
+    assert_eq!(telemetry.card_vote_updates[0].votes, 5);
+    assert!(telemetry.card_vote_updates[0].epic);
+}
+
+#[test]
+fn s2_generic_statescript_variable_decoder_roundtrip() {
+    let mut bw = orpheus::bits::BitWriter::new();
+    bw.bit(false); // bit0 = false
+    bw.bit(false); // observer frame (owner = false)
+    // instance 1 -> graph 0x0B27
+    bw.w_u16(1);
+    bw.bits(0x0B27, 16).unwrap();
+    bw.bits(0, 2).unwrap();
+    bw.bit(false); // no parent
+    bw.bit(false); // no refs
+    bw.w_u16(0); // end instances
+    bw.bit(true); // has_vars = true
+    // var 100 = Float(100.0) (ult charge %)
+    bw.w_var(100);
+    bw.bits(8, 4).unwrap();
+    bw.bits(u64::from(100.0_f32.to_bits()), 32).unwrap();
+    bw.bit(false); // resolved
+    // var 101 = Float(8.0) (cooldown)
+    bw.w_var(101);
+    bw.bits(8, 4).unwrap();
+    bw.bits(u64::from(8.0_f32.to_bits()), 32).unwrap();
+    bw.bit(false);
+    // var 102 = Bool(true) (CC status)
+    bw.w_var(102);
+    bw.bits(0, 4).unwrap();
+    bw.bit(true);
+    bw.bit(false);
+    bw.w_var(0); // end vars
+
+    let chunk = wire_client::RawScriptChunk {
+        tick: 55,
+        entity: 0xa000_0101,
+        first: 0,
+        span: 0,
+        width: bw.bit_len(),
+        data: bw.into_bytes(),
+    };
+    let mut dec = s2_s3::StateScriptWireDecoder::default();
+    dec.apply_chunk(&chunk, |_| Some(6))
+        .expect("decode synthetic statescript chunk");
+    assert!(dec.has_graph(0x0B27));
+    assert_eq!(dec.float_var(100), Some(100.0));
+    assert_eq!(dec.float_var(101), Some(8.0));
+    assert_eq!(dec.bool_var(102), Some(true));
+    assert_eq!(dec.ult_charge_candidates().len(), 2);
+}
+
+#[test]
+fn o5_static_table_fixture_is_valid() {
+    let path = s2_s3::default_o5_static_table_path();
+    let table = s2_s3::load_o5_static_table(&path).expect("load o5_static_table.json");
+    assert_eq!(table.schema_version, 1);
+    assert!(table.total_graphs > 500, "graphs={}", table.total_graphs);
+    assert!(table.total_states > 10_000, "states={}", table.total_states);
+    assert!(table.cooldown_nodes > 0);
+    assert!(table.modify_health_nodes > 0);
+    assert!(table.cc_status_nodes > 0);
+}
+
+#[test]
+#[ignore = "requires 104319 runtime to extract O5 static table"]
+fn generate_s3_o5_static_table() {
+    let runtime_dir = adapters::default_runtime_dir();
+    let table = s2_s3::extract_o5_static_table(&runtime_dir).expect("extract O5 static table");
+    let path = s2_s3::default_o5_static_table_path();
+    s2_s3::save_o5_static_table(&table, &path).expect("save o5_static_table.json");
+    eprintln!(
+        "Saved O5 table to {}: graphs={} states={} nodes={} cooldown={} modify_health={} cc={} surface_target={}",
+        path.display(),
+        table.total_graphs,
+        table.total_states,
+        table.total_nodes,
+        table.cooldown_nodes,
+        table.modify_health_nodes,
+        table.cc_status_nodes,
+        table.surface_target_nodes
+    );
+}
+
+#[test]
 #[ignore = "requires 104319 runtime and target servers"]
 fn live_w1_w2_three_way_conformance() {
     let path =
@@ -1163,6 +1360,14 @@ fn live_w3_w7_and_p6_three_way_conformance() {
     let path = w3_w7_runner::run_w3_w7_and_p6_three_way()
         .expect("live W3-W7 + P6 3-way conformance suite failed");
     eprintln!("[W3-W7+P6] Master report written to {}", path.display());
+}
+
+#[test]
+#[ignore = "requires 104319 runtime and Current Rust playtest server"]
+fn live_stage_c_breadth_and_stress() {
+    let path = stage_c_runner::run_stage_c_breadth_and_stress()
+        .expect("live Stage C breadth and stress suite failed");
+    eprintln!("[Stage C] Report written to {}", path.display());
 }
 
 #[test]
