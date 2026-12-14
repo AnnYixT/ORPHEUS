@@ -39,7 +39,16 @@ pub struct ServerEndpoints {
     pub kind: ServerKind,
     pub lobby_addr: SocketAddrV4,
     pub game_port: u16,
+    pub debug_addr: Option<SocketAddrV4>,
+    pub dashboard_addr: Option<SocketAddrV4>,
     pub runtime_dir: PathBuf,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct SpawnOptions {
+    pub mod_script: Option<PathBuf>,
+    pub seed: Option<u64>,
+    pub enable_lockstep: bool,
 }
 
 pub struct ManagedServer {
@@ -51,6 +60,14 @@ pub struct ManagedServer {
 
 impl ManagedServer {
     pub fn spawn(kind: ServerKind, runtime_dir: &Path) -> Result<Self, String> {
+        Self::spawn_with_options(kind, runtime_dir, &SpawnOptions::default())
+    }
+
+    pub fn spawn_with_options(
+        kind: ServerKind,
+        runtime_dir: &Path,
+        opts: &SpawnOptions,
+    ) -> Result<Self, String> {
         let data_dir = TempDir::new().map_err(|e| format!("tempdir: {e}"))?;
         let lobby_port = free_tcp_port()?;
         let game_port = free_udp_port()?;
@@ -58,12 +75,25 @@ impl ManagedServer {
         let rpc1_port = free_tcp_port()?;
         let rpc2_port = free_tcp_port()?;
         let stall_port = free_tcp_port()?;
+        let debug_port = free_tcp_port()?;
+        let dashboard_port = free_tcp_port()?;
+
+        let mut debug_addr = None;
+        let mut dashboard_addr = None;
 
         let mut cmd = match kind {
-            ServerKind::CurrentRust => {
-                let exe = current_rust_exe();
+            ServerKind::CurrentRust | ServerKind::MemcpyRust => {
+                let exe = if kind == ServerKind::CurrentRust {
+                    current_rust_exe()
+                } else {
+                    memcpy_rust_exe()
+                };
                 if !exe.is_file() {
-                    return Err(format!("missing current rust binary at {}", exe.display()));
+                    return Err(format!(
+                        "missing {} binary at {}",
+                        kind.display_name(),
+                        exe.display()
+                    ));
                 }
                 let mut c = Command::new(&exe);
                 c.args(["serve", "--runtime"])
@@ -84,32 +114,17 @@ impl ManagedServer {
                         "--stall-port",
                         &stall_port.to_string(),
                     ]);
-                c
-            }
-            ServerKind::MemcpyRust => {
-                let exe = memcpy_rust_exe();
-                if !exe.is_file() {
-                    return Err(format!("missing memcpy rust binary at {}", exe.display()));
+                if opts.enable_lockstep {
+                    c.args(["--debug-port", &debug_port.to_string(), "--debug-control"]);
+                    debug_addr = Some(
+                        format!("127.0.0.1:{debug_port}")
+                            .parse()
+                            .map_err(|e| format!("debug addr: {e}"))?,
+                    );
                 }
-                let mut c = Command::new(&exe);
-                c.args(["serve", "--runtime"])
-                    .arg(runtime_dir)
-                    .arg("--data-dir")
-                    .arg(data_dir.path())
-                    .args([
-                        "--host",
-                        "127.0.0.1",
-                        "--lobby-port",
-                        &lobby_port.to_string(),
-                        "--game-port",
-                        &game_port.to_string(),
-                        "--rpc-port",
-                        &rpc1_port.to_string(),
-                        "--second-rpc-port",
-                        &rpc2_port.to_string(),
-                        "--stall-port",
-                        &stall_port.to_string(),
-                    ]);
+                if let Some(script) = &opts.mod_script {
+                    c.arg("--mod-script").arg(script);
+                }
                 c
             }
             ServerKind::PythonZxym => {
@@ -126,25 +141,51 @@ impl ManagedServer {
                 c.current_dir(&root)
                     .env("ORPHEUS_RUNTIME_DIR", runtime_dir)
                     .env("PYTHONUNBUFFERED", "1")
-                    .args([
-                        "-m",
-                        "ow174",
-                        "--mode",
-                        "retail",
-                        "--no-launch",
-                        "--host",
-                        "127.0.0.1",
-                        "--port",
-                        &lobby_port.to_string(),
-                        "--bnet-port",
-                        &bnet_port.to_string(),
-                        "--dashboard-port",
-                        "0",
-                        "--game-port",
-                        &game_port.to_string(),
-                        "--data-dir",
-                    ])
-                    .arg(data_dir.path());
+                    .env("PYTHONPATH", &root);
+                if opts.enable_lockstep {
+                    let wrapper = zxym_lockstep_wrapper();
+                    if !wrapper.is_file() {
+                        return Err(format!(
+                            "missing python lockstep wrapper {}",
+                            wrapper.display()
+                        ));
+                    }
+                    c.arg(&wrapper);
+                    c.env("ORPHEUS_PY_CONTROL_PORT", debug_port.to_string());
+                    c.env("ORPHEUS_PY_START_PAUSED", "1");
+                    if let Some(seed) = opts.seed {
+                        c.env("ORPHEUS_PY_SEED", seed.to_string());
+                    }
+                    debug_addr = Some(
+                        format!("127.0.0.1:{debug_port}")
+                            .parse()
+                            .map_err(|e| format!("py control addr: {e}"))?,
+                    );
+                } else {
+                    c.args(["-m", "ow174"]);
+                }
+                dashboard_addr = Some(
+                    format!("127.0.0.1:{dashboard_port}")
+                        .parse()
+                        .map_err(|e| format!("dashboard addr: {e}"))?,
+                );
+                c.args([
+                    "--mode",
+                    "retail",
+                    "--no-launch",
+                    "--host",
+                    "127.0.0.1",
+                    "--port",
+                    &lobby_port.to_string(),
+                    "--bnet-port",
+                    &bnet_port.to_string(),
+                    "--dashboard-port",
+                    &dashboard_port.to_string(),
+                    "--game-port",
+                    &game_port.to_string(),
+                    "--data-dir",
+                ])
+                .arg(data_dir.path());
                 c
             }
         };
@@ -166,12 +207,20 @@ impl ManagedServer {
             .parse()
             .map_err(|e| format!("addr: {e}"))?;
         wait_for_tcp(lobby_addr, &mut child, &logs, Duration::from_secs(20))?;
+        if let Some(d_addr) = debug_addr {
+            wait_for_tcp(d_addr, &mut child, &logs, Duration::from_secs(10))?;
+        }
+        if let Some(dash) = dashboard_addr {
+            wait_for_tcp(dash, &mut child, &logs, Duration::from_secs(10))?;
+        }
 
         Ok(Self {
             endpoints: ServerEndpoints {
                 kind,
                 lobby_addr,
                 game_port,
+                debug_addr,
+                dashboard_addr,
                 runtime_dir: runtime_dir.to_path_buf(),
             },
             child,
@@ -294,5 +343,14 @@ pub fn zxym_root() -> PathBuf {
     }
     PathBuf::from(
         r"C:\Users\dongl\.gemini\antigravity\brain\e45f5f04-724e-40e6-8070-9f3acfb3359b\scratch\zxym\ZXYM12.11",
+    )
+}
+
+pub fn zxym_lockstep_wrapper() -> PathBuf {
+    if let Some(p) = std::env::var_os("ORPHEUS_PY_WRAPPER") {
+        return PathBuf::from(p);
+    }
+    PathBuf::from(
+        r"C:\Users\dongl\.gemini\antigravity\brain\e45f5f04-724e-40e6-8070-9f3acfb3359b\scratch\zxym\zxym_lockstep_wrapper.py",
     )
 }

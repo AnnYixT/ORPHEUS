@@ -43,7 +43,7 @@ const GROUPS: [u32; 7] = [
 ];
 const ROOM_JOINED: u32 = 53000;
 const ROOM_ROSTER: u32 = 53002;
-const START_ACTION: u64 = 0x0240_0000_0000_0000;
+const START_ACTION: u64 = 1;
 
 pub struct LobbyClient {
     stream: TcpStream,
@@ -449,6 +449,9 @@ pub struct WireTelemetry {
     pub other_messages: Vec<u32>,
     pub saw_load_20300: bool,
     pub saw_ownership_20302: bool,
+    pub local_controller: Option<u32>,
+    pub record_raw_frames: bool,
+    pub raw_world_frames: Vec<(u32, Vec<u8>)>,
 }
 
 impl WireTelemetry {
@@ -468,6 +471,7 @@ impl WireTelemetry {
         self.projectile_launch_count = 0;
         self.projectile_release_count = 0;
         self.other_messages.clear();
+        self.raw_world_frames.clear();
     }
 }
 
@@ -491,6 +495,18 @@ impl GameClient {
         handoff: &Handoff,
         schemas: Arc<Schemas>,
     ) -> Result<Self, String> {
+        Self::connect_with_step(addr, handoff, schemas, || Ok(()))
+    }
+
+    pub fn connect_with_step<F>(
+        addr: SocketAddr,
+        handoff: &Handoff,
+        schemas: Arc<Schemas>,
+        mut step_fn: F,
+    ) -> Result<Self, String>
+    where
+        F: FnMut() -> Result<(), String>,
+    {
         let socket = UdpSocket::bind("127.0.0.1:0").map_err(|e| format!("udp bind: {e}"))?;
         socket
             .connect(addr)
@@ -534,7 +550,10 @@ impl GameClient {
                 }
                 Err(e)
                     if e.kind() == std::io::ErrorKind::WouldBlock
-                        || e.kind() == std::io::ErrorKind::TimedOut => {}
+                        || e.kind() == std::io::ErrorKind::TimedOut =>
+                {
+                    step_fn()?;
+                }
                 Err(e) => return Err(format!("recv SYN|ACK: {e}")),
             }
         }
@@ -545,6 +564,7 @@ impl GameClient {
             if Instant::now() >= load_deadline {
                 return Err("timed out waiting for 20300 load message".to_owned());
             }
+            step_fn()?;
             let _ = client.poll_once();
         }
         let loaded = game_messages::encode(&client.schemas, 21602, &Fields::new())
@@ -557,6 +577,7 @@ impl GameClient {
         // Wait for 20302 (ownership) and initial world baseline
         let base_deadline = Instant::now() + Duration::from_secs(5);
         while Instant::now() < base_deadline {
+            step_fn()?;
             let _ = client.poll_once();
             if client.telemetry.saw_ownership_20302 && !client.telemetry.entities.is_empty() {
                 break;
@@ -601,10 +622,14 @@ impl GameClient {
     pub fn send_game_msg(&mut self, guid: u64, parameters: Vec<u8>) -> Result<(), String> {
         let controller = self
             .telemetry
-            .entities
-            .keys()
-            .copied()
-            .find(|&e| (e & 0xFFFF_F0FF) == 0xA000_0000 && e != 0)
+            .local_controller
+            .or_else(|| {
+                self.telemetry
+                    .entities
+                    .keys()
+                    .copied()
+                    .find(|&e| (e & 0xFFFF_F0FF) == 0xA000_0000 && e != 0)
+            })
             .unwrap_or(orpheus::world::player_entity(0));
         self.queue_game_message(
             CLIENT_GAME_MESSAGE,
@@ -796,21 +821,38 @@ impl GameClient {
         while Instant::now() < deadline {
             let _ = self.send_frame_with_messages(0, 0, 0, 0, 0);
             let _ = self.poll_once();
-            for entity in self.telemetry.entities.values() {
-                if let Some(body) = entity.possessed_body {
+            if let Some(ctrl) = self.telemetry.local_controller {
+                if let Some(body) = self
+                    .telemetry
+                    .entities
+                    .get(&ctrl)
+                    .and_then(|e| e.possessed_body)
+                {
                     if body != 0 {
                         return Ok(body);
                     }
                 }
-            }
-            if let Some(body) = self
-                .telemetry
-                .entities
-                .values()
-                .find(|e| (e.entity & 0xF000_0000) == 0xA000_0000 && e.pos.is_some())
-                .map(|e| e.entity)
-            {
-                return Ok(body);
+            } else {
+                for entity in self.telemetry.entities.values() {
+                    if let Some(body) = entity.possessed_body {
+                        if body != 0 {
+                            return Ok(body);
+                        }
+                    }
+                }
+                if let Some(body) = self
+                    .telemetry
+                    .entities
+                    .values()
+                    .find(|e| {
+                        (e.entity & 0xFFFF_FF00) == 0xA000_0100
+                            && (e.entity & 0xFF) != 0
+                            && e.pos.is_some()
+                    })
+                    .map(|e| e.entity)
+                {
+                    return Ok(body);
+                }
             }
         }
         Err("timed out waiting for player body spawn".to_owned())
@@ -834,6 +876,14 @@ pub fn apply_world_frame_payload(
     let tick = reader.var_a().map_err(|e| format!("frame tick: {e}"))?;
     telemetry.server_tick = tick;
     telemetry.frames_received += 1;
+    if telemetry.record_raw_frames
+        && telemetry
+            .raw_world_frames
+            .last()
+            .is_none_or(|&(last_tick, _)| last_tick != tick)
+    {
+        telemetry.raw_world_frames.push((tick, payload.to_vec()));
+    }
 
     let channel =
         game_messages::read_channel(&mut reader, schemas).map_err(|e| format!("channel: {e}"))?;
@@ -1199,7 +1249,12 @@ fn record_message(telemetry: &mut WireTelemetry, tick: u32, msg: &Message) {
             });
         }
         20300 => telemetry.saw_load_20300 = true,
-        20302 => telemetry.saw_ownership_20302 = true,
+        20302 => {
+            telemetry.saw_ownership_20302 = true;
+            if let Some(ctrl) = extract_entity(&msg.fields, 0x78) {
+                telemetry.local_controller = Some(ctrl);
+            }
+        }
         other => telemetry.other_messages.push(other),
     }
 }

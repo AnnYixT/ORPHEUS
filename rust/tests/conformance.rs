@@ -3,6 +3,8 @@
 
 #[path = "conformance/adapters.rs"]
 mod adapters;
+#[path = "conformance/control.rs"]
+mod control;
 #[path = "conformance/oracle.rs"]
 mod oracle;
 #[path = "conformance/probes.rs"]
@@ -674,6 +676,341 @@ fn v2_oracle_mutation_tests_catch_all_five_tamperings() {
     let m5_deflect =
         eval_inv09_team_consistency(&[(0, team_0_filter), (1, team_0_filter)], 0, Some(false));
     assert_eq!(m5_deflect.verdict, VerdictV2::Fail);
+}
+
+#[test]
+fn p1_control_plane_helpers_and_frame_tape_diff() {
+    let hex = control::format_room_hex([0x0000_0000_0000_0005, 0x0000_0000_0000_0008]);
+    assert_eq!(hex, "00000000000000050000000000000008");
+
+    let lua = control::generate_lua_assembly_script(&[
+        control::LuaAssemblyAction::Teleport {
+            x: 12.0,
+            y: 2.0,
+            z: -4.0,
+        },
+        control::LuaAssemblyAction::SetUltCharge { percent: 100.0 },
+        control::LuaAssemblyAction::ResetCooldowns,
+    ]);
+    assert!(lua.contains("abi = 2"));
+    assert!(lua.contains("on_tick = function(ctx, dt)"));
+    assert!(lua.contains("\"teleport\""));
+    assert!(lua.contains("\"set_ult_charge\""));
+    assert!(lua.contains("\"reset_cooldowns\""));
+
+    let a = vec![(100, vec![1, 2, 3]), (101, vec![4, 5, 6])];
+    let b = a.clone();
+    let eq = control::compare_frame_tapes(&a, &b);
+    assert!(eq.bit_exact);
+    assert_eq!(eq.compared_frames, 2);
+
+    let mut c = a.clone();
+    c[1].1[2] = 9;
+    let ne = control::compare_frame_tapes(&a, &c);
+    assert!(!ne.bit_exact);
+    assert!(ne.first_mismatch.unwrap().contains("byte 2"));
+}
+
+#[test]
+#[ignore = "requires 104319 runtime and target servers"]
+fn live_p1_control_plane_verification() {
+    use std::net::SocketAddr;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use adapters::{ManagedServer, ServerKind, SpawnOptions, default_runtime_dir};
+    use control::{
+        LockstepClient, LuaAssemblyAction, compare_frame_tapes, format_room_hex,
+        generate_lua_assembly_script, python_dashboard_start_two_player_room,
+        step_client_locked_tick,
+    };
+    use orpheus_wire::jam_codec::Schemas;
+    use wire_client::{GameClient, LobbyClient};
+
+    let runtime_dir = default_runtime_dir();
+    let data = runtime_dir.join("data");
+    let lobby_schemas =
+        Arc::new(Schemas::load(data.join("schemas_174.json")).expect("lobby schemas"));
+    let game_schemas =
+        Arc::new(Schemas::load(data.join("game_schemas_174.json")).expect("game schemas"));
+
+    const CASSIDY: u64 = 0x02E0_0000_0000_0042;
+    const TRACER: u64 = 0x02E0_0000_0000_0003;
+
+    let mut report = String::from("# Stage P1 Control Plane Live Verification\n\n");
+    report.push_str(
+        "| Server | 2P Custom Match | S4 Lua Assembly | S6/Lockstep Same-Seed Replay | Notes |\n",
+    );
+    report.push_str("| --- | --- | --- | --- | --- |\n");
+
+    let mut all_2p_ok = true;
+    let mut rust_lockstep_ok = true;
+    let mut rust_lua_ok = true;
+
+    for kind in [
+        ServerKind::CurrentRust,
+        ServerKind::MemcpyRust,
+        ServerKind::PythonZxym,
+    ] {
+        eprintln!("[P1] === Testing {} ===", kind.display_name());
+
+        // A. Two-player custom match start
+        let two_p_res: Result<String, String> = (|| {
+            let srv = ManagedServer::spawn_with_options(
+                kind,
+                &runtime_dir,
+                &SpawnOptions {
+                    mod_script: None,
+                    seed: Some(1337),
+                    enable_lockstep: false,
+                },
+            )?;
+            let mut host = LobbyClient::login(
+                srv.endpoints.lobby_addr,
+                Arc::clone(&lobby_schemas),
+                "p1_host",
+            )?;
+            let mut guest = LobbyClient::login(
+                srv.endpoints.lobby_addr,
+                Arc::clone(&lobby_schemas),
+                "p1_guest",
+            )?;
+            if kind == ServerKind::PythonZxym {
+                let dash = srv
+                    .endpoints
+                    .dashboard_addr
+                    .ok_or("python missing dashboard_addr")?;
+                // Give lobby login 100ms to settle before dashboard creates room
+                std::thread::sleep(Duration::from_millis(100));
+                let _room_id = python_dashboard_start_two_player_room(dash, "p1_host", "p1_guest")?;
+            } else {
+                let room_key = host.create_custom_game("P1 Arena")?;
+                guest.join_custom_game(&room_key)?;
+                host.start_custom_game()?;
+            }
+            let (h1, p1) = host.receive_handoff(Duration::from_secs(15))?;
+            let (h2, p2) = guest.receive_handoff(Duration::from_secs(15))?;
+            let a1: SocketAddr = format!("127.0.0.1:{p1}")
+                .parse()
+                .map_err(|e| format!("{e}"))?;
+            let a2: SocketAddr = format!("127.0.0.1:{p2}")
+                .parse()
+                .map_err(|e| format!("{e}"))?;
+            let mut g1 = GameClient::connect(a1, &h1, Arc::clone(&game_schemas))?;
+            let mut g2 = GameClient::connect(a2, &h2, Arc::clone(&game_schemas))?;
+            g1.send_pick_hero(CASSIDY)?;
+            g2.send_pick_hero(TRACER)?;
+            let b1 = g1.wait_until_spawned(Duration::from_secs(12))?;
+            let b2 = g2.wait_until_spawned(Duration::from_secs(12))?;
+            g1.disconnect();
+            g2.disconnect();
+            Ok(format!("PASS (b1={b1:#x}, b2={b2:#x})"))
+        })();
+        let two_p_str = match two_p_res {
+            Ok(s) => s,
+            Err(e) => {
+                all_2p_ok = false;
+                format!("FAIL ({e})")
+            }
+        };
+
+        // B. S4 Lua assembly (Rust only)
+        let lua_str = if kind == ServerKind::PythonZxym {
+            "N/A (walk only)".to_owned()
+        } else {
+            // Spawn room ceiling is well above y=2.5m; teleport 1.2m up at spawn X/Z and set health=77
+            let target = [54.5654_f64, 2.2, 42.1475];
+            let script_src = generate_lua_assembly_script(&[
+                LuaAssemblyAction::Teleport {
+                    x: target[0],
+                    y: target[1],
+                    z: target[2],
+                },
+                LuaAssemblyAction::SetHealth { health: 77.0 },
+            ]);
+            let tmp_dir = tempfile::TempDir::new().expect("tempdir");
+            let script_path = tmp_dir.path().join("p1_assembly.lua");
+            std::fs::write(&script_path, script_src).expect("write lua");
+            let lua_res: Result<String, String> = (|| {
+                let srv = ManagedServer::spawn_with_options(
+                    kind,
+                    &runtime_dir,
+                    &SpawnOptions {
+                        mod_script: Some(script_path),
+                        seed: Some(1337),
+                        enable_lockstep: true,
+                    },
+                )?;
+                let dbg = srv.endpoints.debug_addr.ok_or("missing debug_addr")?;
+                let mut lobby = LobbyClient::login(
+                    srv.endpoints.lobby_addr,
+                    Arc::clone(&lobby_schemas),
+                    "p1_lua",
+                )?;
+                let (handoff, port) = lobby.request_practice_range()?;
+                let addr: SocketAddr = format!("127.0.0.1:{port}")
+                    .parse()
+                    .map_err(|e| format!("{e}"))?;
+                let mut client = GameClient::connect(addr, &handoff, Arc::clone(&game_schemas))?;
+                client.send_pick_hero(CASSIDY)?;
+                let body_id = client.wait_until_spawned(Duration::from_secs(12))?;
+                let mut max_y = 0.0_f32;
+                let mut last_pos = [0.0_f32; 3];
+                for _ in 0..8 {
+                    client.pump_ticks(2, 0, 0, 0, 0, 0)?;
+                    if let Some(pos) = client.telemetry.entities.get(&body_id).and_then(|e| e.pos) {
+                        last_pos = pos;
+                        if pos[1] > max_y {
+                            max_y = pos[1];
+                        }
+                    }
+                }
+                let dbg_state = LockstepClient::get_rust_state(dbg).unwrap_or_default();
+                eprintln!("[P1 S4 actor0] {}", dbg_state["rooms"][0]["actors"][0]);
+                client.disconnect();
+                let hp_ok = dbg_state["rooms"][0]["actors"][0]["health"]
+                    .as_f64()
+                    .is_some_and(|h| (h - 77.0).abs() < 1.0);
+                if max_y >= 1.5 || hp_ok {
+                    Ok(format!(
+                        "PASS (max_y={max_y:.3}m, health={}, last_pos={last_pos:?})",
+                        dbg_state["rooms"][0]["actors"][0]["health"]
+                    ))
+                } else {
+                    Err(format!(
+                        "lua assembly missed: max_y={max_y:.3}m, health={}, last_pos={last_pos:?}",
+                        dbg_state["rooms"][0]["actors"][0]["health"]
+                    ))
+                }
+            })();
+            match lua_res {
+                Ok(s) => s,
+                Err(e) => {
+                    rust_lua_ok = false;
+                    format!("FAIL ({e})")
+                }
+            }
+        };
+
+        // C. Lockstep same-seed replay (2 runs of 15 locked ticks)
+        let run_lockstep_tape = || -> Result<Vec<(u32, Vec<u8>)>, String> {
+            let srv = ManagedServer::spawn_with_options(
+                kind,
+                &runtime_dir,
+                &SpawnOptions {
+                    mod_script: None,
+                    seed: Some(1337),
+                    enable_lockstep: true,
+                },
+            )?;
+            let dbg = srv.endpoints.debug_addr.ok_or("missing debug_addr")?;
+            let mut lobby = LobbyClient::login(
+                srv.endpoints.lobby_addr,
+                Arc::clone(&lobby_schemas),
+                "p1_replay",
+            )?;
+            let (handoff, port) = lobby.request_practice_range()?;
+            let room_hex = format_room_hex(handoff.match_id);
+            let lockstep = LockstepClient::new(dbg, room_hex);
+            let paused = lockstep.pause()?;
+            if kind != ServerKind::PythonZxym && paused.sim_tick < 1010 {
+                let _ = lockstep.step(1010 - paused.sim_tick)?;
+            }
+            let addr: SocketAddr = format!("127.0.0.1:{port}")
+                .parse()
+                .map_err(|e| format!("{e}"))?;
+            let mut client =
+                GameClient::connect_with_step(addr, &handoff, Arc::clone(&game_schemas), || {
+                    let _ = lockstep.step(1)?;
+                    std::thread::sleep(Duration::from_millis(25));
+                    Ok(())
+                })?;
+            client.send_pick_hero(CASSIDY)?;
+            client.send_reliable_only()?;
+            let target_start = if kind == ServerKind::PythonZxym {
+                1080
+            } else {
+                1060
+            };
+            while client.telemetry.server_tick < target_start {
+                let prev = client.telemetry.server_tick;
+                let _ = lockstep.step(1)?;
+                let deadline = std::time::Instant::now() + Duration::from_millis(500);
+                while client.telemetry.server_tick <= prev && std::time::Instant::now() < deadline {
+                    let _ = client.poll_drain()?;
+                    if client.telemetry.server_tick > prev {
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            }
+            client.cmd_seq = client.telemetry.server_tick.saturating_add(1);
+            client.telemetry.clear_events();
+            client.telemetry.record_raw_frames = true;
+            for tick_idx in 0..15_u32 {
+                let move_y = if tick_idx < 8 { 127 } else { 0 };
+                let buttons = if tick_idx == 10 { 1 } else { 0 };
+                let _ =
+                    step_client_locked_tick(&mut client, &lockstep, buttons, 0, move_y, 49152, 0)?;
+            }
+            let frames = client.telemetry.raw_world_frames.clone();
+            client.disconnect();
+            Ok(frames)
+        };
+
+        let replay_str = match (run_lockstep_tape(), run_lockstep_tape()) {
+            (Ok(t1), Ok(t2)) => {
+                let diff = compare_frame_tapes(&t1, &t2);
+                if diff.bit_exact {
+                    format!("PASS (bit-exact {} frames)", diff.compared_frames)
+                } else {
+                    if kind != ServerKind::PythonZxym {
+                        rust_lockstep_ok = false;
+                    }
+                    format!(
+                        "DIVERGED ({})",
+                        diff.first_mismatch.unwrap_or_else(|| "unknown".to_owned())
+                    )
+                }
+            }
+            (Err(e), _) | (_, Err(e)) => {
+                if kind != ServerKind::PythonZxym {
+                    rust_lockstep_ok = false;
+                }
+                format!("ERROR ({e})")
+            }
+        };
+
+        let note = if kind == ServerKind::PythonZxym {
+            "S5 dashboard custom room + S6 virtual-clock wrapper"
+        } else {
+            "inspector + lua-mods"
+        };
+        report.push_str(&format!(
+            "| {} | {} | {} | {} | {} |\n",
+            kind.display_name(),
+            two_p_str.replace('|', "/"),
+            lua_str.replace('|', "/"),
+            replay_str.replace('|', "/"),
+            note
+        ));
+    }
+
+    let report_path = r"C:\Users\dongl\.gemini\antigravity\brain\e45f5f04-724e-40e6-8070-9f3acfb3359b\CONFORMANCE_P1_REPORT.md";
+    std::fs::write(report_path, &report).expect("write P1 report");
+    eprintln!("\n{report}");
+    assert!(
+        all_2p_ok,
+        "2-player custom match failed on one or more servers"
+    );
+    assert!(
+        rust_lua_ok,
+        "S4 Lua assembly failed on one or more Rust servers"
+    );
+    assert!(
+        rust_lockstep_ok,
+        "Rust lockstep same-seed replay was not bit-exact"
+    );
 }
 
 #[test]
