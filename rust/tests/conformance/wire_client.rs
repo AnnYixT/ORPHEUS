@@ -427,6 +427,16 @@ pub struct TrackedEntity {
     pub projectile_releases: usize,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RawScriptChunk {
+    pub tick: u32,
+    pub entity: u32,
+    pub first: u32,
+    pub span: u32,
+    pub width: usize,
+    pub data: Vec<u8>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct WireTelemetry {
     pub server_tick: u32,
@@ -452,6 +462,7 @@ pub struct WireTelemetry {
     pub local_controller: Option<u32>,
     pub record_raw_frames: bool,
     pub raw_world_frames: Vec<(u32, Vec<u8>)>,
+    pub controller_scripts: Vec<RawScriptChunk>,
 }
 
 impl WireTelemetry {
@@ -472,6 +483,7 @@ impl WireTelemetry {
         self.projectile_release_count = 0;
         self.other_messages.clear();
         self.raw_world_frames.clear();
+        self.controller_scripts.clear();
     }
 }
 
@@ -935,15 +947,40 @@ pub fn apply_world_frame_payload(
             if reader.bit().unwrap_or(true) {
                 break;
             }
-            if reader.w_u32().is_err() || reader.w_var().is_err() {
-                break;
-            }
+            let Ok(first) = reader.w_u32() else { break };
+            let Ok(span) = reader.w_var() else { break };
             if reader.bit().unwrap_or(true) {
                 break;
             }
             let Ok(width) = reader.w_var() else {
                 break;
             };
+            let is_ctrl = telemetry.local_controller == Some(entity)
+                || ((entity & 0xFFFF_F0FF) == 0xA000_0000 && entity != 0);
+            if is_ctrl && width > 0 && width <= 65_536 {
+                let mut sub = reader;
+                let mut bw = BitWriter::new();
+                let mut rem = width as usize;
+                while rem >= 32 {
+                    if let Ok(v) = sub.bits(32) {
+                        let _ = bw.bits(v, 32);
+                    }
+                    rem -= 32;
+                }
+                if rem > 0 {
+                    if let Ok(v) = sub.bits(rem) {
+                        let _ = bw.bits(v, rem);
+                    }
+                }
+                telemetry.controller_scripts.push(RawScriptChunk {
+                    tick,
+                    entity,
+                    first,
+                    span,
+                    width: width as usize,
+                    data: bw.into_bytes(),
+                });
+            }
             if reader.advance(width as usize).is_err() {
                 break;
             }
@@ -1730,4 +1767,39 @@ pub fn aim_angles(from: [f32; 3], to: [f32; 3]) -> (u16, i16) {
         .round()
         .clamp(-16384.0, 16384.0) as i16;
     (yaw, pitch)
+}
+
+pub fn classify_controller_select_open(
+    controller: &orpheus::game_controller::Controller,
+    chunk: &RawScriptChunk,
+    hero_guid: Option<u64>,
+) -> Option<bool> {
+    let mut r = BitReader::new(&chunk.data);
+    let kind = r.bits(3).ok()?;
+    if kind != 2 && kind != 6 {
+        return None;
+    }
+    let cmfd = r.w_var().ok()?;
+    for open in [true, false] {
+        for skins in [open, !open] {
+            for hide_assemble in [true, false] {
+                for send_selection in [true, false] {
+                    let frame = orpheus::game_controller::ControllerFrame {
+                        select_open: open,
+                        skins,
+                        hide_assemble,
+                        hero: hero_guid,
+                        send_selection,
+                        ..orpheus::game_controller::ControllerFrame::default()
+                    };
+                    if let Ok(expected) = controller.selection_delta(cmfd, frame, true) {
+                        if chunk.width == expected.bit_len() && chunk.data == expected.as_bytes() {
+                            return Some(open);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
 }

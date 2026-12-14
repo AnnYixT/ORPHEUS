@@ -57,6 +57,7 @@ struct ServerW1W2Data {
     // W1-KB01-HSELECT-INSIDE
     hselect_in_spawn_swapped: bool,
     hselect_in_spawn_chunks: usize,
+    hselect_in_spawn_s2: String,
     hselect_in_spawn_note: String,
     // W1-KB07-PICK-OUTSIDE-SPAWN
     outside_pick_pos: [f32; 3],
@@ -121,6 +122,7 @@ impl ServerW1W2Data {
             move_vel: None,
             hselect_in_spawn_swapped: false,
             hselect_in_spawn_chunks: 0,
+            hselect_in_spawn_s2: String::new(),
             hselect_in_spawn_note: String::new(),
             outside_pick_pos: [0.0; 3],
             outside_pick_swapped: None,
@@ -320,11 +322,50 @@ fn generate_oneshot_lua(
     out
 }
 
+pub fn probe_s3_graph_constants(runtime_dir: &std::path::Path) -> Result<String, String> {
+    let assets = orpheus::scene_assets::SceneAssets::load(runtime_dir)
+        .map_err(|e| format!("SceneAssets::load: {e}"))?;
+    let graphs = assets.graphs();
+    let mut probed_graphs = 0usize;
+    let mut total_states = 0usize;
+    let mut total_items = 0usize;
+    for id in 0..0x6000u32 {
+        if let Some(g) = graphs.graph(id) {
+            probed_graphs += 1;
+            total_states += g.states.len();
+            total_items += usize::from(g.items);
+        }
+    }
+    Ok(format!(
+        "S3: loaded {probed_graphs} graphs (0..0x6000), {total_states} states, {total_items} graph items from game_graphs_174.json.gz (static node constant extraction available for O5)"
+    ))
+}
+
+fn decode_s2_select_open_seq(
+    controller: Option<&orpheus::game_controller::Controller>,
+    client: &GameClient,
+    hero_guid: u64,
+) -> Vec<bool> {
+    let Some(ctrl) = controller else {
+        return Vec::new();
+    };
+    client
+        .telemetry
+        .controller_scripts
+        .iter()
+        .filter_map(|chunk| {
+            crate::wire_client::classify_controller_select_open(ctrl, chunk, Some(hero_guid))
+                .or_else(|| crate::wire_client::classify_controller_select_open(ctrl, chunk, None))
+        })
+        .collect()
+}
+
 fn collect_server_data(
     kind: ServerKind,
     runtime_dir: &std::path::Path,
     corpora: &AllCorpora,
     anchors: &AnchorCatalog,
+    controller_model: Option<&orpheus::game_controller::Controller>,
 ) -> ServerW1W2Data {
     let mut data = ServerW1W2Data::new(kind);
     let data_dir = runtime_dir.join("data");
@@ -463,8 +504,14 @@ fn collect_server_data(
         let h_init = h_client.wait_until_spawned(Duration::from_secs(12))?;
         h_client.pump_ticks(20, 0, 0, 0, 0, 0)?;
         h_client.telemetry.clear_events();
+        // Retail H toggle (empty params = OpenOrClose(None)) then explicit open
+        h_client.send_game_msg(orpheus::game_parameters::OPEN_OR_CLOSE, Vec::new())?;
+        h_client.pump_ticks(12, 0, 0, 0, 0, 0)?;
+        let s2_toggle_seq = decode_s2_select_open_seq(controller_model, &h_client, CASSIDY_GUID);
+        h_client.telemetry.clear_events();
         h_client.send_open_or_close_hero_select(true)?;
         h_client.pump_ticks(12, 0, 0, 0, 0, 0)?;
+        let s2_open_seq = decode_s2_select_open_seq(controller_model, &h_client, CASSIDY_GUID);
         let chunks_after_open = h_client.telemetry.script_chunk_count;
         h_client.send_pick_hero(ROADHOG_GUID)?;
         h_client.send_open_or_close_hero_select(false)?;
@@ -473,8 +520,10 @@ fn collect_server_data(
         let h_hp = active_body_hp(&h_client);
         data.hselect_in_spawn_swapped = h_after != Some(h_init) || h_hp.is_some_and(|h| h >= 590.0);
         data.hselect_in_spawn_chunks = chunks_after_open;
+        data.hselect_in_spawn_s2 = format!("toggle={s2_toggle_seq:?} open={s2_open_seq:?}");
         data.hselect_in_spawn_note = format!(
-            "init={h_init:#x} after={h_after:?} hp={h_hp:?} open_chunks={chunks_after_open}"
+            "init={h_init:#x} after={h_after:?} hp={h_hp:?} open_chunks={chunks_after_open} {}",
+            data.hselect_in_spawn_s2
         );
 
         // 32 Heroes spawn HP + voice check
@@ -547,7 +596,7 @@ fn collect_server_data(
     // === Session 2 (Rust only): S4 Lua One-Shot for KB-02 (T1), KB-07 (T8-PR-02), T4, T6 ===
     if kind != ServerKind::PythonZxym {
         let tmp_dir = tempfile::TempDir::new().expect("tempdir");
-        // 2a. KB-02 Doomfist Meteor Strike under T1-PR-01 low ceiling
+        // 2a. KB-02 Doomfist Meteor Strike under T1-PR-01 low ceiling (4-angle sweep)
         if let Ok(t1) = find_anchor(anchors, "T1-PR-01") {
             let upper_y = t1.evidence["upper_walkable_y"].as_f64().unwrap_or(7.0);
             data.df_meteor_upper_y = upper_y;
@@ -565,37 +614,46 @@ fn collect_server_data(
                     enable_lockstep: true,
                 },
             ) {
-                Ok(srv2) => match connect_practice_range(
-                    &srv2.endpoints,
-                    &lobby_schemas,
-                    &game_schemas,
-                    "w2_kb02",
-                ) {
-                    Ok((_l, mut c)) => {
-                        let _ = c.send_pick_hero(DOOMFIST_GUID);
-                        match c.wait_until_spawned(Duration::from_secs(12)) {
-                            Ok(_) => {
+                Ok(srv2) => {
+                    let mut angle_results = Vec::new();
+                    let mut max_end_y: f32 = -999.0;
+                    for (idx, yaw) in [0_u16, 16384, 32768, 49152].into_iter().enumerate() {
+                        if let Ok((_l, mut c)) = connect_practice_range(
+                            &srv2.endpoints,
+                            &lobby_schemas,
+                            &game_schemas,
+                            &format!("w2_kb02_{idx}"),
+                        ) {
+                            let _ = c.send_pick_hero(DOOMFIST_GUID);
+                            if c.wait_until_spawned(Duration::from_secs(12)).is_ok() {
                                 let _ = c.pump_ticks(20, 0, 0, 0, 0, 0);
                                 let s_pos = authoritative_body_pos(&c, srv2.endpoints.debug_addr);
                                 c.telemetry.clear_events();
-                                let _ = c.pump_ticks(4, BTN_ULTIMATE, 0, 0, 0, 0);
-                                let _ = c.pump_ticks(25, 0, 0, 127, 49152, 0);
-                                let _ = c.pump_ticks(4, BTN_PRIMARY, 0, 0, 0, 0);
+                                let _ = c.pump_ticks(4, BTN_ULTIMATE, 0, 0, yaw, 0);
+                                let _ = c.pump_ticks(25, 0, 0, 127, yaw, 0);
+                                let _ = c.pump_ticks(4, BTN_PRIMARY, 0, 0, yaw, 0);
                                 let _ = c.pump_ticks(45, 0, 0, 0, 0, 0);
                                 let e_pos = authoritative_body_pos(&c, srv2.endpoints.debug_addr);
-                                data.df_meteor_start = s_pos;
-                                data.df_meteor_end = e_pos;
-                                data.df_meteor_chunks = c.telemetry.script_chunk_count;
-                                data.df_meteor_note = format!(
-                                    "T1-PR-01={:?} start={s_pos:?} end={e_pos:?} upper_y={upper_y:.2}",
-                                    t1.position
-                                );
+                                if idx == 0 {
+                                    data.df_meteor_start = s_pos;
+                                    data.df_meteor_chunks = c.telemetry.script_chunk_count;
+                                }
+                                if let Some(ep) = e_pos {
+                                    if ep[1] > max_end_y {
+                                        max_end_y = ep[1];
+                                        data.df_meteor_end = Some(ep);
+                                    }
+                                    angle_results.push(format!("{yaw}:y={:.2}", ep[1]));
+                                }
                             }
-                            Err(e) => data.df_meteor_note = format!("wait_until_spawned err: {e}"),
                         }
                     }
-                    Err(e) => data.df_meteor_note = format!("connect err: {e}"),
-                },
+                    data.df_meteor_note = format!(
+                        "T1-PR-01={:?} upper_y={upper_y:.2} max_end_y={max_end_y:.2} angles=[{}]",
+                        t1.position,
+                        angle_results.join(", ")
+                    );
+                }
                 Err(e) => data.df_meteor_note = format!("spawn err: {e}"),
             }
         }
@@ -646,7 +704,7 @@ fn collect_server_data(
             }
         }
 
-        // 2c. T4-PR-01 Cliff Lethal Volume
+        // 2c. T4-PR-01 Cliff Lethal Volume (pulse jump over railing along cliff yaw)
         if let Ok(t4) = find_anchor(anchors, "T4-PR-01") {
             let script_path = tmp_dir.path().join("w2_t4_cliff.lua");
             let _ = fs::write(&script_path, generate_oneshot_lua(t4.position, None, false));
@@ -666,15 +724,26 @@ fn collect_server_data(
                     if c.wait_until_spawned(Duration::from_secs(12)).is_ok() {
                         let _ = c.pump_ticks(15, 0, 0, 0, 0, 0);
                         c.telemetry.clear_events();
-                        let yaw = yaw_rad_to_wire(t4.yaw_deg);
                         let mut min_y = authoritative_body_pos(&c, srv2.endpoints.debug_addr)
                             .map_or(999.0, |p| p[1]);
-                        for _ in 0..12 {
-                            let _ = c.pump_ticks(10, BTN_JUMP, 0, 127, yaw, 0);
-                            if let Some(p) = authoritative_body_pos(&c, srv2.endpoints.debug_addr) {
-                                if p[1] < min_y {
-                                    min_y = p[1];
+                        for offset_deg in [0.0_f64, 180.0] {
+                            let yaw = yaw_rad_to_wire(t4.yaw_deg + offset_deg);
+                            for step in 0..14 {
+                                let btn = if step % 3 == 0 { BTN_JUMP } else { 0 };
+                                let _ = c.pump_ticks(6, btn, 0, 127, yaw, 0);
+                                if let Some(p) =
+                                    authoritative_body_pos(&c, srv2.endpoints.debug_addr)
+                                {
+                                    if p[1] < min_y {
+                                        min_y = p[1];
+                                    }
                                 }
+                                if !c.telemetry.deaths.is_empty() || min_y < -15.0 {
+                                    break;
+                                }
+                            }
+                            if !c.telemetry.deaths.is_empty() || min_y < -15.0 {
+                                break;
                             }
                         }
                         let _ = c.pump_ticks(40, 0, 0, 0, 0, 0);
@@ -689,7 +758,7 @@ fn collect_server_data(
             }
         }
 
-        // 2d. T6-PR-01 High/Low Ground Drop
+        // 2d. T6-PR-01 High/Low Ground Drop (try 4 cardinal directions to step off ledge)
         if let Ok(t6) = find_anchor(anchors, "T6-PR-01") {
             let script_path = tmp_dir.path().join("w2_t6_highlow.lua");
             let _ = fs::write(&script_path, generate_oneshot_lua(t6.position, None, false));
@@ -710,9 +779,15 @@ fn collect_server_data(
                         let _ = c.pump_ticks(15, 0, 0, 0, 0, 0);
                         let sy =
                             authoritative_body_pos(&c, srv2.endpoints.debug_addr).map(|p| p[1]);
-                        let _ = c.pump_ticks(60, 0, 0, 127, 0, 0);
-                        let ey =
-                            authoritative_body_pos(&c, srv2.endpoints.debug_addr).map(|p| p[1]);
+                        let mut ey = sy;
+                        for yaw in [0_u16, 16384, 32768, 49152] {
+                            let _ = c.pump_ticks(35, 0, 0, 127, yaw, 0);
+                            ey =
+                                authoritative_body_pos(&c, srv2.endpoints.debug_addr).map(|p| p[1]);
+                            if sy.is_some_and(|s| ey.is_some_and(|e| s - e >= 2.5)) {
+                                break;
+                            }
+                        }
                         data.t6_start_y = sy;
                         data.t6_end_y = ey;
                         data.t6_note =
@@ -735,10 +810,38 @@ pub fn run_w1_w2_three_way() -> Result<PathBuf, String> {
     let runtime_dir = default_runtime_dir();
     let corpora = load_all_corpora()?;
     let anchors = load_anchor_catalog(&default_anchors_path())?;
+    let s3_note = probe_s3_graph_constants(&runtime_dir).unwrap_or_else(|e| format!("S3 err: {e}"));
+    let controller_model = orpheus::scene_assets::SceneAssets::load(&runtime_dir)
+        .ok()
+        .and_then(|a| {
+            orpheus::game_controller::Controller::load(
+                a.graphs(),
+                orpheus::game_content::PRACTICE_RANGE_MODE,
+            )
+            .ok()
+        });
 
-    let cur = collect_server_data(ServerKind::CurrentRust, &runtime_dir, &corpora, &anchors);
-    let mem = collect_server_data(ServerKind::MemcpyRust, &runtime_dir, &corpora, &anchors);
-    let py = collect_server_data(ServerKind::PythonZxym, &runtime_dir, &corpora, &anchors);
+    let cur = collect_server_data(
+        ServerKind::CurrentRust,
+        &runtime_dir,
+        &corpora,
+        &anchors,
+        controller_model.as_ref(),
+    );
+    let mem = collect_server_data(
+        ServerKind::MemcpyRust,
+        &runtime_dir,
+        &corpora,
+        &anchors,
+        controller_model.as_ref(),
+    );
+    let py = collect_server_data(
+        ServerKind::PythonZxym,
+        &runtime_dir,
+        &corpora,
+        &anchors,
+        controller_model.as_ref(),
+    );
 
     let servers = [&cur, &mem, &py];
 
@@ -796,6 +899,7 @@ pub fn run_w1_w2_three_way() -> Result<PathBuf, String> {
 
     let mut md = String::new();
     md.push_str("# ORPHEUS 104319 Conformance V2 — Wave W1 & W2 3-Way Report\n\n");
+    md.push_str(&format!("{s3_note}\n\n"));
     md.push_str(&format!(
         "Oracle Sources: `{}` | `{}` | `{}`\n\n",
         OracleSource::O1DataTable {

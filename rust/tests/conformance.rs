@@ -21,6 +21,8 @@ mod schema;
 mod v2_cases;
 #[path = "conformance/w1_w2_runner.rs"]
 mod w1_w2_runner;
+#[path = "conformance/w3_w7_runner.rs"]
+mod w3_w7_runner;
 #[path = "conformance/wire_client.rs"]
 mod wire_client;
 
@@ -1083,11 +1085,84 @@ fn generate_p3_v2_artifacts() {
 }
 
 #[test]
+fn p6_covering_array_is_deterministic_and_pairwise_complete() {
+    let a = w3_w7_runner::generate_pairwise_covering_array();
+    let b = w3_w7_runner::generate_pairwise_covering_array();
+    assert_eq!(a, b);
+    assert!(a.len() >= 18);
+    assert_eq!(
+        w3_w7_runner::fnv1a_64(9001, 0, "Cassidy"),
+        w3_w7_runner::fnv1a_64(9001, 0, "Cassidy")
+    );
+    assert_ne!(
+        w3_w7_runner::fnv1a_64(9001, 0, "Cassidy"),
+        w3_w7_runner::fnv1a_64(9001, 1, "Cassidy")
+    );
+    let mut hero_yaw = BTreeSet::new();
+    for c in &a {
+        hero_yaw.insert((c.hero_name, c.yaw_perturb_deg));
+    }
+    assert_eq!(hero_yaw.len(), 18);
+}
+
+#[test]
+fn s2_controller_select_open_roundtrip_if_runtime_present() {
+    let runtime_dir = adapters::default_runtime_dir();
+    if !runtime_dir.join("data").is_dir() {
+        return;
+    }
+    let assets = orpheus::scene_assets::SceneAssets::load(&runtime_dir)
+        .expect("SceneAssets should load when runtime present");
+    let ctrl = orpheus::game_controller::Controller::load(
+        assets.graphs(),
+        orpheus::game_content::PRACTICE_RANGE_MODE,
+    )
+    .expect("Practice Range controller should load");
+    for open in [true, false] {
+        let frame = orpheus::game_controller::ControllerFrame {
+            select_open: open,
+            skins: open,
+            hide_assemble: true,
+            hero: Some(0x02E0_0000_0000_0042),
+            send_selection: true,
+            ..orpheus::game_controller::ControllerFrame::default()
+        };
+        let bw = ctrl
+            .selection_delta(1, frame, true)
+            .expect("selection_delta");
+        let chunk = wire_client::RawScriptChunk {
+            tick: 100,
+            entity: 0xA000_0100,
+            first: 1,
+            span: 0,
+            width: bw.bit_len(),
+            data: bw.into_bytes(),
+        };
+        assert_eq!(
+            wire_client::classify_controller_select_open(
+                &ctrl,
+                &chunk,
+                Some(0x02E0_0000_0000_0042)
+            ),
+            Some(open)
+        );
+    }
+}
+
+#[test]
 #[ignore = "requires 104319 runtime and target servers"]
 fn live_w1_w2_three_way_conformance() {
     let path =
         w1_w2_runner::run_w1_w2_three_way().expect("live W1+W2 3-way conformance suite failed");
     eprintln!("[W1+W2] Report written to {}", path.display());
+}
+
+#[test]
+#[ignore = "requires 104319 runtime and target servers"]
+fn live_w3_w7_and_p6_three_way_conformance() {
+    let path = w3_w7_runner::run_w3_w7_and_p6_three_way()
+        .expect("live W3-W7 + P6 3-way conformance suite failed");
+    eprintln!("[W3-W7+P6] Master report written to {}", path.display());
 }
 
 #[test]
