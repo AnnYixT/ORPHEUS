@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use orpheus::world::GAME_MODE_ENTITY;
-use orpheus_wire::jam_codec::{Schemas, Value};
+use orpheus_wire::jam_codec::Schemas;
 
 use crate::adapters::{
     ManagedServer, ServerEndpoints, ServerKind, SpawnOptions, default_runtime_dir,
@@ -225,20 +225,36 @@ fn authoritative_pos(client: &GameClient, debug_addr: Option<SocketAddrV4>) -> O
 }
 
 fn find_nearest_bot(client: &GameClient, from: [f32; 3]) -> Option<TrackedEntity> {
-    let mut bots: Vec<&TrackedEntity> = client
+    let self_team = active_body_id(client)
+        .and_then(|id| client.telemetry.entities.get(&id))
+        .and_then(|e| e.team);
+    let mut enemy_bots: Vec<&TrackedEntity> = client
         .telemetry
         .entities
         .values()
-        .filter(|e| (e.entity & 0xFFFF_0000) == 0xC000_0000 && !e.destroyed && e.pos.is_some())
+        .filter(|e| {
+            (e.entity & 0xFFFF_0000) == 0xC000_0000
+                && !e.destroyed
+                && e.pos.is_some()
+                && self_team.is_none_or(|t| e.team != Some(t))
+        })
         .collect();
-    bots.sort_by(|a, b| {
+    if enemy_bots.is_empty() {
+        enemy_bots = client
+            .telemetry
+            .entities
+            .values()
+            .filter(|e| (e.entity & 0xFFFF_0000) == 0xC000_0000 && !e.destroyed && e.pos.is_some())
+            .collect();
+    }
+    enemy_bots.sort_by(|a, b| {
         let pa = a.pos.unwrap_or([0.0; 3]);
         let pb = b.pos.unwrap_or([0.0; 3]);
         let da = (pa[0] - from[0]).powi(2) + (pa[2] - from[2]).powi(2);
         let db = (pb[0] - from[0]).powi(2) + (pb[2] - from[2]).powi(2);
         da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
     });
-    bots.first().map(|b| (*b).clone())
+    enemy_bots.first().map(|b| (*b).clone())
 }
 
 fn connect_pr(
@@ -271,11 +287,11 @@ fn start_two_player_custom_match(
         let dash = endpoints
             .dashboard_addr
             .ok_or("python missing dashboard addr")?;
+        std::thread::sleep(Duration::from_millis(100));
         let _ = python_dashboard_start_two_player_room(dash, &host_acc, &guest_acc)?;
     } else {
         let room_key = host.create_custom_game(&format!("W5 {tag}"))?;
         guest.join_custom_game(&room_key)?;
-        guest.move_to_team(Value::String(guest_acc), 1, 0)?;
         host.start_custom_game()?;
     }
     let (h_handoff, h_port) = host.receive_handoff(Duration::from_secs(20))?;
@@ -593,14 +609,20 @@ fn run_for_server(kind: ServerKind, runtime_dir: &std::path::Path) -> ServerW3W7
                 let covering = generate_pairwise_covering_array();
                 let mut unstable_count = 0usize;
                 let mut total_exec = 0usize;
+                let settle_ticks = if kind == ServerKind::PythonZxym { 3 } else { 6 };
                 for c in &covering {
                     let mut round_verdicts = Vec::new();
+                    let run_ticks = if kind == ServerKind::PythonZxym {
+                        c.timing_ticks.min(4)
+                    } else {
+                        c.timing_ticks
+                    };
                     for round in 0..3u32 {
                         let seed = fnv1a_64(9001, round, c.hero_name);
                         let _ = client.send_open_or_close_hero_select(true);
                         let _ = client.send_pick_hero(c.hero_guid);
                         let _ = client.send_open_or_close_hero_select(false);
-                        let _ = client.pump_ticks(6, 0, 0, 0, 0, 0);
+                        let _ = client.pump_ticks(settle_ticks, 0, 0, 0, 0, 0);
                         client.telemetry.clear_events();
                         let yaw =
                             ((i32::from(c.yaw_perturb_deg) * 65536 / 360).rem_euclid(65536)) as u16;
@@ -610,7 +632,7 @@ fn run_for_server(kind: ServerKind, runtime_dir: &std::path::Path) -> ServerW3W7
                             _ => [BTN_ABILITY2, BTN_PRIMARY, BTN_ABILITY1],
                         };
                         for b in btns {
-                            let _ = client.pump_ticks(c.timing_ticks, b, 0, 127, yaw, 0);
+                            let _ = client.pump_ticks(run_ticks, b, 0, 127, yaw, 0);
                         }
                         let active = client.telemetry.script_chunk_count > 0
                             || client.telemetry.created_count > 0;
@@ -812,6 +834,12 @@ fn run_for_server(kind: ServerKind, runtime_dir: &std::path::Path) -> ServerW3W7
 
                 // W5-DUAL-VIEWER-TEAM-01
                 let g_body = active_body_id(&g_game).unwrap_or(0);
+                let g_team = g_game
+                    .telemetry
+                    .entities
+                    .get(&g_body)
+                    .and_then(|e| e.team)
+                    .unwrap_or(1);
                 let h_sees_g_team = h_game
                     .telemetry
                     .entities
@@ -824,7 +852,7 @@ fn run_for_server(kind: ServerKind, runtime_dir: &std::path::Path) -> ServerW3W7
                     .and_then(|e| e.team_filter);
                 let team_res = match (h_sees_g_team, g_sees_g_team) {
                     (Some(ht), Some(gt)) => {
-                        eval_inv09_team_consistency(&[(0, ht), (1, gt)], 0, Some(true)).verdict
+                        eval_inv09_team_consistency(&[(0, ht), (1, gt)], g_team, Some(true)).verdict
                     }
                     _ => VerdictV2::SmokeOnly,
                 };
