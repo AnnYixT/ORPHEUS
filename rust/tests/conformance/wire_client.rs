@@ -1769,6 +1769,18 @@ pub fn aim_angles(from: [f32; 3], to: [f32; 3]) -> (u16, i16) {
     (yaw, pitch)
 }
 
+pub fn format_script_chunks_debug(chunks: &[RawScriptChunk]) -> String {
+    chunks
+        .iter()
+        .take(4)
+        .map(|c| {
+            let hex: String = c.data.iter().take(8).map(|b| format!("{b:02x}")).collect();
+            format!("(f={},s={},w={},hex={hex})", c.first, c.span, c.width)
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
 pub fn classify_controller_select_open(
     controller: &orpheus::game_controller::Controller,
     chunk: &RawScriptChunk,
@@ -1784,17 +1796,29 @@ pub fn classify_controller_select_open(
         for skins in [open, !open] {
             for hide_assemble in [true, false] {
                 for send_selection in [true, false] {
-                    let frame = orpheus::game_controller::ControllerFrame {
-                        select_open: open,
-                        skins,
-                        hide_assemble,
-                        hero: hero_guid,
-                        send_selection,
-                        ..orpheus::game_controller::ControllerFrame::default()
-                    };
-                    if let Ok(expected) = controller.selection_delta(cmfd, frame, true) {
-                        if chunk.width == expected.bit_len() && chunk.data == expected.as_bytes() {
-                            return Some(open);
+                    for select_locked in [false, true] {
+                        for disallow_select in [false, true] {
+                            for update_assembling in [true, false] {
+                                let frame = orpheus::game_controller::ControllerFrame {
+                                    select_open: open,
+                                    skins,
+                                    hide_assemble,
+                                    disallow_select,
+                                    select_locked,
+                                    hero: hero_guid,
+                                    send_selection,
+                                    ..orpheus::game_controller::ControllerFrame::default()
+                                };
+                                if let Ok(expected) =
+                                    controller.selection_delta(cmfd, frame, update_assembling)
+                                {
+                                    if chunk.width == expected.bit_len()
+                                        && chunk.data == expected.as_bytes()
+                                    {
+                                        return Some(open);
+                                    }
+                                }
+                            }
                         }
                     }
                 }

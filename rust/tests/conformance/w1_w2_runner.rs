@@ -520,7 +520,10 @@ fn collect_server_data(
         let h_hp = active_body_hp(&h_client);
         data.hselect_in_spawn_swapped = h_after != Some(h_init) || h_hp.is_some_and(|h| h >= 590.0);
         data.hselect_in_spawn_chunks = chunks_after_open;
-        data.hselect_in_spawn_s2 = format!("toggle={s2_toggle_seq:?} open={s2_open_seq:?}");
+        let raw_dbg =
+            crate::wire_client::format_script_chunks_debug(&h_client.telemetry.controller_scripts);
+        data.hselect_in_spawn_s2 =
+            format!("toggle={s2_toggle_seq:?} open={s2_open_seq:?} raw=[{raw_dbg}]");
         data.hselect_in_spawn_note = format!(
             "init={h_init:#x} after={h_after:?} hp={h_hp:?} open_chunks={chunks_after_open} {}",
             data.hselect_in_spawn_s2
@@ -687,6 +690,12 @@ fn collect_server_data(
                             let pos_out = authoritative_body_pos(&c, srv2.endpoints.debug_addr)
                                 .unwrap_or([0.0; 3]);
                             let before = active_body_id(&c);
+                            c.telemetry.clear_events();
+                            let _ = c
+                                .send_game_msg(orpheus::game_parameters::OPEN_OR_CLOSE, Vec::new());
+                            let _ = c.pump_ticks(10, 0, 0, 0, 0, 0);
+                            let out_s2 =
+                                decode_s2_select_open_seq(controller_model, &c, CASSIDY_GUID);
                             let _ = c.send_pick_hero(ROADHOG_GUID);
                             let _ = c.pump_ticks(20, 0, 0, 0, 0, 0);
                             let after = active_body_id(&c);
@@ -696,7 +705,7 @@ fn collect_server_data(
                                 Some(after != before || hp.is_some_and(|h| h >= 590.0));
                             data.outside_pick_hp = hp;
                             data.outside_pick_note = format!(
-                                "Lua teleported outside spawn to {pos_out:?}, sent PICK_HERO(Roadhog): before={before:?} after={after:?} hp={hp:?}"
+                                "Lua teleported outside spawn to {pos_out:?}, H-toggle s2={out_s2:?}, PICK_HERO(Roadhog): before={before:?} after={after:?} hp={hp:?}"
                             );
                         }
                     }
@@ -726,32 +735,33 @@ fn collect_server_data(
                         c.telemetry.clear_events();
                         let mut min_y = authoritative_body_pos(&c, srv2.endpoints.debug_addr)
                             .map_or(999.0, |p| p[1]);
-                        for offset_deg in [0.0_f64, 180.0] {
-                            let yaw = yaw_rad_to_wire(t4.yaw_deg + offset_deg);
-                            for step in 0..14 {
-                                let btn = if step % 3 == 0 { BTN_JUMP } else { 0 };
-                                let _ = c.pump_ticks(6, btn, 0, 127, yaw, 0);
-                                if let Some(p) =
-                                    authoritative_body_pos(&c, srv2.endpoints.debug_addr)
-                                {
-                                    if p[1] < min_y {
-                                        min_y = p[1];
-                                    }
-                                }
-                                if !c.telemetry.deaths.is_empty() || min_y < -15.0 {
-                                    break;
+                        let is_walk_off = t4.evidence["mode"].as_str() == Some("walk_off");
+                        let yaw = yaw_rad_to_wire(t4.yaw_deg);
+                        for step in 0..20 {
+                            let btn = if !is_walk_off && step % 3 == 0 {
+                                BTN_JUMP
+                            } else {
+                                0
+                            };
+                            let _ = c.pump_ticks(6, btn, 0, 127, yaw, 0);
+                            if let Some(p) = authoritative_body_pos(&c, srv2.endpoints.debug_addr) {
+                                if p[1] < min_y {
+                                    min_y = p[1];
                                 }
                             }
                             if !c.telemetry.deaths.is_empty() || min_y < -15.0 {
                                 break;
                             }
                         }
-                        let _ = c.pump_ticks(40, 0, 0, 0, 0, 0);
+                        let _ = c.pump_ticks(45, 0, 0, 0, 0, 0);
                         data.t4_deaths = c.telemetry.deaths.len();
                         data.t4_min_y = min_y;
                         data.t4_note = format!(
-                            "T4-PR-01={:?} yaw={:.1} min_y={min_y:.2} deaths_25004={}",
-                            t4.position, t4.yaw_deg, data.t4_deaths
+                            "T4-PR-01={:?} yaw={:.1} mode={} min_y={min_y:.2} deaths_25004={}",
+                            t4.position,
+                            t4.yaw_deg,
+                            t4.evidence["mode"].as_str().unwrap_or("?"),
+                            data.t4_deaths
                         );
                     }
                 }
@@ -779,19 +789,16 @@ fn collect_server_data(
                         let _ = c.pump_ticks(15, 0, 0, 0, 0, 0);
                         let sy =
                             authoritative_body_pos(&c, srv2.endpoints.debug_addr).map(|p| p[1]);
-                        let mut ey = sy;
-                        for yaw in [0_u16, 16384, 32768, 49152] {
-                            let _ = c.pump_ticks(35, 0, 0, 127, yaw, 0);
-                            ey =
-                                authoritative_body_pos(&c, srv2.endpoints.debug_addr).map(|p| p[1]);
-                            if sy.is_some_and(|s| ey.is_some_and(|e| s - e >= 2.5)) {
-                                break;
-                            }
-                        }
+                        let drop_yaw = yaw_rad_to_wire(t6.yaw_deg);
+                        let _ = c.pump_ticks(55, 0, 0, 127, drop_yaw, 0);
+                        let ey =
+                            authoritative_body_pos(&c, srv2.endpoints.debug_addr).map(|p| p[1]);
                         data.t6_start_y = sy;
                         data.t6_end_y = ey;
-                        data.t6_note =
-                            format!("T6-PR-01={:?} start_y={sy:?} end_y={ey:?}", t6.position);
+                        data.t6_note = format!(
+                            "T6-PR-01={:?} yaw={:.1} start_y={sy:?} end_y={ey:?}",
+                            t6.position, t6.yaw_deg
+                        );
                     }
                 }
             }

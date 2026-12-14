@@ -192,22 +192,22 @@
       "category": "T6",
       "map_guid": "0x0800000000000688",
       "position": [
-        48.56507,
-        0.9999988079071045,
-        30.14788
+        60.56507,
+        2.7189684325653447,
+        20.14788
       ],
-      "yaw_deg": 0.0,
+      "yaw_deg": 225.0,
       "reachable_from_spawn": true,
-      "path_length_m": 13.416407864998739,
+      "path_length_m": 24.819536924543684,
       "envelope": {
         "radius_m": 0.25,
         "samples_checked": 4,
         "all_passed": true
       },
       "evidence": {
-        "height_delta_m": 3.000002145767212,
-        "high_y": 0.9999988079071045,
-        "low_y": -2.0000033378601074,
+        "height_delta_m": 3.26710809509613,
+        "high_y": 2.7189684325653447,
+        "low_y": -0.5481396625307854,
         "oracle": "collision"
       }
     },
@@ -216,22 +216,22 @@
       "category": "T6",
       "map_guid": "0x0800000000000688",
       "position": [
-        50.56507,
-        1.0245072841644287,
-        28.14788
+        42.56507,
+        6.999989817042475,
+        36.14788
       ],
-      "yaw_deg": 0.0,
+      "yaw_deg": 45.0,
       "reachable_from_spawn": true,
-      "path_length_m": 14.560240405481238,
+      "path_length_m": 27.06047963740279,
       "envelope": {
         "radius_m": 0.25,
         "samples_checked": 4,
         "all_passed": true
       },
       "evidence": {
-        "height_delta_m": 3.0245105953795766,
-        "high_y": 1.0245072841644287,
-        "low_y": -2.000003311215148,
+        "height_delta_m": 5.99999100913537,
+        "high_y": 6.999989817042475,
+        "low_y": 0.9999988079071045,
         "oracle": "collision"
       }
     },

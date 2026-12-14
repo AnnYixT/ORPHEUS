@@ -344,23 +344,27 @@ fn eval_t6_high_low(
     x: f64,
     z: f64,
     hint_y: f64,
-) -> Option<(f64, f64, f64)> {
+) -> Option<(f64, f64, f64, f64)> {
     let GroundQuery::Walkable(hit) =
         walkable_ground(scene, agent, x, z, hint_y + 2.0, hint_y - 2.0)
     else {
         return None;
     };
+    let from = [x, hit.y, z];
     for step in 0..8 {
         let angle = (step as f64) * std::f64::consts::FRAC_PI_4;
         for dist in [3.0, 5.0] {
             let nx = x + dist * angle.sin();
             let nz = z + dist * angle.cos();
+            let step_to = [x + 1.8 * angle.sin(), hit.y, z + 1.8 * angle.cos()];
             if let GroundQuery::Walkable(other) =
                 walkable_ground(scene, agent, nx, nz, hit.y - 3.0, -18.0)
             {
                 let delta = hit.y - other.y;
-                if delta >= 3.0 {
-                    return Some((hit.y, other.y, delta));
+                if delta >= 3.0
+                    && capsule_clearance(scene, None, agent, from, step_to) == ClearanceQuery::Clear
+                {
+                    return Some((hit.y, other.y, delta, angle.to_degrees()));
                 }
             }
         }
@@ -589,21 +593,24 @@ pub fn mine_practice_range_anchors(runtime_dir: &Path) -> Result<AnchorCatalog, 
             && distinct_from(&anchors, TerrainCategory::T4Cliff, pt)
         {
             if let Some((y, yaw_deg, mode)) = eval_t4_cliff(scene, &agent, pt[0], pt[2], pt[1]) {
-                let env_ok = envelope_offsets(env_radius).iter().all(|[dx, dz]| {
-                    eval_t4_cliff(scene, &agent, pt[0] + dx, pt[2] + dz, pt[1]).is_some()
-                });
-                if env_ok {
-                    let plen =
-                        check_reachability(scene, &agent, spawn, [pt[0], y, pt[2]], &options)
-                            .unwrap_or(bfs_dist);
-                    push_if_distinct(
-                        &mut anchors,
-                        TerrainCategory::T4Cliff,
-                        [pt[0], y, pt[2]],
-                        yaw_deg,
-                        plen,
-                        serde_json::json!({"oracle": "O1(map_environment_174.lethal_volumes)+collision", "lethal_y_max": -18.0, "mode": mode}),
-                    );
+                if mode == "walk_off" {
+                    let env_ok = envelope_offsets(env_radius).iter().all(|[dx, dz]| {
+                        eval_t4_cliff(scene, &agent, pt[0] + dx, pt[2] + dz, pt[1])
+                            .is_some_and(|(_, _, m)| m == "walk_off")
+                    });
+                    if env_ok {
+                        let plen =
+                            check_reachability(scene, &agent, spawn, [pt[0], y, pt[2]], &options)
+                                .unwrap_or(bfs_dist);
+                        push_if_distinct(
+                            &mut anchors,
+                            TerrainCategory::T4Cliff,
+                            [pt[0], y, pt[2]],
+                            yaw_deg,
+                            plen,
+                            serde_json::json!({"oracle": "O1(map_environment_174.lethal_volumes)+collision", "lethal_y_max": -18.0, "mode": mode}),
+                        );
+                    }
                 }
             }
         }
@@ -632,7 +639,7 @@ pub fn mine_practice_range_anchors(runtime_dir: &Path) -> Result<AnchorCatalog, 
         if count_cat(&anchors, TerrainCategory::T6HighLowGround) < 2
             && distinct_from(&anchors, TerrainCategory::T6HighLowGround, pt)
         {
-            if let Some((y_high, y_low, delta)) =
+            if let Some((y_high, y_low, delta, yaw_deg)) =
                 eval_t6_high_low(scene, &agent, pt[0], pt[2], pt[1])
             {
                 let env_ok = envelope_offsets(env_radius).iter().all(|[dx, dz]| {
@@ -646,10 +653,40 @@ pub fn mine_practice_range_anchors(runtime_dir: &Path) -> Result<AnchorCatalog, 
                         &mut anchors,
                         TerrainCategory::T6HighLowGround,
                         [pt[0], y_high, pt[2]],
-                        0.0,
+                        yaw_deg,
                         plen,
                         serde_json::json!({"oracle": "collision", "high_y": y_high, "low_y": y_low, "height_delta_m": delta}),
                     );
+                }
+            }
+        }
+    }
+
+    // Fallback pass for T4Cliff if fewer than 2 unobstructed walk_off anchors were found
+    if count_cat(&anchors, TerrainCategory::T4Cliff) < 2 {
+        for &(pt, bfs_dist) in &samples {
+            if count_cat(&anchors, TerrainCategory::T4Cliff) >= 2 {
+                break;
+            }
+            if distinct_from(&anchors, TerrainCategory::T4Cliff, pt) {
+                if let Some((y, yaw_deg, mode)) = eval_t4_cliff(scene, &agent, pt[0], pt[2], pt[1])
+                {
+                    let env_ok = envelope_offsets(env_radius).iter().all(|[dx, dz]| {
+                        eval_t4_cliff(scene, &agent, pt[0] + dx, pt[2] + dz, pt[1]).is_some()
+                    });
+                    if env_ok {
+                        let plen =
+                            check_reachability(scene, &agent, spawn, [pt[0], y, pt[2]], &options)
+                                .unwrap_or(bfs_dist);
+                        push_if_distinct(
+                            &mut anchors,
+                            TerrainCategory::T4Cliff,
+                            [pt[0], y, pt[2]],
+                            yaw_deg,
+                            plen,
+                            serde_json::json!({"oracle": "O1(map_environment_174.lethal_volumes)+collision", "lethal_y_max": -18.0, "mode": mode}),
+                        );
+                    }
                 }
             }
         }
