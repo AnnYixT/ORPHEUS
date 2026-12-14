@@ -226,6 +226,14 @@ impl PreparedScene {
         &self.map
     }
 
+    pub fn ground_scene(&self) -> &CollisionScene {
+        &self.ground
+    }
+
+    pub fn combat_rays_scene(&self) -> &CollisionScene {
+        &self.combat_rays
+    }
+
     pub fn scripted_bots(&self) -> usize {
         self.scripted_bots
     }

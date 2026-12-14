@@ -3,6 +3,8 @@
 
 #[path = "conformance/adapters.rs"]
 mod adapters;
+#[path = "conformance/anchors.rs"]
+mod anchors;
 #[path = "conformance/control.rs"]
 mod control;
 #[path = "conformance/oracle.rs"]
@@ -15,6 +17,8 @@ mod report;
 mod runner;
 #[path = "conformance/schema.rs"]
 mod schema;
+#[path = "conformance/v2_cases.rs"]
+mod v2_cases;
 #[path = "conformance/wire_client.rs"]
 mod wire_client;
 
@@ -712,6 +716,25 @@ fn p1_control_plane_helpers_and_frame_tape_diff() {
 }
 
 #[test]
+#[ignore = "requires 104319 runtime"]
+fn mine_and_save_p2_anchors() {
+    let runtime_dir = adapters::default_runtime_dir();
+    let catalog = anchors::mine_practice_range_anchors(&runtime_dir)
+        .expect("P2 anchor mining should succeed");
+    let out_path = anchors::default_anchors_path();
+    if let Some(parent) = out_path.parent() {
+        std::fs::create_dir_all(parent).expect("create v2 anchor dir");
+    }
+    let json = serde_json::to_string_pretty(&catalog).expect("serialize anchors");
+    std::fs::write(&out_path, json).expect("write anchors_practice_range.json");
+    eprintln!(
+        "[P2] Mined {} anchors across T1..T8 -> {}",
+        catalog.anchors.len(),
+        out_path.display()
+    );
+}
+
+#[test]
 #[ignore = "requires 104319 runtime and target servers"]
 fn live_p1_control_plane_verification() {
     use std::net::SocketAddr;
@@ -1011,6 +1034,50 @@ fn live_p1_control_plane_verification() {
         rust_lockstep_ok,
         "Rust lockstep same-seed replay was not bit-exact"
     );
+}
+
+#[test]
+fn p2_mined_anchors_validate_all_eight_terrain_categories() {
+    let catalog = anchors::load_anchor_catalog(&anchors::default_anchors_path())
+        .expect("anchors_practice_range.json should load");
+    anchors::validate_anchor_catalog(&catalog)
+        .expect("mined anchors should cover T1..T8 with >=2 anchors and passing envelopes");
+}
+
+#[test]
+fn p3_v2_cases_cover_all_32_heroes_every_slot_positive_and_counter_proof() {
+    let corpora = schema::load_all_corpora().expect("conformance corpora should load");
+    let files = v2_cases::load_all_v2_cases().expect("V2 case JSON files should load");
+    let summary = v2_cases::validate_v2_cases(&files, &corpora.tier1.heroes).expect(
+        "V2 cases should validate DAG, oracles, capabilities, T1..T8, KB-01..07, and 32 heroes",
+    );
+    assert_eq!(summary.by_hero_slots.len(), 32);
+}
+
+#[test]
+fn p3_v2_catalog_markdown_matches_generated_output() {
+    let corpora = schema::load_all_corpora().expect("conformance corpora should load");
+    let files = v2_cases::load_all_v2_cases().expect("V2 case JSON files should load");
+    let summary = v2_cases::validate_v2_cases(&files, &corpora.tier1.heroes)
+        .expect("V2 cases should validate");
+    let anchors = anchors::load_anchor_catalog(&anchors::default_anchors_path())
+        .expect("anchors_practice_range.json should load");
+    let expected = v2_cases::render_v2_catalog_markdown(&files, &anchors, &summary);
+    let doc_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("docs")
+        .join("CONFORMANCE_V2_CATALOG.md");
+    let actual = std::fs::read_to_string(&doc_path)
+        .expect("docs/CONFORMANCE_V2_CATALOG.md should exist")
+        .replace("\r\n", "\n");
+    assert_eq!(actual, expected.replace("\r\n", "\n"));
+}
+
+#[test]
+#[ignore = "regenerates heroes_32_slots_v2.json and docs/CONFORMANCE_V2_CATALOG.md"]
+fn generate_p3_v2_artifacts() {
+    let corpora = schema::load_all_corpora().expect("conformance corpora should load");
+    v2_cases::write_generated_hero_slot_cases_and_catalog(&corpora.tier1.heroes)
+        .expect("P3 V2 artifacts should generate cleanly");
 }
 
 #[test]
