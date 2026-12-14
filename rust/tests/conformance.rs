@@ -9,6 +9,8 @@ mod anchors;
 mod control;
 #[path = "conformance/oracle.rs"]
 mod oracle;
+#[path = "conformance/p5_calibration.rs"]
+mod p5_calibration;
 #[path = "conformance/probes.rs"]
 mod probes;
 #[path = "conformance/report.rs"]
@@ -1360,6 +1362,92 @@ fn live_w3_w7_and_p6_three_way_conformance() {
     let path = w3_w7_runner::run_w3_w7_and_p6_three_way()
         .expect("live W3-W7 + P6 3-way conformance suite failed");
     eprintln!("[W3-W7+P6] Master report written to {}", path.display());
+}
+
+#[test]
+fn p5_sampler_profile_fixture_loads_and_degrades_gracefully_when_uncalibrated() {
+    let profile = p5_calibration::load_p5_profile(&p5_calibration::default_p5_profile_path())
+        .expect("load p5_sampler_profile_104319.json");
+    assert_eq!(profile.build, 104319);
+    assert_eq!(profile.calibration_status, "uncalibrated_template");
+    let res = p5_calibration::compare_o4_trajectory(&[], &[], &profile);
+    assert!(matches!(
+        res.verdict,
+        VerdictV2::NotObservable { ref capability } if capability == "cap.p5_o4_calibrated_offsets"
+    ));
+}
+
+#[test]
+fn p5_o4_centimeter_comparator_and_g4_determinism() {
+    let verified = p5_calibration::P5SamplerProfile {
+        schema_version: 1,
+        build: 104319,
+        calibration_status: "verified".to_owned(),
+        sample_hz: 62,
+        pe_time_date_stamp: Some(0x6312_ABCD),
+        pe_size_of_image: Some(0x0450_0000),
+        g2_pos_chain: Some(p5_calibration::PointerChainSpec {
+            base_rva: 0x1000,
+            offsets: vec![0x10],
+        }),
+        g2_vel_chain: None,
+        g3_reticle_chain: None,
+        notes: "synthetic test".to_owned(),
+    };
+    let server = vec![
+        p5_calibration::P5TapeSample {
+            tick: 1,
+            position: [10.0, 1.0, 20.0],
+            velocity: None,
+            reticle: Some([12.0, 1.0, 20.0]),
+        },
+        p5_calibration::P5TapeSample {
+            tick: 2,
+            position: [10.5, 1.0, 20.0],
+            velocity: None,
+            reticle: Some([12.5, 1.0, 20.0]),
+        },
+    ];
+    let exact_client = vec![
+        p5_calibration::P5TapeSample {
+            tick: 1,
+            position: [10.005, 1.0, 20.0],
+            velocity: None,
+            reticle: Some([12.0, 1.0, 20.0]),
+        },
+        p5_calibration::P5TapeSample {
+            tick: 2,
+            position: [10.5, 1.0, 20.0],
+            velocity: None,
+            reticle: Some([12.5, 1.0, 20.0]),
+        },
+    ];
+    let exact = p5_calibration::compare_o4_trajectory(&exact_client, &server, &verified);
+    assert_eq!(exact.verdict, VerdictV2::ExactParity);
+    assert!(exact.max_err_cm <= 1.0);
+
+    let low_div_client = vec![p5_calibration::P5TapeSample {
+        tick: 1,
+        position: [10.03, 1.0, 20.0],
+        velocity: None,
+        reticle: None,
+    }];
+    assert_eq!(
+        p5_calibration::compare_o4_trajectory(&low_div_client, &server, &verified).verdict,
+        VerdictV2::Divergence(DivergenceSeverity::Low)
+    );
+
+    let jsonl = p5_calibration::format_jsonl_tape(&server).expect("format jsonl");
+    let parsed = p5_calibration::parse_jsonl_tape(&jsonl).expect("parse jsonl");
+    assert_eq!(parsed, server);
+    assert!(p5_calibration::check_g4_determinism(&server, &parsed));
+}
+
+#[test]
+#[ignore = "requires local Windows Overwatch.exe (104319) install"]
+fn live_p5_client_pe_and_sampler_readiness() {
+    let path = p5_calibration::run_p5_readiness_probe().expect("P5 readiness probe failed");
+    eprintln!("[Stage D P5] Report written to {}", path.display());
 }
 
 #[test]
