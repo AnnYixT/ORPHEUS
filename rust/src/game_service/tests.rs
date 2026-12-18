@@ -324,7 +324,7 @@ fn roster_budget_contract_projects_localized_names_once() {
     };
     for (name, expected) in case["cases"].as_object().unwrap() {
         let seats = expected["seats"].as_array().unwrap();
-        let bots: Vec<SeatedBot> = seats
+        let bots: Vec<SeatedBot<'_>> = seats
             .iter()
             .enumerate()
             .map(|(index, seat)| SeatedBot {
