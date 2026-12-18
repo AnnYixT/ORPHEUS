@@ -945,7 +945,7 @@ impl RoomSimulation {
                 continue;
             }
             if let Some(script) = &mut state.stock_script {
-                script.on_heal(source.map_or(0, |s| s.wire), state.vitals.total(), healed);
+                script.on_heal(state.vitals.total());
             }
             let update = bot_health_update(state, false);
             self.events_mut().scripted_health.push(update);
