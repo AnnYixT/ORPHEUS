@@ -82,7 +82,7 @@ pub struct PlayerBodyFactory {
     /// stream may be prepared under the normal policy (see
     /// `script_expr::Context::strict`).
     strict: bool,
-    continuous_corrections: bool,
+    movement_blockers: Arc<BTreeSet<(u32, u16)>>,
     charge_route: charge::ChargeRoute,
     anim_timing: Option<Arc<crate::anim_timing::AnimationTiming>>,
     unpossess_messages: Arc<BTreeSet<u64>>,
@@ -194,11 +194,16 @@ fn authored_unpossess_messages(
     Arc::new(messages)
 }
 
-/// Structurally determine whether a hero's mounted root graphs are purely
-/// ground-walking (safe for continuous per-tick `ch3` owner corrections) vs.
-/// containing client-predicted mobility/ability nodes where unsolicited `ch3`
-/// corrections reset client pogo springs and cause rubber-banding.
-fn roots_allow_continuous_corrections(graphs: &GraphStore, roots: &[Root]) -> bool {
+/// Collect the `(graph, raw)` sites of states whose class conflicts with
+/// per-tick `ch3` owner corrections while the state is *active*: client
+/// predicted movement drives (mobility states and the camera-aim action
+/// variant).
+///
+/// Computed once when the kit mounts, never consulted as a kit-wide veto:
+/// `PlayerBodyRuntime::refresh_movement_eligibility` intersects this set with
+/// the VM's active state indices, so dormant mobility and plain action
+/// variants of these classes keep the owner eligible.
+fn mount_movement_blockers(graphs: &GraphStore, roots: &[Root]) -> BTreeSet<(u32, u16)> {
     const BLOCKER_CLASSES: [&str; 9] = [
         "STU_FF3471E9",
         "STUStatescriptStateMoveTo",
@@ -210,27 +215,29 @@ fn roots_allow_continuous_corrections(graphs: &GraphStore, roots: &[Root]) -> bo
         "STU_4773DA56",
         "STU_746F8777",
     ];
+    let mut blockers = BTreeSet::new();
     for root in roots {
         let Some(graph) = graphs.graph(root.graph) else {
             continue;
         };
         for node in &graph.nodes {
-            if BLOCKER_CLASSES.contains(&node.class.as_str()) {
-                return false;
-            }
-            if node.class == "STU_316CFEF2"
-                && node
-                    .fields
-                    .get("m_9B7A63EA")
-                    .and_then(|value| value.get("$"))
-                    .and_then(serde_json::Value::as_str)
-                    == Some("STU_ED2B22BD")
-            {
-                return false;
+            let conflict = BLOCKER_CLASSES.contains(&node.class.as_str())
+                || (node.class == "STU_316CFEF2"
+                    && node
+                        .fields
+                        .get("m_9B7A63EA")
+                        .and_then(|value| value.get("$"))
+                        .and_then(serde_json::Value::as_str)
+                        == Some("STU_ED2B22BD"));
+            // Only real states can conflict with movement; action nodes of
+            // these classes (including camera-aim variants) never veto plain
+            // walking.
+            if let (true, Some(raw)) = (conflict, node.state) {
+                blockers.insert((graph.index, raw));
             }
         }
     }
-    true
+    blockers
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -432,7 +439,7 @@ impl PlayerBodyFactory {
                 .and_then(|primary| primary.target_tags.clone())
         });
         let charge_route = charge::ChargeRoute::prepare(&graphs, body, mode, &roots)?;
-        let continuous_corrections = roots_allow_continuous_corrections(&graphs, &roots);
+        let movement_blockers = Arc::new(mount_movement_blockers(&graphs, &roots));
         let unpossess_messages = authored_unpossess_messages(&graphs, hero.guid, hero.body);
         Ok(Self {
             graphs,
@@ -451,7 +458,7 @@ impl PlayerBodyFactory {
             // reference production policy; harnesses that must fail loud
             // opt in with `with_strict(true)`.
             strict: false,
-            continuous_corrections,
+            movement_blockers,
             charge_route,
             anim_timing: None,
             unpossess_messages,
@@ -700,13 +707,18 @@ impl PlayerBodyFactory {
             frame: spawn.frame,
             wheel_delivery_frame: spawn.frame,
             charge_binding: self.charge_route.bind(self.mode, self.hero),
-            continuous_corrections: self.continuous_corrections,
+            continuous_corrections: true,
+            movement_blockers: Arc::clone(&self.movement_blockers),
+            drive_jump_cancelled: None,
             ult_charge_scale: 1.0,
             ult_charge_inhibited: false,
         };
         runtime
             .sync_charge_admission(true)
             .map_err(OwnerBodyStartupError::ChargeAdmission)?;
+        // Spawn verdict on the mounted VM: a blocker already active at mount
+        // (initially-driven root) must not stream voluntary corrections.
+        runtime.refresh_movement_eligibility();
         Ok(runtime)
     }
 }

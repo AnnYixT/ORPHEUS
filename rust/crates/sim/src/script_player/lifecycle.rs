@@ -1,4 +1,8 @@
-use std::{collections::BTreeMap, io, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+    sync::Arc,
+};
 
 use super::unsupported;
 use crate::{
@@ -38,9 +42,33 @@ pub struct PlayerBodyRuntime {
     pub(super) frame: u32,
     pub(super) wheel_delivery_frame: u32,
     pub(super) charge_binding: Option<super::charge::ChargeBinding>,
+    /// Cached frame-based reconciliation eligibility, recomputed from the VM's
+    /// active state indices on every completed posed step (never a kit-wide
+    /// static veto).
     pub(super) continuous_corrections: bool,
+    /// Mounted `(graph, raw)` mobility blocker sites: the only states whose
+    /// active window blanks `continuous_corrections`.
+    pub(super) movement_blockers: Arc<BTreeSet<(u32, u16)>>,
+    /// Set by the processed step that retired an active owner drive through a
+    /// fresh raw command jump (player cancellation), stamped with that command
+    /// frame; consumed once, and always cleared, by `take_owner_motion_release`.
+    pub(super) drive_jump_cancelled: Option<u32>,
     pub(super) ult_charge_scale: f64,
     pub(super) ult_charge_inhibited: bool,
+}
+
+/// One-shot cancellation classification for the owner movement drive:
+/// the drive was live when the step began and survived the arrival report,
+/// the VM alone retired it (`pre -> None`, not a replacement), and the jump
+/// bit is pressed by this command only (raw `commands::JUMP`, not held).
+pub(super) fn is_jump_cancellation(
+    drive_before_step: bool,
+    drive_before_vm: bool,
+    drive_after_vm: bool,
+    jump_held: bool,
+    jump_pressed: bool,
+) -> bool {
+    drive_before_step && drive_before_vm && !drive_after_vm && !jump_held && jump_pressed
 }
 
 impl PlayerBodyRuntime {
@@ -61,6 +89,26 @@ impl PlayerBodyRuntime {
         self.ecs
             .resource_mut::<crate::room_script_world::components::ScriptEnvResource>()
             .into_inner()
+    }
+
+    /// Recompute the cached reconciliation eligibility from the VM's active
+    /// state indices, once: skipped entirely for kits without mounted
+    /// blocker sites. Runs at spawn and on completed posed steps.
+    pub(super) fn refresh_movement_eligibility(&mut self) {
+        if self.movement_blockers.is_empty() {
+            return;
+        }
+        let Some(snapshot) = self.snapshot() else {
+            return;
+        };
+        let blockers = &self.movement_blockers;
+        let conflicting = snapshot.instances.iter().any(|(_, instance)| {
+            instance
+                .states
+                .iter()
+                .any(|(raw, state)| state.active && blockers.contains(&(instance.graph, *raw)))
+        });
+        self.continuous_corrections = !conflicting;
     }
 
     pub(super) fn subject_comp(
@@ -1086,10 +1134,17 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
             self.pose_mut().collision_category = mover.collision_category();
             self.record_command_view(command.frame);
         }
+        // Cancellation classification reads the raw command jump bit directly
+        // (previous and current command), never a logical-button mask scan.
+        let pre_drive = (step == BodyStep::Posed).then(|| self.live_move());
+        let pre_jump_held = step == BodyStep::Posed
+            && self.component.command_buttons() & crate::commands::JUMP != 0;
+        let mut drive_before_vm = None;
         if step == BodyStep::Posed {
             self.pose_mut().throttles = [command.right, command.forward];
             self.report_move(command.frame, mover)
                 .map_err(unsupported)?;
+            drive_before_vm = self.live_move();
             self.component
                 .advance_command(
                     command,
@@ -1129,6 +1184,23 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
                     self.subject,
                 ))
                 .map_err(unsupported)?;
+        }
+        if step == BodyStep::Posed {
+            self.refresh_movement_eligibility();
+            // A processed posed step cancels the drive only when the live
+            // drive survives the arrival report and the VM alone retires it
+            // (Some -> None strictly; a replacement leaves a live drive and
+            // keeps ordinary retirement), on a fresh raw command jump bit.
+            if is_jump_cancellation(
+                pre_drive.is_some(),
+                drive_before_vm.is_some(),
+                self.live_move().is_some(),
+                pre_jump_held,
+                command.buttons & crate::commands::JUMP != 0,
+            ) && self.vitals_comp().vitals.death().is_none()
+            {
+                self.drive_jump_cancelled = Some(command.frame);
+            }
         }
         self.frame = command.frame;
         crate::room_script_world::RoomScriptWorld::step_recall_rewind_on_entity(
@@ -1205,6 +1277,15 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
 
     fn owner_move(&self) -> Option<(MoveToKey, [f64; 3], f64)> {
         self.live_move()
+    }
+
+    fn take_owner_motion_release(&mut self, at_frame: Option<u32>) -> bool {
+        // A release only counts for the present frame it was stamped with: no
+        // stamp, a stale stamp, or a stamp consumed earlier all return false,
+        // and the stamp is always cleared (never carried).
+        self.drive_jump_cancelled
+            .take()
+            .is_some_and(|frame| Some(frame) == at_frame)
     }
 
     fn movement_modifiers(&self) -> Option<&BTreeMap<ModifierKey, Modifier>> {

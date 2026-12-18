@@ -183,6 +183,18 @@ impl BodyScript {
                 mover.set_authored_facing(None);
                 return Err(error);
             }
+            // Frame-based eligibility: copy the runtime's cached verdict,
+            // refreshed by the completed posed step. On (re-)eligibility the
+            // correction history starts or resumes from the current pose;
+            // while ineligible its pending mandatory impulse, contact and
+            // server-motion entries and any unsent retry simply survive.
+            self.continuous_corrections = runtime.continuous_corrections();
+            if self.continuous_corrections {
+                self.corrections.get_or_insert_with(|| {
+                    CorrectionHistory::new(self.id.entity, self.id.generation)
+                        .with_processed_at_spawn(self.processed_at_spawn.max(previously_processed))
+                });
+            }
             *buffers.frame = command.frame;
             self.frame = command.frame;
         }

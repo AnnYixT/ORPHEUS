@@ -370,6 +370,10 @@ project mesh support onto the selected face and limit abrupt upward landing
 correction. The 1,536-pose reference, slope support, and capsule recovery
 checks passed on the same audited runtime. Original-client acceptance is open.
 
+Owner movement reconciliation gates the correction channel by actually active mounted mobility states instead of a kit-wide static veto, pinned by a synthetic contract and a prepared scoped-motion probe accepted on the original client.
+
+The shared match roster now projects localized display names to the largest fitting UTF-8-boundary ceiling when the datagram budget overflows, with a synthetic contract pinning the sizes; a Russian Practice Range entry and spawn were accepted on the candidate.
+
 The shared match roster now projects localized display names to the largest fitting UTF-8-boundary ceiling when the datagram budget overflows, with a synthetic contract pinning the sizes; a Russian Practice Range entry and spawn were accepted on the candidate.
 
 The native deriver now indexes movement and expanded-ray static roots
