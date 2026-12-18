@@ -2142,6 +2142,54 @@ fn owner_move_to_retired_body_cannot_drive_replacement_generation() {
 }
 
 #[test]
+fn natural_arrival_with_fresh_jump_retires_drive_velocity() {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../../fixtures/behavior/owner-jump-cancel-v1.json"
+    ))
+    .unwrap();
+    let case = &fixture["arrival_frame"];
+    for jump in [false, true] {
+        let mut h = Harness::new(1, false, None);
+        for _ in 0..case["steps_before_arrival"].as_u64().unwrap() {
+            h.step(SECONDARY);
+        }
+        assert!(h.active(1));
+        assert!(h.player().mover.is_airborne());
+        assert!(
+            h.player().mover.pose().velocity[0] > case["minimum_drive_velocity"].as_f64().unwrap()
+        );
+        h.step(SECONDARY | if jump { crate::commands::JUMP } else { 0 });
+        assert_eq!(
+            h.player().mover.owner_move_result(h.frame).unwrap().1,
+            MoveOutcome::Arrived
+        );
+        assert!(h.active(2));
+        assert!(!h.active(1));
+        let pose = h.player().mover.pose();
+        assert!(
+            pose.velocity[0].abs() < case["retired_velocity_tolerance"].as_f64().unwrap(),
+            "natural arrival must retire the drive, jump={jump}, pose={pose:?}"
+        );
+    }
+}
+
+#[test]
+fn scope_exit_before_queued_arrival_keeps_jump_release() {
+    let mut h = Harness::new(1, false, None);
+    for _ in 0..25 {
+        h.step(SECONDARY);
+    }
+    h.step(crate::commands::JUMP);
+    assert_eq!(
+        h.player().mover.owner_move_result(h.frame).unwrap().1,
+        MoveOutcome::Arrived
+    );
+    assert!(h.active(3), "scope exit must precede the queued arrival");
+    assert!(!h.active(2), "stale arrival must not finish the state");
+    assert!(h.player().mover.pose().velocity[0] > 9.0);
+}
+
+#[test]
 fn owner_move_to_arrival_and_obstructions_use_the_production_pose() {
     for (instance, wall, peer_team, expected) in [
         (1, false, None, MoveOutcome::Arrived),

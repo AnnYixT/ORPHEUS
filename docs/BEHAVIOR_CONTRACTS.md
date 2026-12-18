@@ -30,6 +30,8 @@ The [rigid lifecycle contract](../fixtures/behavior/room-dynamic-definition-life
 
 ORPHEUS stores language-neutral JSON contracts under `fixtures/behavior/`. Cross-language consumers compare Python (`main`) and Rust (`rust`) through production code paths. Rust-only regression contracts identify their narrower scope explicitly. Public fixtures use synthetic inputs.
 
+The Rust-only owner jump-cancel fixture also pins a fresh jump on the same frame as an accepted natural arrival: the drive velocity retires normally. A scope cancelled before result delivery still discards the stale result and follows the jump release path.
+
 The Rust-only [owner locomotion reconciliation fixture](../fixtures/behavior/owner-locomotion-reconciliation-v1.json)
 pins frame-based correction eligibility. Mounted mobility blocker classes contribute their state sites once
 at mount (never a kit-wide static veto); eligibility is recomputed from the VM's active state indices on

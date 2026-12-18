@@ -1136,11 +1136,14 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
         }
         // Cancellation classification reads the raw command jump bit directly
         // (previous and current command), never a logical-button mask scan.
-        let pre_drive = (step == BodyStep::Posed).then(|| self.live_move());
+        let pre_drive = (step == BodyStep::Posed)
+            .then(|| self.live_move())
+            .flatten();
         let pre_jump_held = step == BodyStep::Posed
             && self.component.command_buttons() & crate::commands::JUMP != 0;
         let mut drive_before_vm = None;
         if step == BodyStep::Posed {
+            self.component.take_delivered_move_result();
             self.pose_mut().throttles = [command.right, command.forward];
             self.report_move(command.frame, mover)
                 .map_err(unsupported)?;
@@ -1187,17 +1190,17 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
         }
         if step == BodyStep::Posed {
             self.refresh_movement_eligibility();
-            // A processed posed step cancels the drive only when the live
-            // drive survives the arrival report and the VM alone retires it
-            // (Some -> None strictly; a replacement leaves a live drive and
-            // keeps ordinary retirement), on a fresh raw command jump bit.
+            let delivered_move_result = self.component.take_delivered_move_result();
+            // A delivered result owns retirement; a stale queued result does
+            // not prevent a fresh jump from releasing the surviving drive.
             if is_jump_cancellation(
                 pre_drive.is_some(),
                 drive_before_vm.is_some(),
                 self.live_move().is_some(),
                 pre_jump_held,
                 command.buttons & crate::commands::JUMP != 0,
-            ) && self.vitals_comp().vitals.death().is_none()
+            ) && !pre_drive.is_some_and(|(key, _, _)| Some(key) == delivered_move_result)
+                && self.vitals_comp().vitals.death().is_none()
             {
                 self.drive_jump_cancelled = Some(command.frame);
             }

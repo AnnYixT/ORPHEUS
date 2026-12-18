@@ -4,6 +4,8 @@ This log records tested changes and their acceptance status. Entries are grouped
 
 ## Unreleased
 
+- **Owner drive completion:** an accepted same-frame move result now retains ordinary drive retirement even when a fresh jump is pressed; a cancelled scope still discards its stale result. Synthetic tests cover the ordering; exact-frame original-client acceptance is pending.
+
 - **Owner movement reconciliation:** mounted mobility blocker classes contribute their state sites once at
   graph mount (no kit-wide static veto) and eligibility is recomputed from the VM's active state indices on every
   completed posed step, so an aim-down-sights or other camera-only state no longer blanks the owner correction

@@ -726,6 +726,11 @@ impl Component {
         Ok(())
     }
 
+    /// Consume the most recent move result accepted by its still-active state.
+    pub fn take_delivered_move_result(&mut self) -> Option<MoveToKey> {
+        self.machine.delivered_move_result.take()
+    }
+
     /// Consume reports only after the body graph path is ready for authority.
     pub fn take_shots(&mut self) -> Option<Vec<ShotEvent>> {
         Some(

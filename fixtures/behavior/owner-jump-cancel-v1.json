@@ -18,6 +18,11 @@
     "second_frame": 2,
     "third_frame": 3
   },
+  "arrival_frame": {
+    "steps_before_arrival": 25,
+    "minimum_drive_velocity": 9.0,
+    "retired_velocity_tolerance": 0.001
+  },
   "expected": {
     "measured_velocity": [
       0.0,
