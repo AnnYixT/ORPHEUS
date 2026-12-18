@@ -30,6 +30,16 @@ The [rigid lifecycle contract](../fixtures/behavior/room-dynamic-definition-life
 
 ORPHEUS stores language-neutral JSON contracts under `fixtures/behavior/`. Cross-language consumers compare Python (`main`) and Rust (`rust`) through production code paths. Rust-only regression contracts identify their narrower scope explicitly. Public fixtures use synthetic inputs.
 
+The Rust-only [localized roster budget fixture](../fixtures/behavior/localized-roster-budget-v1.json)
+pins the shared match-roster datagram contract with synthetic localized display names:
+a roster that fits is returned byte-identical; an over-budget roster is returned with
+the largest common display-name byte ceiling (cut on UTF-8 boundaries) that fits,
+with every slot, team, controller and human name untouched and the pinned framed
+sizes on both sides so the ceiling cannot drift smaller unnoticed. An irreducible
+roster (empty names still over budget) keeps its existing hard failure. The contract
+runs through the production builder used by validation, the initial send and every
+retry in one place.
+
 The Rust [Venom Mine handoff fixture](../fixtures/behavior/venom-mine-handoff-v1.json)
 pins the supported hostile scan and instance-local result bindings across
 renumbered graphs. The server rejects different filters or mismatched scopes

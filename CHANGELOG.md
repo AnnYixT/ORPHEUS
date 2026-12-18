@@ -4,6 +4,12 @@ This log records tested changes and their acceptance status. Entries are grouped
 
 ## Unreleased
 
+- **Localized roster budget:** the shared match-roster builder now checks the real framed datagram size and,
+  only on overflow, projects every bot display name to the largest common UTF-8-boundary byte ceiling that fits,
+  so a localized full roster is delivered bounded (identical for validation, the initial send and every retry)
+  instead of rejecting the owner body creation at the lobby screen. A synthetic fixture pins the fitting
+  pass-through and the projected sizes; original-client entry and spawn in a Russian Practice Range were accepted.
+
 - **Authored summoned-entity owners:** preserve the authored owner independently of the creating body through pet creation, component 72 and late-join snapshots, including explicit zero and creator transfers. Synthetic tests cover creation and relation cases; a prepared Reinhardt barrier diagnostic exercised its owner selector and receiver. The mapping to component 72 follows donor inference. A local 104319 client playtest on the uncommitted candidate still found the barrier invisible; barrier interception was not verified in the client.
 
 - **Generic player state completion:** restore the earlier structural compatibility for untimed parent-owned states with an authored finish/end continuation; states without a continuation remain parent-controlled. Synthetic cases and a prepared 104319 ability-sequence diagnostic cover the fallback. In a local 104319 client playtest on the uncommitted candidate, Reinhardt's Fire Strike was visible but distorted, Charge moved and stunned but did not pin and no impact damage was observed, and subsequent abilities were reported blocked after contact. Earthshatter damaged and stunned without its wave or target animations. Native semantics and complete original-client acceptance remain open.

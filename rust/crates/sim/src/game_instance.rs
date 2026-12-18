@@ -1,9 +1,11 @@
 //! Match entry and roster messages shared by team modes and free-for-all.
 
+use crate::game_messages::encode;
 use crate::jam_codec::{
-    Fields,
+    Fields, Schemas,
     Value::{Array, Bool, String, Struct, Unsigned},
 };
+use crate::world::{MAX_PAYLOAD, frame};
 use crate::{game_content::GameMap, game_messages::Message, room_primitives::SPECTATOR_TEAM};
 
 pub const RETAIL_QUANTA: u32 = 16_000;
@@ -149,6 +151,86 @@ impl Instance<'_> {
             fields: Fields::from([(0x78, Struct(self.roster(viewer)))]),
         }
     }
+}
+
+/// Framed single-reliable payload length of a roster message, in bytes.
+/// A message that cannot be encoded or framed reports [`usize::MAX`] so the
+/// caller treats it as over budget and surfaces its existing hard failure.
+fn framed_len(schemas: &Schemas, message: &Message) -> usize {
+    match encode(schemas, message.id, &message.fields) {
+        Ok(bytes) => {
+            frame(u32::MAX, u32::MAX, &[(0, bytes)], &[], &[]).map_or(usize::MAX, |p| p.len())
+        }
+        Err(_) => usize::MAX,
+    }
+}
+
+/// Borrowed prefix of `name` of at most `ceiling` bytes, never splitting a
+/// UTF-8 char (no allocation for the binary-search probes).
+fn truncate_to(name: &str, ceiling: usize) -> &str {
+    if name.len() <= ceiling {
+        return name;
+    }
+    let mut end = ceiling;
+    while end > 0 && !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    &name[..end]
+}
+
+/// Return the shared bot roster message as-is when it fits the game datagram
+/// budget, otherwise with the largest common display-name byte ceiling that
+/// makes it fit.
+///
+/// The full framed payload (all bot names intact) is measured with the real
+/// `schemas` and `frame`. When it already fits, that byte-identical message is
+/// returned. Otherwise `bots` whose names exceed a binary-searched ceiling are
+/// truncated to a UTF-8 boundary; every slot, team, controller, human name, and
+/// any bot name already at or below the ceiling is left untouched. The search
+/// yields the maximum fitting ceiling so a roster that can be shown stays as
+/// full as possible. If no ceiling fits (bot names already emptied and still
+/// over budget), the untruncated message is returned unchanged so the caller
+/// raises its existing irreducible over-budget failure. The caller must use the
+/// returned message for validation, the initial send, and every retry so all
+/// three agree on the same bounded result.
+pub fn roster_fitting_budget(
+    schemas: &Schemas,
+    bots: &[SeatedBot<'_>],
+    build: impl Fn(&[SeatedBot<'_>]) -> Message,
+) -> Message {
+    let full = build(bots);
+    if framed_len(schemas, &full) <= MAX_PAYLOAD {
+        return full;
+    }
+    let highest = bots.iter().map(|bot| bot.name.len()).max().unwrap_or(0);
+    let mut best: Option<Message> = None;
+    let mut low = 0usize;
+    let mut high = highest;
+    while low <= high {
+        let ceiling = low + (high - low) / 2;
+        let truncated: Vec<SeatedBot<'_>> = bots
+            .iter()
+            .map(|bot| SeatedBot {
+                slot: bot.slot,
+                controller: bot.controller,
+                name: truncate_to(bot.name, ceiling),
+                team: bot.team,
+            })
+            .collect();
+        let message = build(&truncated);
+        if framed_len(schemas, &message) <= MAX_PAYLOAD {
+            best = Some(message);
+            if ceiling == high {
+                break;
+            }
+            low = ceiling + 1;
+        } else if ceiling == 0 {
+            break;
+        } else {
+            high = ceiling - 1;
+        }
+    }
+    best.unwrap_or(full)
 }
 
 pub fn ownership(viewer: u32) -> Message {

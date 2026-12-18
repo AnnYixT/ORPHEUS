@@ -370,6 +370,8 @@ project mesh support onto the selected face and limit abrupt upward landing
 correction. The 1,536-pose reference, slope support, and capsule recovery
 checks passed on the same audited runtime. Original-client acceptance is open.
 
+The shared match roster now projects localized display names to the largest fitting UTF-8-boundary ceiling when the datagram budget overflows, with a synthetic contract pinning the sizes; a Russian Practice Range entry and spawn were accepted on the candidate.
+
 The native deriver now indexes movement and expanded-ray static roots
 independently from 104319 entity definitions and model shapes. Both views keep
 the original client placement ordinals. The fresh-pack audit verified
