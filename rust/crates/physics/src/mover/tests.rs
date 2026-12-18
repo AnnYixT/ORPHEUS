@@ -1400,7 +1400,7 @@ fn scripted_drive_endings_follow_the_reference_threshold_rule() {
     // and drops it once a terminal was consumed; the mover itself keeps
     // no self-clearing state. Rules mirrored from `_move_to`
     // (mover.py:215, 942-946, 1502-1536): a pose that keeps closing the
-    // line — a graze along a face included — keeps the drive, only a
+    // line вЂ” a graze along a face included вЂ” keeps the drive, only a
     // pose that closes less than half a quantisation ends it (Blocked,
     // routed and plug-tested in `move_to.rs`), arrival within the
     // quantisation ends it (Arrived), and a drive too slow to cover one
@@ -2887,4 +2887,161 @@ fn surface_target_stays_under_low_overhang_when_stepping_under_ceiling() {
         "{:?}",
         mover.pose().position
     );
+}
+
+#[test]
+fn airborne_jump_cancel_release_keeps_the_pose_velocity_once() {
+    // Contract fixture: one airborne fixed-target drive, cancelled by a jump.
+    let case: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../fixtures/behavior/owner-jump-cancel-v1.json"
+    ))
+    .unwrap();
+    let input = &case["input"];
+    let expected = &case["expected"];
+    let feet: [f64; 3] = serde_json::from_value(input["feet"].clone()).unwrap();
+    let category = input["category"].as_u64().unwrap() as u16;
+    let frame = input["frame"].as_u64().unwrap() as u32;
+    let second_frame = input["second_frame"].as_u64().unwrap() as u32;
+    let third_frame = input["third_frame"].as_u64().unwrap() as u32;
+    let dt = input["dt"].as_f64().unwrap();
+    let measured: [f64; 3] = serde_json::from_value(expected["measured_velocity"].clone()).unwrap();
+    let keep_forward = expected["kept_minimum_forward"].as_f64().unwrap();
+    let max_decay = expected["kept_maximum_vertical_decay"].as_f64().unwrap();
+    let empty = TriangleIndex::new([]).unwrap();
+    let mut mover = Mover::new(
+        MoverSettings::default(),
+        Arc::new(ContactWorld::new(vec![]).unwrap()),
+        feet,
+        0,
+        category,
+    )
+    .unwrap();
+    let key = MoveToKey {
+        instance: 1,
+        raw: 0,
+        activation: 1,
+        start_ms: 0,
+    };
+    let destination: [f64; 3] = serde_json::from_value(input["destination"].clone()).unwrap();
+    let speed = input["speed"].as_f64().unwrap();
+    let drive = (destination, speed);
+    mover.set_owner_move(Some((key, drive.0, drive.1)));
+    mover.set_move_request(Some(drive));
+    mover
+        .step(
+            &empty,
+            Command {
+                frame,
+                ..Default::default()
+            },
+            dt,
+            |_, _| {},
+        )
+        .unwrap();
+    assert!(mover.is_airborne(), "an upward drive launches the body");
+    let live = mover.pose.velocity;
+    assert!(
+        live.iter()
+            .zip(measured)
+            .all(|(live, want)| (live - want).abs() < 1e-9),
+        "the pinned drive velocity drifted: {live:?}"
+    );
+    // The cancellation release: retire the drive bookkeeping without the
+    // withdrawal subtraction, exactly once, on the processed jump step.
+    mover.release_move_request();
+    mover.set_owner_move(None);
+    assert_eq!(
+        mover.pose.velocity, measured,
+        "a cancelled drive contributes no withdrawal subtraction"
+    );
+    // The preserved velocity is real: the next step flies on ballistically,
+    // decelerated only by gravity.
+    mover
+        .step(
+            &empty,
+            Command {
+                frame: second_frame,
+                ..Default::default()
+            },
+            dt,
+            |_, _| {},
+        )
+        .unwrap();
+    let after = mover.pose.velocity;
+    assert!(
+        after[2] > keep_forward && after[1] <= live[1] && after[1] > live[1] - max_decay,
+        "the kept velocity must continue ballistically: {live:?} -> {after:?}"
+    );
+    // Exactly once: nothing remains to preserve afterwards, and the drive
+    // state is gone (a second release is a no-op; with no drive held at all a
+    // third release must not arm the keep either).
+    mover.release_move_request();
+    assert!(!mover.drive_release_keep);
+    assert!(mover.move_request.is_none());
+    mover.release_move_request();
+    assert!(!mover.drive_release_keep);
+    // A superseding external impulse due on the kept step is preserved: the
+    // keep retains the pose velocity after the queued changes were applied.
+    mover.set_owner_move(Some((key, drive.0, drive.1)));
+    mover.set_move_request(Some(drive));
+    mover
+        .step(
+            &empty,
+            Command {
+                frame: third_frame,
+                ..Default::default()
+            },
+            dt,
+            |_, _| {},
+        )
+        .unwrap();
+    let impulse = [0.0, 0.0, 6.0];
+    mover.queue_velocity_change(third_frame + 1, VelocityChange::Impulse(impulse));
+    let before = mover.pose.velocity;
+    mover.release_move_request();
+    assert!(mover.drive_release_keep);
+    mover
+        .step(
+            &empty,
+            Command {
+                frame: third_frame + 1,
+                ..Default::default()
+            },
+            dt,
+            |_, _| {},
+        )
+        .unwrap();
+    assert!(
+        mover.pose.velocity[2] > before[2] + impulse[2] - 0.01,
+        "the cancelled drive must not swallow the external impulse: {before:?} -> {:?}",
+        mover.pose.velocity
+    );
+    assert!(
+        !mover.drive_release_keep,
+        "the keep is consumed in one step"
+    );
+    // The ordinary retirement path is untouched: a fresh drive withdrawn
+    // without a release still subtracts its contribution.
+    mover.set_owner_move(Some((key, drive.0, drive.1)));
+    mover.set_move_request(Some(drive));
+    mover
+        .step(
+            &empty,
+            Command {
+                frame: third_frame,
+                ..Default::default()
+            },
+            dt,
+            |_, _| {},
+        )
+        .unwrap();
+    let with_drive = mover.pose.velocity;
+    let contribution = mover.owner_drive_velocity;
+    mover.set_owner_move(None);
+    for axis in 0..3 {
+        assert!(
+            (mover.pose.velocity[axis] - (with_drive[axis] - contribution[axis])).abs() < 1e-8,
+            "normal retirement still subtracts the drive contribution"
+        );
+    }
 }

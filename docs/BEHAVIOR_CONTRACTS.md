@@ -30,16 +30,6 @@ The [rigid lifecycle contract](../fixtures/behavior/room-dynamic-definition-life
 
 ORPHEUS stores language-neutral JSON contracts under `fixtures/behavior/`. Cross-language consumers compare Python (`main`) and Rust (`rust`) through production code paths. Rust-only regression contracts identify their narrower scope explicitly. Public fixtures use synthetic inputs.
 
-The Rust-only [localized roster budget fixture](../fixtures/behavior/localized-roster-budget-v1.json)
-pins the shared match-roster datagram contract with synthetic localized display names:
-a roster that fits is returned byte-identical; an over-budget roster is returned with
-the largest common display-name byte ceiling (cut on UTF-8 boundaries) that fits,
-with every slot, team, controller and human name untouched and the pinned framed
-sizes on both sides so the ceiling cannot drift smaller unnoticed. An irreducible
-roster (empty names still over budget) keeps its existing hard failure. The contract
-runs through the production builder used by validation, the initial send and every
-retry in one place.
-
 The Rust-only [owner locomotion reconciliation fixture](../fixtures/behavior/owner-locomotion-reconciliation-v1.json)
 pins frame-based correction eligibility. Mounted mobility blocker classes contribute their state sites once
 at mount (never a kit-wide static veto); eligibility is recomputed from the VM's active state indices on
@@ -60,16 +50,6 @@ Natural completion still retires through the ordinary subtraction path, and a
 held jump, a command gap, or an earlier retirement never consume the release. The
 synthetic lane is pinned by the `airborne_jump_cancel_release_keeps_the_pose_velocity_once`
 unit test and the authored-graph case by the prepared hook lane.
-
-The Rust-only [localized roster budget fixture](../fixtures/behavior/localized-roster-budget-v1.json)
-pins the shared match-roster datagram contract with synthetic localized display names:
-a roster that fits is returned byte-identical; an over-budget roster is returned with
-the largest common display-name byte ceiling (cut on UTF-8 boundaries) that fits,
-with every slot, team, controller and human name untouched and the pinned framed
-sizes on both sides so the ceiling cannot drift smaller unnoticed. An irreducible
-roster (empty names still over budget) keeps its existing hard failure. The contract
-runs through the production builder used by validation, the initial send and every
-retry in one place.
 
 The Rust-only [localized roster budget fixture](../fixtures/behavior/localized-roster-budget-v1.json)
 pins the shared match-roster datagram contract with synthetic localized display names:

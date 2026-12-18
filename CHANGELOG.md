@@ -4,19 +4,18 @@ This log records tested changes and their acceptance status. Entries are grouped
 
 ## Unreleased
 
-- **Localized roster budget:** the shared match-roster builder now checks the real framed datagram size and,
-  only on overflow, projects every bot display name to the largest common UTF-8-boundary byte ceiling that fits,
-  so a localized full roster is delivered bounded (identical for validation, the initial send and every retry)
-  instead of rejecting the owner body creation at the lobby screen. A synthetic fixture pins the fitting
-  pass-through and the projected sizes; original-client entry and spawn in a Russian Practice Range were accepted.
-
-
 - **Owner movement reconciliation:** mounted mobility blocker classes contribute their state sites once at
   graph mount (no kit-wide static veto) and eligibility is recomputed from the VM's active state indices on every
   completed posed step, so an aim-down-sights or other camera-only state no longer blanks the owner correction
   channel while an actually active movement drive still does. A pinned synthetic fixture covers the eligibility
   phases and the prepared Practice Range movement probe covers the live ADS channel. Original-client walking,
   scoped motion and hit alignment on Widowmaker and Ana were accepted on the candidate.
+
+- **Airborne jump cancellation:** a player jump that cancels an active airborne fixed-target drive on its
+  processed command now keeps the drive's measured velocity exactly once (no withdrawal subtraction, no added
+  impulse) instead of dropping the body dead, while natural drive completion still retires normally; a held
+  jump, a command gap, or an earlier retirement never consume the release. Synthetic unit fixture and prepared
+  hook lanes cover both paths; original-client hook cancellation without rollback was accepted on the candidate.
 
 - **Localized roster budget:** the shared match-roster builder now checks the real framed datagram size and,
   only on overflow, projects every bot display name to the largest common UTF-8-boundary byte ceiling that fits,

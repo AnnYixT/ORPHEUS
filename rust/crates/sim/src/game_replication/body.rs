@@ -9,10 +9,17 @@ pub(super) struct StepBuffers<'a> {
 }
 
 pub(crate) fn stage_scripted_motion(runtime: &mut dyn OwnerBodyRuntime, mover: &mut Mover) {
+    let release = runtime.take_owner_motion_release(mover.pose().frame);
     if mover.is_stunned() {
         // Consume VM motion produced while controls are blocked.
         runtime.take_scripted_motion();
         return;
+    }
+    if release && mover.is_airborne() && !mover.has_pending_script_motion() {
+        // Airborne jump cancellation with no superseding motion queued: drop
+        // the drive bookkeeping without subtraction; the step keeps the pose
+        // velocity (which already carries any due external impulses).
+        mover.release_move_request();
     }
     mover.set_owner_move(runtime.owner_move());
     if mover.has_pending_script_motion() {
