@@ -203,7 +203,7 @@ impl State {
                 });
             }
             for initial in std::iter::once(true).chain(room.world.is_some().then_some(false)) {
-                let roster = room.message(0, initial)?;
+                let roster = room.message(0, initial, &schemas)?;
                 let bytes = encode(&schemas, roster.id, &roster.fields)?;
                 let payload = frame(u32::MAX, u32::MAX, &[(0, bytes)], &[], &[])?;
                 if payload.len() > MAX_PAYLOAD {

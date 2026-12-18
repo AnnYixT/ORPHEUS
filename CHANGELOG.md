@@ -4,6 +4,27 @@ This log records tested changes and their acceptance status. Entries are grouped
 
 ## Unreleased
 
+- **Owner drive completion:** an accepted same-frame move result now retains ordinary drive retirement even when a fresh jump is pressed; a cancelled scope still discards its stale result. Synthetic tests cover the ordering; exact-frame original-client acceptance is pending.
+
+- **Owner movement reconciliation:** mounted mobility blocker classes contribute their state sites once at
+  graph mount (no kit-wide static veto) and eligibility is recomputed from the VM's active state indices on every
+  completed posed step, so an aim-down-sights or other camera-only state no longer blanks the owner correction
+  channel while an actually active movement drive still does. A pinned synthetic fixture covers the eligibility
+  phases and the prepared Practice Range movement probe covers the live ADS channel. Original-client walking,
+  scoped motion and hit alignment on Widowmaker and Ana were accepted on the candidate.
+
+- **Airborne jump cancellation:** a player jump that cancels an active airborne fixed-target drive on its
+  processed command now keeps the drive's measured velocity exactly once (no withdrawal subtraction, no added
+  impulse) instead of dropping the body dead, while natural drive completion still retires normally; a held
+  jump, a command gap, or an earlier retirement never consume the release. Synthetic unit fixture and prepared
+  hook lanes cover both paths; original-client hook cancellation without rollback was accepted on the candidate.
+
+- **Localized roster budget:** the shared match-roster builder now checks the real framed datagram size and,
+  only on overflow, projects every bot display name to the largest common UTF-8-boundary byte ceiling that fits,
+  so a localized full roster is delivered bounded (identical for validation, the initial send and every retry)
+  instead of rejecting the owner body creation at the lobby screen. A synthetic fixture pins the fitting
+  pass-through and the projected sizes; original-client entry and spawn in a Russian Practice Range were accepted.
+
 - **Authored summoned-entity owners:** preserve the authored owner independently of the creating body through pet creation, component 72 and late-join snapshots, including explicit zero and creator transfers. Synthetic tests cover creation and relation cases; a prepared Reinhardt barrier diagnostic exercised its owner selector and receiver. The mapping to component 72 follows donor inference. A local 104319 client playtest on the uncommitted candidate still found the barrier invisible; barrier interception was not verified in the client.
 
 - **Generic player state completion:** restore the earlier structural compatibility for untimed parent-owned states with an authored finish/end continuation; states without a continuation remain parent-controlled. Synthetic cases and a prepared 104319 ability-sequence diagnostic cover the fallback. In a local 104319 client playtest on the uncommitted candidate, Reinhardt's Fire Strike was visible but distorted, Charge moved and stunned but did not pin and no impact damage was observed, and subsequent abilities were reported blocked after contact. Earthshatter damaged and stunned without its wave or target animations. Native semantics and complete original-client acceptance remain open.

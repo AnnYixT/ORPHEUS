@@ -135,6 +135,7 @@ fn move_result_only_ends_the_activation_that_requested_it() {
         .queue_move_result(3, old, MoveOutcome::Arrived)
         .unwrap();
     component.advance_frame(3, &mut world).unwrap();
+    assert_eq!(component.take_delivered_move_result(), None);
     assert_eq!(key(&component), current);
     assert_eq!(
         component.snapshot().unwrap().variables.get(&73),
@@ -148,6 +149,8 @@ fn move_result_only_ends_the_activation_that_requested_it() {
         .queue_move_result(4, current, MoveOutcome::Blocked)
         .unwrap();
     component.advance_frame(4, &mut world).unwrap();
+    assert_eq!(component.take_delivered_move_result(), Some(current));
+    assert_eq!(component.take_delivered_move_result(), None);
     let snapshot = component.snapshot().unwrap();
     assert!(snapshot.instances[&9].states[&0].move_request().is_none());
     assert_eq!(snapshot.variables.get(&73), Some(&Value::Integer(1)));

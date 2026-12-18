@@ -4629,6 +4629,8 @@ fn prepared_wheel_packet_bindings_reach_both_authored_handlers() {
             wheel_delivery_frame: FIRST_TICK,
             charge_binding: None,
             continuous_corrections: false,
+            movement_blockers: Arc::new(std::collections::BTreeSet::new()),
+            drive_jump_cancelled: None,
             ult_charge_scale: 1.0,
             ult_charge_inhibited: false,
         };
@@ -7048,4 +7050,184 @@ fn body_world_hardpoint_provider_preserves_selected_frame_and_body_yaw() {
             );
         }
     }
+}
+
+#[test]
+fn mounted_blockers_pin_only_active_capable_state_sites() {
+    let node = |pos: u16, rid: u16, state: Option<u16>, class: &str, fields: serde_json::Value| {
+        serde_json::json!({
+            "pos": pos, "uid": pos, "rid": rid, "remote": -1, "state": state,
+            "class": class, "client_only": false, "server_only": false,
+            "fields": fields
+        })
+    };
+    let bundle = serde_json::json!({
+        "version": 1,
+        "graphs": [
+            {
+                "index": 621, "items": 4,
+                "header": {"m_nodesBitCount": 3, "m_statesBitCount": 2,
+                           "m_remoteSyncNodesBitCount": 2, "m_syncVarsBitCount": 2},
+                "fields": {}, "containers": {}, "unknown_nodes": [],
+                "states": [], "entries": [0], "remote": [], "sync_vars": [],
+                "nodes": [
+                    node(0, 0, None, "STUStatescriptEntryGameMessage", serde_json::json!({})),
+                    node(1, 1, Some(1), "STUStatescriptStateMoveTo", serde_json::json!({})),
+                    node(2, 2, None, "STU_316CFEF2",
+                         serde_json::json!({"m_9B7A63EA": {"$": "STU_ED2B22BD"}})),
+                    node(3, 3, Some(3), "STU_6154B909", serde_json::json!({}))
+                ]
+            },
+            {
+                "index": 630, "items": 1,
+                "header": {"m_nodesBitCount": 1, "m_statesBitCount": 1,
+                           "m_remoteSyncNodesBitCount": 1, "m_syncVarsBitCount": 1},
+                "fields": {}, "containers": {}, "unknown_nodes": [],
+                "states": [], "entries": [0], "remote": [], "sync_vars": [],
+                "nodes": [
+                    node(0, 0, None, "STUStatescriptEntryGameMessage", serde_json::json!({}))
+                ]
+            }
+        ],
+        "bodies": {},
+        "missing": []
+    });
+    let graphs = GraphStore::from_json(&serde_json::to_vec(&bundle).unwrap()).unwrap();
+    let roots = [Root::new(0, 621), Root::new(1, 630)];
+    // Only real states of blocker classes mount; plain action variants of the
+    // camera-aim class and unrelated graphs do not veto anything.
+    assert_eq!(
+        mount_movement_blockers(&graphs, &roots),
+        BTreeSet::from([(621u32, 1u16), (621, 3)])
+    );
+}
+
+fn movement_blocker_spawn_bundle(state_rid: u16) -> serde_json::Value {
+    serde_json::json!({
+        "version": 1,
+        "graphs": [
+            {
+                "index": 621, "items": 2,
+                "header": {"m_nodesBitCount": 2, "m_statesBitCount": 2,
+                           "m_remoteSyncNodesBitCount": 2, "m_syncVarsBitCount": 2},
+                "fields": {}, "containers": {}, "unknown_nodes": [],
+                "states": [], "entries": [0], "remote": [], "sync_vars": [],
+                "nodes": [
+                    {"pos": 0, "uid": 0, "rid": 0, "remote": -1, "state": null,
+                     "class": "STUStatescriptEntryGameMessage", "client_only": false,
+                     "server_only": false, "fields": {}},
+                    {"pos": 1, "uid": 1, "rid": state_rid, "remote": -1, "state": 1,
+                     "class": "STUStatescriptStateMoveTo", "client_only": false,
+                     "server_only": false, "fields": {}}
+                ]
+            }
+        ],
+        "bodies": {
+            "0x040000000000AF12": {
+                "hero": "0x02E000000000AF12",
+                "name": "Movement blocker fixture",
+                "graphs": [{"graph": 621, "m_75408640": 0}],
+                "manager": null, "weapons": []
+            }
+        },
+        "missing": []
+    })
+}
+
+fn movement_blocker_spawn_factory(roots: Vec<Root>) -> PlayerBodyFactory {
+    use crate::game_content::PRACTICE_RANGE_MODE;
+    let bundle = movement_blocker_spawn_bundle(1);
+    let graphs = Arc::new(GraphStore::from_json(&serde_json::to_vec(&bundle).unwrap()).unwrap());
+    let codecs = Arc::new(CodecTable::from_json(r#"{"classes":{}}"#).unwrap());
+    let hero = Hero {
+        guid: 0x02e0_0000_0000_af12,
+        name: "Fixture".into(),
+        role: "Damage".into(),
+        body: 0x0400_0000_0000_af12,
+    };
+    let (mut factory, _) = fixture_body_factory();
+    factory.graphs = Arc::clone(&graphs);
+    factory.codecs = Arc::clone(&codecs);
+    factory.mode = PRACTICE_RANGE_MODE;
+    factory.hero = hero.guid;
+    factory.body = hero.body;
+    factory.roots = roots;
+    let body = graphs.bodies().values().next().unwrap();
+    factory.variables = crate::script_init::player_entity_variables(body, 400.0, 400.0);
+    factory.movement_blockers = Arc::new(mount_movement_blockers(&graphs, &factory.roots));
+    factory.charge_route =
+        charge::ChargeRoute::prepare(&graphs, body, factory.mode, &factory.roots).unwrap();
+    factory
+}
+
+#[test]
+fn spawn_verdict_blanks_only_for_an_initially_active_mobility_state() {
+    let (_, spawn) = fixture_body_factory();
+    let setup = OwnerBodySetup::default();
+    // Dormant mount: the MoveTo site is mounted but not begun at spawn.
+    let dormant = movement_blocker_spawn_factory(vec![Root::new(1, 621)]);
+    let runtime = dormant.start_runtime(spawn, setup.clone()).unwrap();
+    assert!(
+        runtime.continuous_corrections(),
+        "a dormant mobility state keeps the spawned owner eligible"
+    );
+    // Initially active mount: the same site begun at mount (the production
+    // route for run-start mobility roots) blanks the spawn verdict.
+    let active = movement_blocker_spawn_factory(vec![Root::listener(1, 621, Some(1))]);
+    let runtime = active.start_runtime(spawn, setup).unwrap();
+    assert!(
+        !runtime.continuous_corrections(),
+        "an initially active mobility state must blank eligibility at spawn"
+    );
+}
+#[test]
+fn jump_cancellation_requires_a_surviving_drive_and_a_fresh_press() {
+    // Positive: the VM alone retired a live drive on a fresh press.
+    assert!(super::lifecycle::is_jump_cancellation(
+        true, true, false, false, true
+    ));
+    // Negative controls: replacement leaves the drive live after the VM...
+    assert!(!super::lifecycle::is_jump_cancellation(
+        true, true, true, false, true
+    ));
+    // ...a coincident natural completion is gone before the VM step...
+    assert!(!super::lifecycle::is_jump_cancellation(
+        true, false, false, false, true
+    ));
+    // ...an absent drive never classifies...
+    assert!(!super::lifecycle::is_jump_cancellation(
+        false, false, false, false, true
+    ));
+    // ...a held jump button never fires...
+    assert!(!super::lifecycle::is_jump_cancellation(
+        true, true, false, true, true
+    ));
+    // ...and no press, no cancellation.
+    assert!(!super::lifecycle::is_jump_cancellation(
+        true, true, false, false, false
+    ));
+}
+
+#[test]
+fn owner_motion_release_requires_its_own_present_frame_once() {
+    use crate::game_replication::OwnerBodyRuntime as _;
+    let (_, spawn) = fixture_body_factory();
+    let factory = movement_blocker_spawn_factory(vec![Root::new(1, 621)]);
+    let mut runtime = factory
+        .start_runtime(spawn, OwnerBodySetup::default())
+        .unwrap();
+    // Absent stamp: nothing to consume, with or without a frame.
+    assert!(!runtime.take_owner_motion_release(Some(10)));
+    assert!(!runtime.take_owner_motion_release(None));
+    // A stale frame consumes the stamp but does not release.
+    runtime.drive_jump_cancelled = Some(10);
+    assert!(!runtime.take_owner_motion_release(Some(11)));
+    runtime.drive_jump_cancelled = Some(10);
+    // A missing current frame never matches a present stamp (None/None rule).
+    assert!(!runtime.take_owner_motion_release(None));
+    runtime.drive_jump_cancelled = Some(10);
+    // The matching frame releases exactly once...
+    assert!(runtime.take_owner_motion_release(Some(10)));
+    // ...and a repeated consumption on the same frame does not release again.
+    assert!(!runtime.take_owner_motion_release(Some(10)));
 }

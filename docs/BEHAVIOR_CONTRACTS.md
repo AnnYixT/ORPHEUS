@@ -30,6 +30,39 @@ The [rigid lifecycle contract](../fixtures/behavior/room-dynamic-definition-life
 
 ORPHEUS stores language-neutral JSON contracts under `fixtures/behavior/`. Cross-language consumers compare Python (`main`) and Rust (`rust`) through production code paths. Rust-only regression contracts identify their narrower scope explicitly. Public fixtures use synthetic inputs.
 
+The Rust-only owner jump-cancel fixture also pins a fresh jump on the same frame as an accepted natural arrival: the drive velocity retires normally. A scope cancelled before result delivery still discards the stale result and follows the jump release path.
+
+The Rust-only [owner locomotion reconciliation fixture](../fixtures/behavior/owner-locomotion-reconciliation-v1.json)
+pins frame-based correction eligibility. Mounted mobility blocker classes contribute their state sites once
+at mount (never a kit-wide static veto); eligibility is recomputed from the VM's active state indices on
+completed posed steps, so dormant mobility, plain locomotion and camera-only states (aim-down-sights) keep
+the owner reconciliation channel open, while an actually active movement drive blanks it. The synthetic phase
+sequence pins the transitions: an ineligible span opens no voluntary history, a mandatory motion window inside
+the span opens and preserves it, the pending mandatory candidate survives the span, and re-eligibility resumes
+recording from the current pose. Frame ACK and the stale-correction guard keep their previous behavior. The
+mount-site extraction is pinned by the `mounted_blockers_pin_only_active_capable_state_sites` unit test and
+the end-to-end dormant-ADS channel by the prepared Practice Range movement probe.
+
+The Rust-only [owner jump-cancel fixture](../fixtures/behavior/owner-jump-cancel-v1.json)
+pins the airborne jump cancellation of an active fixed-target drive: one processed
+command step whose only jump transition is a fresh press retires the drive without
+the withdrawal subtraction and without an added impulse, keeping the pinned measured
+velocity for exactly one retirement step; the body flies on under gravity alone.
+Natural completion still retires through the ordinary subtraction path, and a
+held jump, a command gap, or an earlier retirement never consume the release. The
+synthetic lane is pinned by the `airborne_jump_cancel_release_keeps_the_pose_velocity_once`
+unit test and the authored-graph case by the prepared hook lane.
+
+The Rust-only [localized roster budget fixture](../fixtures/behavior/localized-roster-budget-v1.json)
+pins the shared match-roster datagram contract with synthetic localized display names:
+a roster that fits is returned byte-identical; an over-budget roster is returned with
+the largest common display-name byte ceiling (cut on UTF-8 boundaries) that fits,
+with every slot, team, controller and human name untouched and the pinned framed
+sizes on both sides so the ceiling cannot drift smaller unnoticed. An irreducible
+roster (empty names still over budget) keeps its existing hard failure. The contract
+runs through the production builder used by validation, the initial send and every
+retry in one place.
+
 The Rust [Venom Mine handoff fixture](../fixtures/behavior/venom-mine-handoff-v1.json)
 pins the supported hostile scan and instance-local result bindings across
 renumbered graphs. The server rejects different filters or mismatched scopes

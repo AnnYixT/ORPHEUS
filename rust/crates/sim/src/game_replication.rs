@@ -294,6 +294,17 @@ pub trait OwnerBodyRuntime: Send + Sync {
         None
     }
 
+    /// The just-processed step retired an active owner drive through a fresh
+    /// raw command jump (player cancellation, not completion), stamped with the
+    /// processing command frame: the mover keeps the pose's measured velocity
+    /// exactly once for that same frame instead of subtracting the drive
+    /// contribution, without any added impulse. The stamp is always consumed,
+    /// so a missed frame cannot leak a late release.
+    fn take_owner_motion_release(&mut self, at_frame: Option<u32>) -> bool {
+        let _ = at_frame;
+        false
+    }
+
     fn active_tether(&self) -> Option<crate::script_init::TetherConstraint> {
         None
     }

@@ -370,6 +370,15 @@ project mesh support onto the selected face and limit abrupt upward landing
 correction. The 1,536-pose reference, slope support, and capsule recovery
 checks passed on the same audited runtime. Original-client acceptance is open.
 
+Owner movement reconciliation now gates the correction channel by actually
+active mounted mobility states instead of a kit-wide static veto, an airborne
+jump cancellation keeps the cancelled drive's measured velocity for the one
+retirement step, and the shared match roster projects localized display names to
+the largest fitting UTF-8-boundary ceiling when the datagram budget overflows.
+Synthetic contracts cover all three; the original client entered a Russian
+Practice Range, spawned, and walked, scoped, took hits and cancelled the hook in
+the air without rollback on the accepted candidate.
+
 The native deriver now indexes movement and expanded-ray static roots
 independently from 104319 entity definitions and model shapes. Both views keep
 the original client placement ordinals. The fresh-pack audit verified

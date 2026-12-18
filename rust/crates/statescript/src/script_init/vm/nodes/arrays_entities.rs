@@ -771,7 +771,9 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         }
         // The public reference host maps successful travel to FINISH and
         // obstructed travel to ABORT (match.py, body_command).
-        self.end(state_key, outcome == MoveOutcome::Arrived, 0)
+        self.end(state_key, outcome == MoveOutcome::Arrived, 0)?;
+        self.machine.delivered_move_result = Some(key);
+        Ok(())
     }
 
     pub(in crate::script_init) fn begin_static_target(

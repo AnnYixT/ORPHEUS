@@ -30,6 +30,7 @@ pub fn abyss_floor(lowest: f64) -> f64 {
 }
 const EPSILON: f64 = 1.1754943508222875e-36;
 
+mod mover_release;
 mod room_contacts;
 mod velocity;
 pub use velocity::{VelocityChange, sample_movement_flags};
@@ -62,6 +63,9 @@ pub struct Mover {
     owner_move_result: Option<(u32, MoveToKey, MoveOutcome)>,
     /// measured velocity along the last posed drive; retired when its request leaves
     owner_drive_velocity: [f64; 3],
+    // Armed by an airborne jump cancel; the next solved step keeps the pose
+    // velocity once (impulses already applied) instead of recomputing it.
+    drive_release_keep: bool,
     /// Whether the last pose ran the owner-move drive AND moved the pose
     /// (reference: the owner's correction window opens on a committed,
     /// feet-moving drive pose only — a dt-discarded or fully seated drive
@@ -119,6 +123,7 @@ impl Mover {
             owner_move: None,
             owner_move_result: None,
             owner_drive_velocity: [0.0; 3],
+            drive_release_keep: false,
             drive_pose_moved: false,
             actor_contact: false,
             corrected_input: false,
@@ -467,6 +472,7 @@ impl Mover {
         self.scripted_motion = None;
         self.owner_move = None;
         self.owner_drive_velocity = [0.0; 3];
+        self.drive_release_keep = false;
         self.move_request = None;
         self.ball_roll_speed = None;
     }
@@ -490,9 +496,8 @@ impl Mover {
     }
 
     pub fn set_owner_move(&mut self, request: Option<(MoveToKey, [f64; 3], f64)>) {
-        if self.owner_move.is_some() && request.is_none() {
-            // fixed-target drive contributes movement only while owned; retire its measured
-            // component while preserving later impulses and perpendicular velocity
+        // Withdrawal subtracts the drive contribution unless already released.
+        if self.owner_move.is_some() && request.is_none() && !self.drive_release_keep {
             for axis in 0..3 {
                 self.pose.velocity[axis] -= self.owner_drive_velocity[axis];
             }
@@ -876,6 +881,8 @@ impl Mover {
         let ground = self.posture.ground();
         let mut velocity = if let Some(mv) = move_to_velocity {
             mv
+        } else if std::mem::take(&mut self.drive_release_keep) {
+            self.pose.velocity // one-step jump-cancel keep; no subtraction/impulse
         } else {
             let mut velocity = VelocityStep {
                 base: &base_settings,

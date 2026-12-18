@@ -1099,8 +1099,11 @@ fn prepared_bundle(widow_body: bool) -> (Vec<u8>, u64) {
     let item = trace_node["fields"]["m_0B1AA8CA"]["item"]
         .as_u64()
         .expect("authored trace state group");
-    // The synthetic T13f lane scenarios below pin eye-origin geometry ([0, 1.55, 0])
-    // without a skin-specific wrist hardpoint table.
+    // The synthetic lane scenarios below pin eye-origin geometry ([0, 1.55, 0])
+    // without a skin-specific wrist hardpoint table. The loader validates every
+    // reference frame against its reference position (catalog.rs), so the strip
+    // removes both sides of that pair; unmodeled frames would fail validation,
+    // and a frame whose position was removed looks like one.
     if let Some(bodies) = bundle
         .get_mut("bodies")
         .and_then(serde_json::Value::as_object_mut)
@@ -1113,6 +1116,7 @@ fn prepared_bundle(widow_body: bool) -> (Vec<u8>, u64) {
                 for entry in models {
                     if let Some(object) = entry.as_object_mut() {
                         object.remove("reference_positions");
+                        object.remove("reference_frames");
                     }
                 }
             }
@@ -2135,6 +2139,54 @@ fn owner_move_to_retired_body_cannot_drive_replacement_generation() {
     }
     assert!(replacement.active(2));
     assert!(!replacement.active(3));
+}
+
+#[test]
+fn natural_arrival_with_fresh_jump_retires_drive_velocity() {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../../fixtures/behavior/owner-jump-cancel-v1.json"
+    ))
+    .unwrap();
+    let case = &fixture["arrival_frame"];
+    for jump in [false, true] {
+        let mut h = Harness::new(1, false, None);
+        for _ in 0..case["steps_before_arrival"].as_u64().unwrap() {
+            h.step(SECONDARY);
+        }
+        assert!(h.active(1));
+        assert!(h.player().mover.is_airborne());
+        assert!(
+            h.player().mover.pose().velocity[0] > case["minimum_drive_velocity"].as_f64().unwrap()
+        );
+        h.step(SECONDARY | if jump { crate::commands::JUMP } else { 0 });
+        assert_eq!(
+            h.player().mover.owner_move_result(h.frame).unwrap().1,
+            MoveOutcome::Arrived
+        );
+        assert!(h.active(2));
+        assert!(!h.active(1));
+        let pose = h.player().mover.pose();
+        assert!(
+            pose.velocity[0].abs() < case["retired_velocity_tolerance"].as_f64().unwrap(),
+            "natural arrival must retire the drive, jump={jump}, pose={pose:?}"
+        );
+    }
+}
+
+#[test]
+fn scope_exit_before_queued_arrival_keeps_jump_release() {
+    let mut h = Harness::new(1, false, None);
+    for _ in 0..25 {
+        h.step(SECONDARY);
+    }
+    h.step(crate::commands::JUMP);
+    assert_eq!(
+        h.player().mover.owner_move_result(h.frame).unwrap().1,
+        MoveOutcome::Arrived
+    );
+    assert!(h.active(3), "scope exit must precede the queued arrival");
+    assert!(!h.active(2), "stale arrival must not finish the state");
+    assert!(h.player().mover.pose().velocity[0] > 9.0);
 }
 
 #[test]
@@ -4467,4 +4519,88 @@ fn prepared_venom_mine_kill_survives_ruleset_mounted_bots_when_pack_enriched() {
         "the mine lifecycle completed with a mounted bot in the room"
     );
     lane.complete();
+}
+
+impl HookLane {
+    fn position_vel(&self) -> ([f64; 3], [f64; 3]) {
+        let pose = self
+            .scene
+            .simulation()
+            .player_body(self.id)
+            .unwrap()
+            .mover
+            .pose();
+        (pose.position, pose.velocity)
+    }
+}
+
+/// An airborne jump on the processed command that cancels a live fixed-target
+/// hook drive keeps the measured velocity exactly once (no drive subtraction,
+/// no added impulse), while natural completion still retires to zero. Lanes run
+/// under gravity, so the preserved velocity must produce positive ballistic
+/// travel; the no-jump control must stop at the wall without preserved motion.
+/// The gap-exit and held-button negative controls are the lanes below.
+#[test]
+#[ignore = "requires an authorized 104319 runtime pack at ORPHEUS_RUNTIME_DIR"]
+fn prepared_hook_airborne_jump_cancel_preserves_momentum_once() {
+    const JUMP: u32 = 0x040;
+    const FIRE: u32 = 0x008;
+    let run = |jump: bool| -> ([f64; 3], [[f64; 3]; 3]) {
+        let mut lane = HookLane::flavors_from(true, panel_cache(4.0), 1.0, [0.0; 3]);
+        lane.step(0);
+        lane.step(FIRE);
+        let mut driving = false;
+        for _ in 0..20 {
+            lane.step(FIRE);
+            driving = lane
+                .states()
+                .iter()
+                .any(|state| state.move_to && state.active);
+            if driving {
+                break;
+            }
+        }
+        assert!(driving, "the authored hit branch must start the pull");
+        lane.step(FIRE);
+        if jump {
+            lane.step(FIRE | JUMP);
+        } else {
+            for _ in 0..60 {
+                lane.step(FIRE);
+                if lane
+                    .states()
+                    .iter()
+                    .all(|state| !(state.move_to && state.active))
+                {
+                    break;
+                }
+            }
+        }
+        let cancel = lane.position_vel().1;
+        let mut free = [([0.0; 3], [0.0; 3]); 3];
+        for frame in free.iter_mut() {
+            lane.step(FIRE);
+            *frame = lane.position_vel();
+        }
+        (cancel, free.map(|(_, velocity)| velocity))
+    };
+    let (cancel_vel, free) = run(true);
+    assert!(
+        cancel_vel[2] > 10.0 && free[0][2] > 10.0 && free[2][2] > 1.0,
+        "a fresh airborne jump cancel must keep the measured drive velocity and \
+         fly on ballistically: {cancel_vel:?} -> {free:?}"
+    );
+    assert!(
+        free[0][1] > free[1][1] && free[1][1] > free[2][1],
+        "gravity must decelerate the preserved vertical motion: {free:?}"
+    );
+    // The authored abort branch of this build's hook graph ends in a relocation
+    // node the extraction leaves unsupported, so position deltas after the
+    // cancel step are graph artifacts: velocity is the asserted contract.
+    let (cancel_vel, free) = run(false);
+    assert!(
+        cancel_vel.iter().all(|axis| axis.abs() < 0.6) && free[0][2] < 0.5,
+        "natural completion must retire the drive without preserved motion: \
+         {cancel_vel:?} -> {free:?}"
+    );
 }
