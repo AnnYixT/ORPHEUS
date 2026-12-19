@@ -786,7 +786,11 @@ fn hero_definition_resolves_only_an_unambiguous_body_declaration() {
 /// script component but binds no root graphs (the fixture's
 /// ``flight_controller`` record). Its flight controller must stay scriptless
 /// at creation so the idle sweep never reads an empty snapshot as a finished
-/// script; the flight lives past the no-active grace.
+/// script; the flight lives past the no-active grace. The record lists the
+/// script component class in ``components``, the field the store actually
+/// deserializes and the mount gate reads: without it the record never
+/// mounted a VM even before the fix, and the test would pass on the
+/// unfixed base instead of pinning the regression.
 #[test]
 fn a_graphless_record_flight_controller_survives_the_idle_sweep() {
     let mut pack = presentation_pack();
@@ -797,6 +801,7 @@ fn a_graphless_record_flight_controller_survives_the_idle_sweep() {
     json["entities"][controller["definition"].as_str().unwrap()] = json!({
         "hero": null, "name": "synthetic thrown mine", "manager": null,
         "weapons": [],
+        "components": ["STUStatescriptComponent"],
         "graphs": controller["bindings"],
         "script_component": {"$": "STUStatescriptComponent", "m_clientOnly": 0,
             "m_B634821A": [], "m_2D9815BA": {"$": "STUStatescriptSchema",
@@ -841,7 +846,9 @@ fn a_graphless_record_flight_controller_survives_the_idle_sweep() {
 /// controller must stay scriptless in this missing-data case for exactly
 /// the same reason as an empty binding list: mounting the VM would leave a
 /// snapshot without active states for the idle sweep to misread, retiring
-/// the live flight.
+/// the live flight. Like the empty-binding record above, this one declares
+/// the script component class in ``components`` so the unfixed base mounts
+/// the empty VM and the assertion actually guards the gate.
 #[test]
 fn a_missing_graph_reference_leaves_the_flight_controller_scriptless() {
     let mut pack = presentation_pack();
@@ -863,6 +870,7 @@ fn a_missing_graph_reference_leaves_the_flight_controller_scriptless() {
     json["entities"][controller["definition"].as_str().unwrap()] = json!({
         "hero": null, "name": "synthetic thrown mine", "manager": null,
         "weapons": [],
+        "components": ["STUStatescriptComponent"],
         "graphs": [{"graph": binding_graph, "m_1EB5A024": null,
             "m_75408640": 0}],
         "script_component": {"$": "STUStatescriptComponent", "m_clientOnly": 0,

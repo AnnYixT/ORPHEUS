@@ -9,11 +9,13 @@
   "flight_controller": {
     "definition": "0x0400000000000901",
     "bindings": [],
+    "script_component": true,
     "expected_mount": "scriptless"
   },
   "graphless_reference": {
     "definition": "0x0400000000000902",
     "binding_graph": "0x0777",
+    "script_component": true,
     "expected_mount": "scriptless"
   },
   "idle_graph": "0x0102",
