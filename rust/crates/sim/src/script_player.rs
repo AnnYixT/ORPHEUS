@@ -239,7 +239,6 @@ fn mount_movement_blockers(graphs: &GraphStore, roots: &[Root]) -> BTreeSet<(u32
             if let (true, Some(raw)) = (conflict, node.state) {
                 blockers.insert((graph.index, raw));
             }
-            }
         }
     }
     blockers
