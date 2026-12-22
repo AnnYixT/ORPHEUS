@@ -198,8 +198,19 @@ impl RoomSimulation {
                     p.velocity = pose.velocity;
                 }
                 if fault.is_none() {
+                    let min_frame =
+                        u32::try_from(component.now_ms().div_ceil(crate::script_runtime::FRAME_MS))
+                            .unwrap_or(u32::MAX);
+                    let vm_command = if command.frame < min_frame {
+                        Command {
+                            frame: min_frame,
+                            ..command
+                        }
+                    } else {
+                        command
+                    };
                     let mut world = RoomScriptWorld::new(&mut self.world, ecs_entity);
-                    fault = component.advance_command(command, &mut world).err();
+                    fault = component.advance_command(vm_command, &mut world).err();
                 }
             },
         );
@@ -213,7 +224,12 @@ impl RoomSimulation {
         }
         step_result.map_err(io::Error::other)?;
         if let Some(error) = fault {
-            return Err(io::Error::other(error));
+            orpheus_core::log_warn!(
+                "remote_control",
+                "temporary control VM fault on {:08X}: {error}",
+                target
+            );
+            return Ok(false);
         }
         Ok(true)
     }

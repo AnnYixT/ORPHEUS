@@ -275,7 +275,7 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                         let touching = self
                             .world
                             .movement_sample(site)
-                            .is_some_and(|sample| (sample.flags & 0x20) != 0);
+                            .is_some_and(|sample| (sample.flags & 0x100) != 0);
                         let speed = match self.world.entity_velocity(site.entity) {
                             script_expr::VelocityQuery::Present(v) => v[0].hypot(v[2]),
                             _ => 0.0,

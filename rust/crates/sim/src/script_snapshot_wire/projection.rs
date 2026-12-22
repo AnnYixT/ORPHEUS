@@ -511,11 +511,61 @@ impl<'a> SnapshotEncoder<'a> {
                     projected.bindings.insert(variable, links);
                 }
             }
-            if !matches!(value, Value::Null) || projected.bindings.contains_key(&variable) {
-                projected.values.insert(variable, value.clone());
+            let emit_value = if view == View::Owner
+                && projected.bindings.contains_key(&variable)
+                && bindings
+                    .is_some_and(|b| self.has_self_referential_stack_binding(snapshot, variable, b))
+            {
+                base
+            } else {
+                value
+            };
+            if !matches!(emit_value, Value::Null) || projected.bindings.contains_key(&variable) {
+                projected.values.insert(variable, emit_value.clone());
             }
         }
         Ok(projected)
+    }
+
+    fn has_self_referential_stack_binding(
+        &self,
+        snapshot: &Snapshot,
+        variable: u32,
+        bindings: &[StackBinding],
+    ) -> bool {
+        for &binding in bindings {
+            if binding.slot != 0 {
+                continue;
+            }
+            let Some(source) = snapshot.instances.get(&binding.instance) else {
+                continue;
+            };
+            if source.is_server_only() {
+                continue;
+            }
+            let active_stack = source
+                .states
+                .get(&binding.raw_state)
+                .is_some_and(|state| state.active && matches!(state.kind, StateKind::Stack { .. }));
+            if !active_stack {
+                continue;
+            }
+            let Ok(graph) = self.graph(binding.instance, source.graph) else {
+                continue;
+            };
+            let Some(node) = graph.state(usize::from(binding.raw_state)) else {
+                continue;
+            };
+            if node.is_networked()
+                && node
+                    .fields
+                    .get("m_value")
+                    .is_some_and(|expr| expr_references_variable(expr, variable))
+            {
+                return true;
+            }
+        }
+        false
     }
 
     fn project_bindings(
@@ -1294,4 +1344,31 @@ fn state_payload(state: &State, codec: &Codec, now_ms: u64) -> Option<StatePaylo
         ]),
         _ => return None,
     })
+}
+
+fn expr_references_variable(value: &serde_json::Value, variable: u32) -> bool {
+    match value {
+        serde_json::Value::Object(map) => {
+            if let Some(id) = map.get("m_identifier") {
+                if id.as_u64() == Some(u64::from(variable)) {
+                    return true;
+                }
+                if let Some(s) = id.as_str() {
+                    let parsed = s
+                        .strip_prefix("0x")
+                        .or_else(|| s.strip_prefix("0X"))
+                        .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+                        .or_else(|| s.parse::<u32>().ok());
+                    if parsed == Some(variable) {
+                        return true;
+                    }
+                }
+            }
+            map.values().any(|v| expr_references_variable(v, variable))
+        }
+        serde_json::Value::Array(items) => {
+            items.iter().any(|v| expr_references_variable(v, variable))
+        }
+        _ => false,
+    }
 }

@@ -333,7 +333,7 @@ impl TetherConstraint {
         x.hypot(y).hypot(z)
     }
 
-    pub(super) fn shorten_at(&mut self, feet: [f64; 3]) {
+    pub fn shorten_at(&mut self, feet: [f64; 3]) {
         let length = self.attachment_distance(feet);
         if length.is_finite() {
             self.rope_len = self.rope_len.min(length.max(self.min_rope_len));

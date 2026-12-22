@@ -372,6 +372,7 @@ fn ally_separation_pushes_same_floor_allies_and_ignores_different_heights() {
     actors.insert(3, (Some(0), upper_floor_ally));
     let frame = MovementContactFrame {
         actors,
+        solid_walls: BTreeMap::new(),
         attached: std::collections::BTreeSet::new(),
     };
     let push = frame.ally_separation(1, 0, base);
@@ -405,6 +406,7 @@ fn ally_separation_uses_the_horizontal_slice_through_rounded_ends() {
         let other = CapsulePose { position, ..base };
         let frame = MovementContactFrame {
             actors: BTreeMap::from([(1, (Some(0), base)), (2, (Some(0), other))]),
+            solid_walls: BTreeMap::new(),
             attached: std::collections::BTreeSet::new(),
         };
         let push = frame.ally_separation(1, 0, base);

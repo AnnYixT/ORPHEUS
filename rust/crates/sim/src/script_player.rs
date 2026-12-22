@@ -221,10 +221,13 @@ fn roots_allow_continuous_corrections(graphs: &GraphStore, roots: &[Root]) -> bo
             if node.class == "STU_316CFEF2"
                 && node
                     .fields
-                    .get("m_9B7A63EA")
-                    .and_then(|value| value.get("$"))
-                    .and_then(serde_json::Value::as_str)
-                    == Some("STU_ED2B22BD")
+                    .get("m_BC5E91CF")
+                    .and_then(serde_json::Value::as_array)
+                    .is_some_and(|rows| {
+                        rows.iter().any(|row| {
+                            row.get("$").and_then(serde_json::Value::as_str) == Some("STU_ED2B22BD")
+                        })
+                    })
             {
                 return false;
             }

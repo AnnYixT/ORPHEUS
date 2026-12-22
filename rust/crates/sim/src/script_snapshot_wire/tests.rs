@@ -3537,3 +3537,91 @@ fn mapped_projection_reprojects_when_viewer_identity_changes() {
         Some(&Value::Entity(viewer))
     );
 }
+
+#[test]
+fn owner_self_referential_stack_projects_base_value_to_avoid_double_apply() {
+    let graphs = GraphStore::from_json(
+        &serde_json::to_vec(&json!({
+            "version": 1,
+            "missing": [],
+            "bodies": {},
+            "entities": {},
+            "graphs": [graph(
+                1,
+                vec![
+                    node(
+                        0,
+                        "STUStatescriptEntry",
+                        None,
+                        json!({
+                            "m_outPlug": { "$": "Plug", "links": [[1, "m_beginPlug"]], "m_FF3DAF1E": [] }
+                        }),
+                    ),
+                    node(
+                        1,
+                        "STUStatescriptStateStack",
+                        Some(0),
+                        json!({
+                            "m_value": {
+                                "$": "STUConfigVarFloat",
+                                "m_operands": [{
+                                    "$": "STUConfigVarDynamic",
+                                    "m_identifier": 23184
+                                }]
+                            }
+                        }),
+                    ),
+                ],
+                json!([1]),
+                json!([0]),
+                json!([1]),
+                json!([]),
+            )]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let codecs = CodecTable::from_json(CODECS).unwrap();
+    let encoder = SnapshotEncoder::new(&graphs, &codecs);
+    let mut snapshot = initialize(
+        &graphs,
+        ENTITY,
+        Variables::from([(23184, Value::Null)]),
+        vec![Root::new(1, 1)],
+        &mut EmptyWorld,
+        MAX_INIT_WORK,
+    )
+    .unwrap();
+    let (&instance_id, inst) = snapshot.instances.iter_mut().next().unwrap();
+    let state = inst.states.get_mut(&0).unwrap();
+    state.active = true;
+    state.kind = StateKind::Stack {
+        top: false,
+        under: false,
+    };
+    snapshot
+        .resolved_bindings
+        .insert((0, 23184), Value::Float(0.7));
+    snapshot.bindings.insert(
+        (0, 23184),
+        vec![StackBinding {
+            instance: instance_id,
+            raw_state: 0,
+            slot: 0,
+            priority: crate::script_expr::StackPriority {
+                level: 1,
+                above_equals: false,
+            },
+        }],
+    );
+
+    let owner = encoder.project(&snapshot, View::Owner).unwrap();
+    assert_eq!(owner.entity_variables().get(&23184), Some(&Value::Null));
+    assert!(owner.variables.bindings.contains_key(&23184));
+
+    let observer = encoder.project(&snapshot, View::Observer).unwrap();
+    assert_eq!(
+        observer.entity_variables().get(&23184),
+        Some(&Value::Float(0.7))
+    );
+}

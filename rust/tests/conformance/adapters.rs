@@ -39,6 +39,8 @@ pub struct ServerEndpoints {
     pub kind: ServerKind,
     pub lobby_addr: SocketAddrV4,
     pub game_port: u16,
+    pub stall_port: u16,
+    pub rpc_port: u16,
     pub debug_addr: Option<SocketAddrV4>,
     pub dashboard_addr: Option<SocketAddrV4>,
     pub runtime_dir: PathBuf,
@@ -67,6 +69,15 @@ impl ManagedServer {
         kind: ServerKind,
         runtime_dir: &Path,
         opts: &SpawnOptions,
+    ) -> Result<Self, String> {
+        Self::spawn_with_env(kind, runtime_dir, opts, &[])
+    }
+
+    pub fn spawn_with_env(
+        kind: ServerKind,
+        runtime_dir: &Path,
+        opts: &SpawnOptions,
+        extra_env: &[(&str, &str)],
     ) -> Result<Self, String> {
         let data_dir = TempDir::new().map_err(|e| format!("tempdir: {e}"))?;
         let lobby_port = free_tcp_port()?;
@@ -124,6 +135,9 @@ impl ManagedServer {
                 }
                 if let Some(script) = &opts.mod_script {
                     c.arg("--mod-script").arg(script);
+                }
+                for &(k, v) in extra_env {
+                    c.env(k, v);
                 }
                 c
             }
@@ -219,6 +233,8 @@ impl ManagedServer {
                 kind,
                 lobby_addr,
                 game_port,
+                stall_port,
+                rpc_port: rpc1_port,
                 debug_addr,
                 dashboard_addr,
                 runtime_dir: runtime_dir.to_path_buf(),

@@ -19,8 +19,19 @@ impl Knockback {
         modify_health: &Json,
         evaluate: &mut impl FnMut(&Json) -> Result<Value, EvalError>,
     ) -> Option<Self> {
-        let horizontal =
+        let base_horizontal =
             authored_number(modify_health.get("m_E33EFEE1"), 0.0, evaluate).ok()? as f32;
+        let radial_horizontal = modify_health
+            .get("m_792F0B4D")
+            .filter(|v| !v.is_null())
+            .and_then(|v| authored_number(Some(v), 0.0, evaluate).ok())
+            .map(|v| v as f32)
+            .filter(|v| v.is_finite() && *v != 0.0);
+        let horizontal = if base_horizontal == 0.0 {
+            radial_horizontal.unwrap_or(0.0)
+        } else {
+            base_horizontal
+        };
         let base_upward =
             authored_number(modify_health.get("m_10399AE7"), 0.0, evaluate).ok()? as f32;
         let vertical_override = modify_health
@@ -78,12 +89,18 @@ impl Knockback {
         in_damage_range: bool,
         target_scale: f32,
     ) -> Option<[f64; 3]> {
-        self.radial_delta(
+        let mut delta = self.radial_delta(
             [feet[0] - point[0], feet[2] - point[2]],
             distance,
             in_damage_range,
             target_scale,
-        )
+        )?;
+        let dy = feet[1] - point[1];
+        if dy.abs() > 2.0 && delta[1] > 0.0 {
+            let factor = (1.0 - (dy.abs() - 2.0) / 4.0).clamp(0.25, 1.0);
+            delta[1] *= factor;
+        }
+        Some(delta)
     }
 
     pub fn radial_delta(
@@ -127,5 +144,43 @@ impl Knockback {
             scale = next;
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Knockback;
+    use crate::script_expr::Value;
+    use serde_json::json;
+
+    #[test]
+    fn knockback_reads_m_792f0b4d_fallback_and_attenuates_vertical_offset() {
+        let mh = json!({
+            "m_E33EFEE1": 0.0,
+            "m_792F0B4D": 12.0,
+            "m_10399AE7": 6.0
+        });
+        let kb = Knockback::from_authored(&mh, &mut |v| {
+            Ok(match v.as_f64() {
+                Some(n) => Value::Float(n),
+                None => Value::Null,
+            })
+        })
+        .expect("m_792F0B4D fallback should build Knockback");
+        assert_eq!(kb.horizontal, 12.0);
+        assert_eq!(kb.upward, 6.0);
+
+        let ground_delta = kb
+            .delta([0.0, 0.0, 0.0], [3.0, 0.0, 0.0], 3.0, true, 1.0)
+            .unwrap();
+        let wall_delta = kb
+            .delta([0.0, 2.5, 0.0], [3.0, 0.0, 0.0], 3.0, true, 1.0)
+            .unwrap();
+        assert!(
+            wall_delta[1] < ground_delta[1],
+            "vertical offset |dy|>0.5 must attenuate upward impulse: ground={:?}, wall={:?}",
+            ground_delta,
+            wall_delta
+        );
     }
 }

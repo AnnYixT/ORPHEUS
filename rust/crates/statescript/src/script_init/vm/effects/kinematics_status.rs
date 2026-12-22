@@ -614,22 +614,31 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         match mode {
             1 => {
                 // 3D Flight vertical control: Jump rises, Crouch descends, otherwise hover cleanly.
+                // Preserve initial upward launch boost during the first 350ms when neither
+                // Jump nor Crouch is held.
                 let buttons = self.machine.command_buttons;
+                let elapsed_ms = self
+                    .state(key)
+                    .map_or(0, |s| self.machine.now_ms.saturating_sub(s.start_ms));
                 let vy = if buttons & 0x0040 != 0 {
-                    6.5
+                    Some(6.5)
                 } else if buttons & 0x0080 != 0 {
-                    -6.5
+                    Some(-6.5)
+                } else if elapsed_ms >= 350 {
+                    Some(0.0)
                 } else {
-                    0.0
+                    None
                 };
-                let _ = self.world.apply_velocity_ops(
-                    site,
-                    self.machine.frame,
-                    &[crate::script_init::VelocityOp::SetSpeed {
-                        axis: crate::script_init::VelocityAxis::Vertical,
-                        value: vy,
-                    }],
-                );
+                if let Some(vy) = vy {
+                    let _ = self.world.apply_velocity_ops(
+                        site,
+                        self.machine.frame,
+                        &[crate::script_init::VelocityOp::SetSpeed {
+                            axis: crate::script_init::VelocityAxis::Vertical,
+                            value: vy,
+                        }],
+                    );
+                }
             }
             3 => {
                 // `STU_FBFF5DE7`: Wall-collision detector (`m_B1003775` travel direction,
@@ -646,8 +655,7 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                     .and_then(pool_number)
                     .filter(|d| d.is_finite() && *d > 0.0)
                     .unwrap_or(1.0)
-                    .clamp(0.35, 6.0)
-                    + 0.45;
+                    .clamp(0.35, 6.0);
                 let dir = match self.evaluate(id, node, field(&node.fields, "m_B1003775"), None) {
                     Some(Value::Vector(v))
                         if v.iter().all(|c| c.is_finite()) && v[0].hypot(v[2]) > 1e-4 =>
@@ -1376,4 +1384,19 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         self.follow(id, node, "m_outPlug", caller, depth)?;
         Ok(true)
     }
+}
+
+pub(super) fn adjust_timed_move_destination(position: [f64; 3], destination: &mut [f64; 3]) {
+    if destination[1] <= position[1] + 0.8 {
+        return;
+    }
+    let dx = destination[0] - position[0];
+    let dz = destination[2] - position[2];
+    let hdist = dx.hypot(dz);
+    if hdist > 0.65 {
+        let pull = 0.5 / hdist;
+        destination[0] -= dx * pull;
+        destination[2] -= dz * pull;
+    }
+    destination[1] -= 1.4;
 }

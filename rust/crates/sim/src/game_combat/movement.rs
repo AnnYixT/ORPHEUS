@@ -25,6 +25,7 @@ pub(super) struct MovementContacts {
 
 pub(crate) struct MovementContactFrame {
     actors: BTreeMap<u32, (Option<u8>, CapsulePose)>,
+    solid_walls: BTreeMap<u32, CapsulePose>,
     attached: BTreeSet<(u32, u32)>,
 }
 
@@ -40,7 +41,30 @@ impl MovementContactFrame {
         team: u8,
         mut visible: impl FnMut(u32) -> bool,
     ) -> Vec<CapsulePose> {
-        self.actors
+        let (walls, actors) = self.separated_blockers_where(source, team, &mut visible);
+        actors.into_iter().chain(walls).collect()
+    }
+
+    pub(crate) fn separated_blockers_where(
+        &self,
+        source: u32,
+        team: u8,
+        mut visible: impl FnMut(u32) -> bool,
+    ) -> (Vec<CapsulePose>, Vec<CapsulePose>) {
+        let solid_walls = self
+            .solid_walls
+            .iter()
+            .filter_map(|(&entity, &pose)| {
+                (entity != source
+                    && !self
+                        .attached
+                        .contains(&(source.min(entity), source.max(entity)))
+                    && visible(entity))
+                .then_some(pose)
+            })
+            .collect();
+        let soft_actors = self
+            .actors
             .iter()
             .filter_map(|(&entity, &(other_team, pose))| {
                 (entity != source
@@ -51,7 +75,8 @@ impl MovementContactFrame {
                     && visible(entity))
                 .then_some(pose)
             })
-            .collect()
+            .collect();
+        (solid_walls, soft_actors)
     }
 
     pub(crate) fn ally_separation(&self, source: u32, team: u8, pose: CapsulePose) -> [f64; 2] {
@@ -365,10 +390,12 @@ impl RoomSimulation {
                 actors.insert(wire, (team(state.team), state.mover.contact_capsule()));
             }
         }
-        // Solid blocking world structures (e.g. Mei Ice Wall pillars): team `None`
-        // so both allies and enemies are hard-blocked AND can stand on top of them.
+        // Solid blocking world structures (e.g. Mei Ice Wall pillars): stored
+        // separately from hostile character capsules so both allies and enemies
+        // are hard-blocked AND can stand on top of them.
+        let mut solid_walls = BTreeMap::new();
         for (wire, pose) in self.solid_wall_capsules() {
-            actors.insert(wire, (None, pose));
+            solid_walls.insert(wire, pose);
         }
         let attached = self
             .attached_bodies()
@@ -376,7 +403,14 @@ impl RoomSimulation {
             .map(|(a, b, _)| (a.min(b), a.max(b)))
             .collect();
         if let Some(contacts) = &mut self.spatial_mut().movement_contacts {
-            contacts.frame = Some((tick, Arc::new(MovementContactFrame { actors, attached })));
+            contacts.frame = Some((
+                tick,
+                Arc::new(MovementContactFrame {
+                    actors,
+                    solid_walls,
+                    attached,
+                }),
+            ));
             contacts.captured_player_count = player_count;
             contacts.refresh_for_peer = false;
         }

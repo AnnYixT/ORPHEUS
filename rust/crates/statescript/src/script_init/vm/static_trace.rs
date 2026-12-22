@@ -169,7 +169,7 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                 .is_none_or(|value| {
                     value == Value::Null || {
                         let angle = script_expr::to_float(&value);
-                        angle.is_finite() && angle >= 0.0
+                        angle.is_finite() && angle > 0.0
                     }
                 })
         };

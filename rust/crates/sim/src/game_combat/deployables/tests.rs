@@ -2422,3 +2422,196 @@ fn hidden_bot_controller_omits_comp_74_and_nameplate_8807_is_per_attacker() {
         0x0ee0_0000_0000_074e
     );
 }
+
+#[test]
+fn barrier_pets_without_ice_wall_component_do_not_spawn_as_solid_wall() {
+    let mut room = RoomSimulation::new(Vec::new()).unwrap();
+    let bundle = serde_json::json!({
+        "version": 1,
+        "missing": [],
+        "bodies": {},
+        "entities": {
+            "0x04000000000026B0": {
+                "name": "Photon Barrier",
+                "weapons": [],
+                "components": [
+                    "STUContactSetComponent",
+                    "STUHealthComponent",
+                    "STUModelComponent",
+                    "STUPetComponent",
+                    "STURayCastReceiverComponent",
+                    "STUStatescriptComponent"
+                ],
+                "graphs": []
+            },
+            "0x0400000000000932": {
+                "name": "Ice Wall Pillar",
+                "weapons": [],
+                "components": [
+                    "STUContactSetComponent",
+                    "STUHealthComponent",
+                    "STUModelComponent",
+                    "STUPetComponent",
+                    "STURayCastReceiverComponent",
+                    "STUStatescriptComponent",
+                    "STU_FBBC6291"
+                ],
+                "graphs": []
+            }
+        },
+        "graphs": []
+    });
+    let graphs = std::sync::Arc::new(
+        crate::script_graph::GraphStore::from_json(&serde_json::to_vec(&bundle).unwrap()).unwrap(),
+    );
+    let codecs = std::sync::Arc::new(
+        crate::script_codecs::CodecTable::from_json(r#"{"classes":{}}"#).unwrap(),
+    );
+    room.enable_stock_bot_scripts(graphs, codecs, 1);
+
+    let barrier_id = next_pet_wire_id();
+    room.spawn_room_pet(
+        0xa000_0101,
+        0,
+        barrier_id,
+        0x0400_0000_0000_26B0,
+        None,
+        [0.0, 0.0, 0.0],
+        0,
+        Some(4000.0),
+        None,
+        10,
+    );
+    assert!(
+        room.solid_wall_capsules().is_empty(),
+        "non-wall barrier must not expose solid_wall_capsules"
+    );
+
+    let ice_id = next_pet_wire_id();
+    room.spawn_room_pet(
+        0xa000_0101,
+        0,
+        ice_id,
+        0x0400_0000_0000_0932,
+        None,
+        [4.0, 0.0, 0.0],
+        0,
+        Some(400.0),
+        None,
+        10,
+    );
+    assert_eq!(room.solid_wall_capsules().len(), 1);
+}
+
+#[test]
+fn temporary_control_lagging_command_frame_does_not_fail_with_frame_order() {
+    let mut room = RoomSimulation::new(Vec::new()).unwrap();
+    let owner_id = crate::game_replication::BodyId {
+        entity: 0xa000_0101,
+        generation: 1,
+    };
+    let pet_wire = next_pet_wire_id();
+    let bundle = serde_json::json!({
+        "version": 1,
+        "missing": [],
+        "bodies": {},
+        "entities": {
+            "0x040000000000039C": {
+                "name": "RIP-Tire",
+                "weapons": [],
+                "components": ["STUHealthComponent", "STUPetComponent", "STUStatescriptComponent"],
+                "graphs": [{ "m_75408640": 1 }]
+            }
+        },
+        "graphs": [{
+            "index": 1,
+            "items": 1,
+            "states": [0],
+            "entries": [],
+            "remote": [],
+            "sync_vars": [],
+            "containers": {},
+            "unknown_nodes": [],
+            "fields": {},
+            "header": {
+                "m_nodesBitCount": 1,
+                "m_statesBitCount": 1,
+                "m_remoteSyncNodesBitCount": 0,
+                "m_syncVarsBitCount": 0
+            },
+            "nodes": [{
+                "pos": 0, "uid": 1, "rid": 1, "remote": -1,
+                "class": "STUStatescriptState", "state": 0,
+                "server_only": false, "client_only": false,
+                "fields": { "m_2BBEEAB8": 1, "m_beginPlug": { "$": "STUStatescriptInputPlug", "links": [] } }
+            }]
+        }]
+    });
+    let graphs = std::sync::Arc::new(
+        crate::script_graph::GraphStore::from_json(&serde_json::to_vec(&bundle).unwrap()).unwrap(),
+    );
+    let codecs = std::sync::Arc::new(
+        crate::script_codecs::CodecTable::from_json(r#"{"classes":{}}"#).unwrap(),
+    );
+    room.enable_stock_bot_scripts(graphs, codecs, 1);
+    room.spawn_room_pet(
+        owner_id.entity,
+        0,
+        pet_wire,
+        0x0400_0000_0000_039C,
+        None,
+        [0.0, 0.0, 0.0],
+        0,
+        Some(100.0),
+        None,
+        50,
+    );
+    // Advance unposed at room_tick = 50 so component.now_ms() == 50 * 16.
+    room.advance_deployables(50);
+    let owner_mover = crate::mover::Mover::new(
+        crate::mover_settings::MoverSettings::default(),
+        std::sync::Arc::new(crate::contact_world::ContactWorld::new(Vec::new()).unwrap()),
+        [0.0, 0.0, 0.0],
+        0,
+        0x18,
+    )
+    .unwrap();
+    let _owner_handle = room
+        .spawn_player_body(crate::game_combat::PlayerBodyState::new(
+            owner_id,
+            owner_id.entity,
+            0,
+            0,
+            1,
+            owner_mover,
+            None,
+            100,
+            None,
+        ))
+        .unwrap();
+    let mover = crate::mover::Mover::new(
+        crate::mover_settings::MoverSettings::default(),
+        std::sync::Arc::new(crate::contact_world::ContactWorld::new(Vec::new()).unwrap()),
+        [0.0, 0.0, 0.0],
+        0,
+        0x18,
+    )
+    .unwrap();
+    assert!(room.start_temporary_control(owner_id, pet_wire, mover));
+    let rays = crate::collision_index::TriangleIndex::new([]).unwrap();
+    let stepped = room
+        .advance_temporary_control(
+            owner_id,
+            pet_wire,
+            crate::commands::Command {
+                frame: 40,
+                ..Default::default()
+            },
+            &rays,
+            0.016,
+            16,
+            &[],
+        )
+        .expect("lagging command.frame must not evict peer");
+    assert!(stepped);
+}

@@ -1458,6 +1458,9 @@ impl World for RoomScriptWorld<'_> {
                 .subject_comp()
                 .is_some_and(|s| s.admits_generic_player_runtime(site))
     }
+    fn admits_target_status(&self, site: Site, effect: u64) -> bool {
+        effect != 0 && self.admits_generic_player_runtime(site)
+    }
     fn write_foreign_entity_variable(
         &mut self,
         site: Site,

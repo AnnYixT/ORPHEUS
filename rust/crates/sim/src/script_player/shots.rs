@@ -306,6 +306,9 @@ impl PlayerBodyRuntime {
                         on_spawn_graph,
                     })
                 });
+                if persist_entity && sticky_delay.is_none() {
+                    ballistics.blast = None;
+                }
                 if ballistics.direct.is_some_and(|hit| hit.amount < 0.0)
                     || ballistics
                         .blast

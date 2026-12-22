@@ -423,6 +423,15 @@ impl RoomScriptWorld<'_> {
             {
                 Some(sub.controller)
             }
+            // A damage receiver can query the attacker, not only its own body.
+            EntityRelation::OwningController => {
+                let frame = self.spatial_frame()?;
+                if frame.is_retired(entity) || frame.is_unowned_body(entity) {
+                    Some(0)
+                } else {
+                    frame.actor_controller(entity)
+                }
+            }
             EntityRelation::AiControlEntity if entity == sub.entity => Some(0),
             EntityRelation::PossessedBody | EntityRelation::ControllerBodyField if entity == 0 => {
                 Some(0)

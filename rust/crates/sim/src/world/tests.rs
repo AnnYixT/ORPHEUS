@@ -69,6 +69,7 @@ fn moving() -> Movement {
         spring: [-130, -3000],
         spring_speed: 1.625,
         fall: -3.5,
+        speed_scale: 1.0,
         parent: None,
     }
 }
@@ -775,5 +776,21 @@ fn create_encodes_custom_scale_and_rescue_preserves_detached_mover_with_owner() 
     assert!(
         std::ptr::eq(*selected.entities.last().unwrap(), &movements[2]),
         "owner pose must remain last"
+    );
+}
+
+#[test]
+fn movement_encodes_custom_speed_scale_only_when_not_one() {
+    let base_pose = moving();
+    let default_bytes = movement_record(&base_pose, Some(5000)).unwrap();
+    let boosted = Movement {
+        speed_scale: 2.0,
+        ..base_pose
+    };
+    let boosted_bytes = movement_record(&boosted, Some(5000)).unwrap();
+    assert_eq!(
+        boosted_bytes.bit_len(),
+        default_bytes.bit_len() + 32,
+        "custom speed_scale=2.0 must emit 1 flag bit + 32-bit float instead of 1 zero bit"
     );
 }

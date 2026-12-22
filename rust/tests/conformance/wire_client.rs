@@ -969,7 +969,9 @@ impl GameClient {
     }
 
     pub fn disconnect(mut self) {
-        let _ = self.send_packet(FIN, Vec::new());
+        let _ = self.send_packet(FIN | ACK, Vec::new());
+        std::thread::sleep(Duration::from_millis(16));
+        let _ = self.send_packet(FIN | ACK, Vec::new());
     }
 
     fn decode_world_frame(&mut self, payload: &[u8]) {
@@ -1922,6 +1924,8 @@ fn read_byte_mask(r: &mut BitReader<'_>) -> Option<u64> {
     Some(u64::from_le_bytes(bytes))
 }
 
+/// Compute `(yaw, pitch)` aiming from `from` (authoritative **feet** position; adds `+1.5m`
+/// standing eye height internally) toward `to` (target world position).
 pub fn aim_angles(from: [f32; 3], to: [f32; 3]) -> (u16, i16) {
     let dx = f64::from(to[0] - from[0]);
     let dy = f64::from(to[1] - (from[1] + 1.5));
@@ -1934,6 +1938,31 @@ pub fn aim_angles(from: [f32; 3], to: [f32; 3]) -> (u16, i16) {
         .round()
         .clamp(-16384.0, 16384.0) as i16;
     (yaw, pitch)
+}
+
+/// Advance two `GameClient` instances concurrently in 16ms ticks so 2P PvP abilities
+/// (Deflect, Sleep Dart, Flashbang, Zarya Cleanse, Crouch) overlap in real time.
+pub fn pump_ticks_pair(
+    a: &mut GameClient,
+    b: &mut GameClient,
+    ticks: u32,
+    a_in: (u16, i8, i8, u16, i16),
+    b_in: (u16, i8, i8, u16, i16),
+) -> Result<(), String> {
+    let a_start = a.telemetry.server_tick;
+    let b_start = b.telemetry.server_tick;
+    let deadline = Instant::now() + Duration::from_millis(u64::from(ticks) * 60 + 3000);
+    while (a.telemetry.server_tick.saturating_sub(a_start) < ticks
+        || b.telemetry.server_tick.saturating_sub(b_start) < ticks)
+        && Instant::now() < deadline
+    {
+        a.send_frame_with_messages(a_in.0, a_in.1, a_in.2, a_in.3, a_in.4)?;
+        b.send_frame_with_messages(b_in.0, b_in.1, b_in.2, b_in.3, b_in.4)?;
+        std::thread::sleep(Duration::from_millis(16));
+        let _ = a.poll_drain();
+        let _ = b.poll_drain();
+    }
+    Ok(())
 }
 
 pub fn format_script_chunks_debug(chunks: &[RawScriptChunk]) -> String {

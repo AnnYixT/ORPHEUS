@@ -326,6 +326,10 @@ impl RoomSimulation {
                     let frame = player.mover.pose().frame.unwrap_or(player.frame);
                     player.mover.track_modifiers(frame, modifiers);
                 }
+                if let Some(directions) = runtime.direction_modifiers() {
+                    let frame = player.mover.pose().frame.unwrap_or(player.frame);
+                    player.mover.track_direction_modifiers(frame, directions);
+                }
             }
             outcome
         } else if let Some(pet_entity) = self.actors_index().pet_entities.get(&wire).copied() {

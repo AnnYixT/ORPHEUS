@@ -41,6 +41,9 @@ const TERMINAL_UP: usize = 14;
 const GROUND_ACCEL: usize = 15;
 const GROUND_DECEL: usize = 16;
 pub const COLLISION: u8 = 22;
+pub const CHARGE_COLLISION_SLOT: u8 = 25;
+pub const KNOCKBACK_SCALE: u8 = 26;
+pub const LANDING_BRAKE_SLOT: u8 = 37;
 const STEP_DOWN: usize = 38;
 
 pub use orpheus_statescript::script_modifiers::{
@@ -342,6 +345,21 @@ impl ActiveModifiers {
         (f64::from(dr), f64::from(df))
     }
 
+    pub fn knockback_scale(&self) -> f64 {
+        self.intent(KNOCKBACK_SCALE, 1.0).max(0.0)
+    }
+
+    pub fn landing_brake_scale(&self) -> f64 {
+        self.intent(LANDING_BRAKE_SLOT, 1.0).max(0.0)
+    }
+
+    pub fn charge_collision(&self) -> Option<f64> {
+        self.scalars
+            .iter()
+            .any(|(_, modifier)| modifier.index == CHARGE_COLLISION_SLOT)
+            .then(|| self.intent(CHARGE_COLLISION_SLOT, 1.0))
+    }
+
     pub fn settings(&self, base: &MoverSettings) -> MoverSettings {
         if self.scalars.is_empty() {
             return *base;
@@ -369,6 +387,7 @@ impl ActiveModifiers {
         let speed = nonnegative(usize::from(SPEED_SLOT));
         let ground_decel = nonnegative(DECEL_GROUND);
         let air_decel = nonnegative(DECEL_AIR);
+        let landing_brake = self.landing_brake_scale().max(1.0);
         MoverSettings {
             run_forward: narrow(base.run_forward * speed),
             run_backward: narrow(base.run_backward * speed),
@@ -380,7 +399,9 @@ impl ActiveModifiers {
             accel_air: narrow(base.accel_air * nonnegative(ACCEL_AIR)),
             accel_air_touching: narrow(base.accel_air_touching * nonnegative(ACCEL_TOUCHING)),
             decel_ground_base: narrow(
-                narrow(nonnegative(DECEL_GROUND_BASE) * ground_decel) * base.decel_ground_base,
+                narrow(nonnegative(DECEL_GROUND_BASE) * ground_decel)
+                    * base.decel_ground_base
+                    * landing_brake,
             ),
             decel_ground_per_speed: narrow(ground_decel * base.decel_ground_per_speed),
             decel_ground_base_speed: narrow(
@@ -519,5 +540,45 @@ mod tests {
         active.get_mut(&key(9)).unwrap().value = 2.0;
         timeline.track(3, &active);
         assert_eq!(timeline.at(4).intent(SPEED_SLOT, 1.0), 9.0);
+    }
+
+    #[test]
+    fn knockback_scale_and_landing_brake_slots_apply_correctly() {
+        let mut timeline = ModifierTimeline::default();
+        let active = BTreeMap::from([
+            (
+                ModifierKey {
+                    instance: 1,
+                    state: 1,
+                    slot: 0,
+                },
+                Modifier {
+                    index: KNOCKBACK_SCALE,
+                    operation: Operation::Set,
+                    value: 0.0,
+                    priority: 1.0,
+                },
+            ),
+            (
+                ModifierKey {
+                    instance: 1,
+                    state: 2,
+                    slot: 0,
+                },
+                Modifier {
+                    index: LANDING_BRAKE_SLOT,
+                    operation: Operation::Set,
+                    value: 10.0,
+                    priority: 1.0,
+                },
+            ),
+        ]);
+        timeline.track(1, &active);
+        let mods = timeline.at(2);
+        assert_eq!(mods.knockback_scale(), 0.0);
+        assert_eq!(mods.landing_brake_scale(), 10.0);
+        let base = MoverSettings::default();
+        let effective = mods.settings(&base);
+        assert!((effective.decel_ground_base - base.decel_ground_base * 10.0).abs() < 1e-6);
     }
 }

@@ -252,11 +252,10 @@ impl BodyScript {
             self.server_camera_window = true;
         }
         if frame_us != 0
-            && self.continuous_corrections
             && runtime.snapshot().is_some_and(|snap| {
                 snap.resolved_bindings
                     .keys()
-                    .any(|&(inst, var)| inst == 0 && var == 23184)
+                    .any(|&(inst, var)| inst == 0 && (var == 23184 || var == 23186))
             })
         {
             let history = self.corrections.get_or_insert_with(|| {

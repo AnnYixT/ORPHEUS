@@ -7,10 +7,14 @@ mod adapters;
 mod anchors;
 #[path = "conformance/control.rs"]
 mod control;
+#[path = "conformance/h32_wire_runner.rs"]
+mod h32_wire_runner;
 #[path = "conformance/oracle.rs"]
 mod oracle;
 #[path = "conformance/p5_calibration.rs"]
 mod p5_calibration;
+#[path = "conformance/p5_full32_runner.rs"]
+mod p5_full32_runner;
 #[path = "conformance/probes.rs"]
 mod probes;
 #[path = "conformance/report.rs"]
@@ -1369,8 +1373,20 @@ fn p5_sampler_profile_fixture_loads_and_degrades_gracefully_when_uncalibrated() 
     let profile = p5_calibration::load_p5_profile(&p5_calibration::default_p5_profile_path())
         .expect("load p5_sampler_profile_104319.json");
     assert_eq!(profile.build, 104319);
-    assert_eq!(profile.calibration_status, "uncalibrated_template");
-    let res = p5_calibration::compare_o4_trajectory(&[], &[], &profile);
+    assert!(
+        matches!(
+            profile.calibration_status.as_str(),
+            "uncalibrated_template" | "verified"
+        ),
+        "unexpected calibration_status: {}",
+        profile.calibration_status
+    );
+    let uncalibrated = p5_calibration::P5SamplerProfile {
+        calibration_status: "uncalibrated_template".to_owned(),
+        g2_pos_chain: None,
+        ..profile
+    };
+    let res = p5_calibration::compare_o4_trajectory(&[], &[], &uncalibrated);
     assert!(matches!(
         res.verdict,
         VerdictV2::NotObservable { ref capability } if capability == "cap.p5_o4_calibrated_offsets"
@@ -1451,6 +1467,22 @@ fn live_p5_client_pe_and_sampler_readiness() {
 }
 
 #[test]
+#[ignore = "requires local Windows Overwatch.exe (104319) live session"]
+fn live_p5_calibrate_and_measure_retail_client() {
+    let path = p5_calibration::run_p5_live_retail_calibration()
+        .expect("P5 live retail calibration failed");
+    eprintln!("[Stage D P5] Live report written to {}", path.display());
+}
+
+#[test]
+#[ignore = "requires local Windows Overwatch.exe (104319) active input session"]
+fn live_p5_active_prediction_and_kb_arbitration() {
+    let path = p5_calibration::run_p5_active_prediction_and_kb_arbitration()
+        .expect("P5 active prediction & KB arbitration failed");
+    eprintln!("[Stage D P5] Active report written to {}", path.display());
+}
+
+#[test]
 #[ignore = "requires 104319 runtime and Current Rust playtest server"]
 fn live_stage_c_breadth_and_stress() {
     let path = stage_c_runner::run_stage_c_breadth_and_stress()
@@ -1462,4 +1494,37 @@ fn live_stage_c_breadth_and_stress() {
 #[ignore = "requires 104319 runtime and target servers"]
 fn live_three_way_conformance() {
     runner::run_live_three_way().expect("live 3-way conformance suite failed");
+}
+
+#[test]
+fn h32_slot_button_mapping_covers_all_v2_slots() {
+    let files = v2_cases::load_all_v2_cases().expect("load v2 cases");
+    let h32 = files
+        .iter()
+        .find(|f| f.wave == "HEROES_32")
+        .expect("HEROES_32 wave");
+    assert_eq!(h32.cases.len(), 288);
+    for case in &h32.cases {
+        let slot = case.slot.as_deref().expect("hero slot");
+        assert!(
+            h32_wire_runner::slot_to_wire_button(slot).is_some(),
+            "missing wire button mapping for slot {slot}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires 104319 runtime and Current/Memcpy/Python servers"]
+fn live_h32_three_way_all_slots() {
+    let path = h32_wire_runner::run_live_h32_three_way_all_slots()
+        .expect("live H32 3-way all-slots suite failed");
+    eprintln!("[H32] Report written to {}", path.display());
+}
+
+#[test]
+#[ignore = "requires local Windows Overwatch.exe (104319) full 32-hero prediction scan"]
+fn live_p5_full_32_heroes_prediction_scan() {
+    let path = p5_full32_runner::run_live_p5_full_32_heroes_prediction_scan()
+        .expect("live P5 full 32-hero prediction scan failed");
+    eprintln!("[P5-32] Unified report written to {}", path.display());
 }

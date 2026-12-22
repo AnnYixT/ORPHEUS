@@ -28,6 +28,7 @@ pub struct Movement {
     pub gravity: f64,
     pub frame: Option<u32>,
     pub crouch_frame: Option<u32>,
+    pub speed_scale: f32,
     pub spring: [i32; 2],
     pub spring_speed: f64,
     pub fall: f32,

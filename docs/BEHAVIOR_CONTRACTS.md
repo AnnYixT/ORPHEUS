@@ -30,6 +30,10 @@ The [rigid lifecycle contract](../fixtures/behavior/room-dynamic-definition-life
 
 ORPHEUS stores language-neutral JSON contracts under `fixtures/behavior/`. Cross-language consumers compare Python (`main`) and Rust (`rust`) through production code paths. Rust-only regression contracts identify their narrower scope explicitly. Public fixtures use synthetic inputs.
 
+The Rust-only [selectable target respawn fixture](../fixtures/behavior/selectable-target-respawn-v1.json) exercises a hero change, a forced respawn and a second selection. The replacement must own the selector, retain the health, armour and shield pools and leave exactly one target in the original slot after reselection. Run `cargo test --locked -p orpheus-sim --lib selectable_target_respawn_preserves`.
+
+The Rust-only [NPC status velocity admission fixture](../fixtures/behavior/npc-status-velocity-admission-v1.json) pins mode-independent velocity admission for live scene enemies. A played knockback status graph (Doomfist Uppercut `0x0E7D`) routes its `STU_FF3471E9` node through the generic velocity-op arm on both Junkenstein and non-Junkenstein NPC pair hosts: the strict scene-enemy VM completes without `UnsupportedAction`, and the authored vertical reset plus impulse land in the per-tick `control_records.velocity_changes` queue the combat consumer drains for every scene enemy (issue #217 follow-up: Uppercut failed to launch Practice Range training bots with console spam). The scalar-edit and vertical-impulse shapes gained matching NPC pair paths so all four velocity entry points behave uniformly; the flashbang horizontal-cap contract now accepts the same cap in non-Junkenstein modes.
+
 The Rust [Venom Mine handoff fixture](../fixtures/behavior/venom-mine-handoff-v1.json)
 pins the supported hostile scan and instance-local result bindings across
 renumbered graphs. The server rejects different filters or mismatched scopes

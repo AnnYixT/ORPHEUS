@@ -4,6 +4,7 @@
 //! quarantined inside `orpheus-launcher` per the workspace unsafe-code gate.
 
 use std::{
+    collections::HashSet,
     fs::File,
     io::{self, Read},
     path::Path,
@@ -19,6 +20,21 @@ pub struct PeFingerprint {
 pub struct PointerChain {
     pub base_rva: u64,
     pub offsets: Vec<u64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProcessModuleInfo {
+    pub pid: u32,
+    pub module_base: u64,
+    pub module_size: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MemoryRegion {
+    pub base: u64,
+    pub size: usize,
+    pub protect: u32,
+    pub region_type: u32,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -87,10 +103,71 @@ pub fn read_pe_fingerprint(exe_path: &Path) -> io::Result<PeFingerprint> {
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod win_readonly {
-    use std::{ffi::c_void, io, ptr};
+    use std::{ffi::c_void, io, mem, ptr};
+
+    use super::{MemoryRegion, ProcessModuleInfo};
 
     const PROCESS_VM_READ: u32 = 0x0010;
     const PROCESS_QUERY_INFORMATION: u32 = 0x0400;
+    const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
+    const TH32CS_SNAPMODULE: u32 = 0x0000_0008;
+    const TH32CS_SNAPMODULE32: u32 = 0x0000_0010;
+    const ERROR_NO_MORE_FILES: i32 = 18;
+    const INVALID_HANDLE_VALUE: *mut c_void = (-1isize) as *mut c_void;
+
+    const MEM_COMMIT: u32 = 0x1000;
+    const MEM_PRIVATE: u32 = 0x0002_0000;
+    const MEM_IMAGE: u32 = 0x0100_0000;
+    const PAGE_READONLY: u32 = 0x02;
+    const PAGE_READWRITE: u32 = 0x04;
+    const PAGE_WRITECOPY: u32 = 0x08;
+    const PAGE_EXECUTE_READ: u32 = 0x20;
+    const PAGE_EXECUTE_READWRITE: u32 = 0x40;
+    const PAGE_EXECUTE_WRITECOPY: u32 = 0x80;
+    const PAGE_GUARD: u32 = 0x100;
+    const PAGE_NOACCESS: u32 = 0x01;
+
+    #[repr(C)]
+    struct MemoryBasicInformation {
+        base_address: *mut c_void,
+        allocation_base: *mut c_void,
+        allocation_protect: u32,
+        partition_id: u16,
+        _pad0: u16,
+        region_size: usize,
+        state: u32,
+        protect: u32,
+        region_type: u32,
+        _pad1: u32,
+    }
+
+    #[repr(C)]
+    struct ProcessEntry32W {
+        dw_size: u32,
+        cnt_usage: u32,
+        th32_process_id: u32,
+        th32_default_heap_id: usize,
+        th32_module_id: u32,
+        cnt_threads: u32,
+        th32_parent_process_id: u32,
+        pc_pri_class_base: i32,
+        dw_flags: u32,
+        sz_exe_file: [u16; 260],
+    }
+
+    #[repr(C)]
+    struct ModuleEntry32W {
+        dw_size: u32,
+        th32_module_id: u32,
+        th32_process_id: u32,
+        glblcnt_usage: u32,
+        proccnt_usage: u32,
+        mod_base_addr: *mut u8,
+        mod_base_size: u32,
+        h_module: *mut c_void,
+        sz_module: [u16; 256],
+        sz_exe_path: [u16; 260],
+    }
 
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -102,6 +179,17 @@ mod win_readonly {
             size: usize,
             read: *mut usize,
         ) -> i32;
+        fn VirtualQueryEx(
+            process: *mut c_void,
+            address: *const c_void,
+            buffer: *mut MemoryBasicInformation,
+            length: usize,
+        ) -> usize;
+        fn CreateToolhelp32Snapshot(flags: u32, process_id: u32) -> *mut c_void;
+        fn Process32FirstW(snapshot: *mut c_void, entry: *mut ProcessEntry32W) -> i32;
+        fn Process32NextW(snapshot: *mut c_void, entry: *mut ProcessEntry32W) -> i32;
+        fn Module32FirstW(snapshot: *mut c_void, entry: *mut ModuleEntry32W) -> i32;
+        fn Module32NextW(snapshot: *mut c_void, entry: *mut ModuleEntry32W) -> i32;
         fn CloseHandle(handle: *mut c_void) -> i32;
     }
 
@@ -112,7 +200,7 @@ mod win_readonly {
             // Strictly read-only access: no write, VM_OPERATION, or thread injection flags.
             let handle =
                 unsafe { OpenProcess(PROCESS_VM_READ | PROCESS_QUERY_INFORMATION, 0, pid) };
-            if handle.is_null() {
+            if handle.is_null() || handle == INVALID_HANDLE_VALUE {
                 return Err(io::Error::last_os_error());
             }
             Ok(Self(handle))
@@ -135,16 +223,140 @@ mod win_readonly {
             }
             Ok(out)
         }
+
+        pub(super) fn enumerate_readable_regions(&self) -> io::Result<Vec<MemoryRegion>> {
+            let mut regions = Vec::new();
+            let mut cursor: usize = 0;
+            let mut mbi = unsafe { mem::zeroed::<MemoryBasicInformation>() };
+            loop {
+                let queried = unsafe {
+                    VirtualQueryEx(
+                        self.0,
+                        cursor as *const c_void,
+                        &mut mbi,
+                        mem::size_of::<MemoryBasicInformation>(),
+                    )
+                };
+                if queried == 0 {
+                    break;
+                }
+                let base = mbi.base_address as usize;
+                let size = mbi.region_size;
+                let readable_prot = matches!(
+                    mbi.protect & 0xFF,
+                    PAGE_READONLY
+                        | PAGE_READWRITE
+                        | PAGE_WRITECOPY
+                        | PAGE_EXECUTE_READ
+                        | PAGE_EXECUTE_READWRITE
+                        | PAGE_EXECUTE_WRITECOPY
+                );
+                let safe_prot = (mbi.protect & (PAGE_GUARD | PAGE_NOACCESS)) == 0 && readable_prot;
+                let wanted_type = (mbi.region_type & (MEM_PRIVATE | MEM_IMAGE)) != 0;
+                if mbi.state == MEM_COMMIT && safe_prot && wanted_type && size > 0 {
+                    regions.push(MemoryRegion {
+                        base: base as u64,
+                        size,
+                        protect: mbi.protect,
+                        region_type: mbi.region_type,
+                    });
+                }
+                match base.checked_add(size) {
+                    Some(next) if next > cursor => cursor = next,
+                    _ => break,
+                }
+            }
+            Ok(regions)
+        }
     }
 
     impl Drop for Handle {
         fn drop(&mut self) {
-            if !self.0.is_null() {
+            if !self.0.is_null() && self.0 != INVALID_HANDLE_VALUE {
                 unsafe {
                     let _ = CloseHandle(self.0);
                 }
             }
         }
+    }
+
+    fn utf16_z(buf: &[u16]) -> String {
+        let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+        String::from_utf16_lossy(&buf[..len])
+    }
+
+    pub(super) fn find_process_module(exe_name: &str) -> io::Result<Option<ProcessModuleInfo>> {
+        let snap = Handle(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) });
+        if snap.0.is_null() || snap.0 == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        let mut pe = unsafe { mem::zeroed::<ProcessEntry32W>() };
+        pe.dw_size = mem::size_of::<ProcessEntry32W>() as u32;
+        if unsafe { Process32FirstW(snap.0, &mut pe) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let mut matched_pid = None;
+        loop {
+            if utf16_z(&pe.sz_exe_file).eq_ignore_ascii_case(exe_name) {
+                matched_pid = Some(pe.th32_process_id);
+                break;
+            }
+            if unsafe { Process32NextW(snap.0, &mut pe) } == 0 {
+                let err = io::Error::last_os_error();
+                if err.raw_os_error() == Some(ERROR_NO_MORE_FILES) {
+                    break;
+                }
+                return Err(err);
+            }
+        }
+        let Some(pid) = matched_pid else {
+            return Ok(None);
+        };
+        let mod_snap = Handle(unsafe {
+            CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid)
+        });
+        if mod_snap.0.is_null() || mod_snap.0 == INVALID_HANDLE_VALUE {
+            return Err(io::Error::last_os_error());
+        }
+        let mut me = unsafe { mem::zeroed::<ModuleEntry32W>() };
+        me.dw_size = mem::size_of::<ModuleEntry32W>() as u32;
+        if unsafe { Module32FirstW(mod_snap.0, &mut me) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        loop {
+            if utf16_z(&me.sz_module).eq_ignore_ascii_case(exe_name) {
+                return Ok(Some(ProcessModuleInfo {
+                    pid,
+                    module_base: me.mod_base_addr as usize as u64,
+                    module_size: me.mod_base_size,
+                }));
+            }
+            if unsafe { Module32NextW(mod_snap.0, &mut me) } == 0 {
+                let err = io::Error::last_os_error();
+                if err.raw_os_error() == Some(ERROR_NO_MORE_FILES) {
+                    break;
+                }
+                return Err(err);
+            }
+        }
+        Ok(None)
+    }
+}
+
+/// Locate a running process by executable name (e.g. `"Overwatch.exe"`) and return its PID and
+/// main module base/size using read-only Win32 toolhelp snapshots.
+pub fn find_process_module(exe_name: &str) -> io::Result<Option<ProcessModuleInfo>> {
+    #[cfg(windows)]
+    {
+        win_readonly::find_process_module(exe_name)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = exe_name;
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "process module lookup is only supported on Windows",
+        ))
     }
 }
 
@@ -250,6 +462,249 @@ impl ReadOnlyProcessSampler {
             g3_reticle: read_opt(g3_reticle_chain),
         }
     }
+
+    pub fn enumerate_readable_regions(&self) -> io::Result<Vec<MemoryRegion>> {
+        #[cfg(windows)]
+        {
+            self.handle.enumerate_readable_regions()
+        }
+        #[cfg(not(windows))]
+        {
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "memory region enumeration is only supported on Windows",
+            ))
+        }
+    }
+
+    /// Scan committed readable private/image memory in a single pass for 4-byte aligned
+    /// `[f32; 3]` values matching any `(target, tolerance)` pair in `targets`.
+    pub fn scan_vec3_multi(
+        &self,
+        targets: &[([f32; 3], f32)],
+        max_per_target: usize,
+    ) -> io::Result<Vec<Vec<u64>>> {
+        let mut out = vec![Vec::new(); targets.len()];
+        if targets.is_empty() || max_per_target == 0 {
+            return Ok(out);
+        }
+        const CHUNK: usize = 4 * 1024 * 1024;
+        const PAGE_READWRITE: u32 = 0x04;
+        const PAGE_WRITECOPY: u32 = 0x08;
+        const PAGE_EXECUTE_READWRITE: u32 = 0x40;
+        const PAGE_EXECUTE_WRITECOPY: u32 = 0x80;
+        let regions = self.enumerate_readable_regions()?;
+        for reg in regions {
+            let prot = reg.protect & 0xFF;
+            if !matches!(
+                prot,
+                PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY
+            ) {
+                continue;
+            }
+            if reg.size > 256 * 1024 * 1024 {
+                continue;
+            }
+            let mut offset = 0usize;
+            while offset + 12 <= reg.size && out.iter().any(|v| v.len() < max_per_target) {
+                let to_read = (reg.size - offset).min(CHUNK);
+                if let Ok(buf) = self.read_bytes(reg.base + offset as u64, to_read) {
+                    let mut i = 0usize;
+                    while i + 12 <= buf.len() {
+                        let x = f32::from_le_bytes([buf[i], buf[i + 1], buf[i + 2], buf[i + 3]]);
+                        if x.is_finite() {
+                            let y = f32::from_le_bytes([
+                                buf[i + 4],
+                                buf[i + 5],
+                                buf[i + 6],
+                                buf[i + 7],
+                            ]);
+                            let z = f32::from_le_bytes([
+                                buf[i + 8],
+                                buf[i + 9],
+                                buf[i + 10],
+                                buf[i + 11],
+                            ]);
+                            if y.is_finite() && z.is_finite() {
+                                let addr = reg.base + (offset + i) as u64;
+                                for (idx, &(tgt, tol)) in targets.iter().enumerate() {
+                                    if out[idx].len() < max_per_target
+                                        && (x - tgt[0]).abs() <= tol
+                                        && (y - tgt[1]).abs() <= tol
+                                        && (z - tgt[2]).abs() <= tol
+                                    {
+                                        out[idx].push(addr);
+                                    }
+                                }
+                            }
+                        }
+                        i += 4;
+                    }
+                }
+                if to_read <= 8 {
+                    break;
+                }
+                offset += to_read - 8;
+            }
+            if out.iter().all(|v| v.len() >= max_per_target) {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    /// Scan committed readable private/image memory for 4-byte aligned `[f32; 3]` values within
+    /// `tolerance` of `target`.
+    pub fn scan_vec3_candidates(
+        &self,
+        target: [f32; 3],
+        tolerance: f32,
+        max_candidates: usize,
+    ) -> io::Result<Vec<u64>> {
+        let mut multi = self.scan_vec3_multi(&[(target, tolerance)], max_candidates)?;
+        Ok(multi.pop().unwrap_or_default())
+    }
+
+    /// Re-read each address in `candidates` and retain those within `tolerance` of `target`.
+    pub fn filter_vec3_candidates(
+        &self,
+        candidates: &[u64],
+        target: [f32; 3],
+        tolerance: f32,
+    ) -> Vec<u64> {
+        candidates
+            .iter()
+            .copied()
+            .filter(|&addr| {
+                self.read_vec3(addr).is_ok_and(|v| {
+                    (v[0] - target[0]).abs() <= tolerance
+                        && (v[1] - target[1]).abs() <= tolerance
+                        && (v[2] - target[2]).abs() <= tolerance
+                })
+            })
+            .collect()
+    }
+
+    /// Reverse-scan committed writable/module memory using a low-memory streaming multi-pass
+    /// BFS to discover static `module_base + base_rva` pointer chains (up to `max_depth` hops,
+    /// each offset in `0..=max_offset`) reaching `targets`.
+    pub fn find_static_pointer_chains(
+        &self,
+        module_base: u64,
+        module_size: u32,
+        targets: &[u64],
+        max_offset: u64,
+        max_depth: usize,
+        max_chains: usize,
+    ) -> io::Result<Vec<PointerChain>> {
+        if targets.is_empty() || max_depth == 0 || max_chains == 0 {
+            return Ok(Vec::new());
+        }
+        const CHUNK: usize = 4 * 1024 * 1024;
+        const MAX_FRONTIER: usize = 4096;
+        const PAGE_READWRITE: u32 = 0x04;
+        const PAGE_WRITECOPY: u32 = 0x08;
+        const PAGE_EXECUTE_READWRITE: u32 = 0x40;
+        const PAGE_EXECUTE_WRITECOPY: u32 = 0x80;
+        let mod_end = module_base.saturating_add(u64::from(module_size));
+        let regions = self.enumerate_readable_regions()?;
+        let scan_regions: Vec<MemoryRegion> = regions
+            .into_iter()
+            .filter(|reg| {
+                let prot = reg.protect & 0xFF;
+                let in_mod = reg.base >= module_base && reg.base < mod_end;
+                let is_rw = matches!(
+                    prot,
+                    PAGE_READWRITE
+                        | PAGE_WRITECOPY
+                        | PAGE_EXECUTE_READWRITE
+                        | PAGE_EXECUTE_WRITECOPY
+                );
+                (is_rw || in_mod) && reg.size <= 256 * 1024 * 1024
+            })
+            .collect();
+
+        let mut chains = Vec::new();
+        let mut visited: HashSet<u64> = targets.iter().copied().collect();
+        let mut frontier: Vec<(u64, Vec<u64>, u64)> =
+            targets.iter().map(|&t| (t, Vec::new(), t)).collect();
+
+        for _depth in 0..max_depth {
+            if frontier.is_empty() || chains.len() >= max_chains {
+                break;
+            }
+            frontier.sort_unstable_by_key(|&(addr, _, _)| addr);
+            let mut next_frontier: Vec<(u64, Vec<u64>, u64)> = Vec::new();
+
+            for reg in &scan_regions {
+                if chains.len() >= max_chains {
+                    break;
+                }
+                let mut offset = 0usize;
+                while offset + 8 <= reg.size && chains.len() < max_chains {
+                    let to_read = (reg.size - offset).min(CHUNK);
+                    if let Ok(buf) = self.read_bytes(reg.base + offset as u64, to_read) {
+                        let mut i = 0usize;
+                        while i + 8 <= buf.len() {
+                            let ptr = u64::from_le_bytes([
+                                buf[i],
+                                buf[i + 1],
+                                buf[i + 2],
+                                buf[i + 3],
+                                buf[i + 4],
+                                buf[i + 5],
+                                buf[i + 6],
+                                buf[i + 7],
+                            ]);
+                            if (0x1_0000..0x7FFF_FFFF_FFFF).contains(&ptr) && (ptr & 0x3) == 0 {
+                                let idx = frontier.partition_point(|&(a, _, _)| a < ptr);
+                                for &(addr, ref rev_offs, orig_target) in &frontier[idx..] {
+                                    if addr - ptr > max_offset {
+                                        break;
+                                    }
+                                    let off = addr - ptr;
+                                    if (off & 0x3) != 0 {
+                                        continue;
+                                    }
+                                    let site = reg.base + (offset + i) as u64;
+                                    if site >= module_base && site < mod_end {
+                                        let mut offsets = rev_offs.clone();
+                                        offsets.push(off);
+                                        offsets.reverse();
+                                        let chain = PointerChain {
+                                            base_rva: site - module_base,
+                                            offsets,
+                                        };
+                                        if self.resolve_chain(module_base, &chain).ok()
+                                            == Some(orig_target)
+                                        {
+                                            chains.push(chain);
+                                            if chains.len() >= max_chains {
+                                                break;
+                                            }
+                                        }
+                                    } else if next_frontier.len() < MAX_FRONTIER
+                                        && visited.insert(site)
+                                    {
+                                        let mut next_offs = rev_offs.clone();
+                                        next_offs.push(off);
+                                        next_frontier.push((site, next_offs, orig_target));
+                                    }
+                                }
+                            }
+                            if chains.len() >= max_chains {
+                                break;
+                            }
+                            i += 8;
+                        }
+                    }
+                    offset += to_read;
+                }
+            }
+            frontier = next_frontier;
+        }
+        Ok(chains)
+    }
 }
 
 #[cfg(test)]
@@ -301,5 +756,70 @@ mod tests {
         assert_eq!(sample.g2_pos, Some([54.5625, 1.0, 42.125]));
         assert_eq!(sample.g2_vel, None);
         assert_eq!(sample.g3_reticle, None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn self_process_scan_filter_and_static_chain_discovery() {
+        #[repr(C)]
+        struct Leaf {
+            pad: [u64; 3],
+            pos: [f32; 3],
+        }
+        let leaf = Box::new(Leaf {
+            pad: [0; 3],
+            pos: [123.25, 4.5, -67.75],
+        });
+        let leaf_addr = std::ptr::from_ref(&*leaf) as u64;
+        let holder = Box::new(leaf_addr);
+        static STATIC_ROOT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let holder_addr = std::ptr::from_ref(&*holder) as u64;
+        STATIC_ROOT.store(holder_addr, std::sync::atomic::Ordering::SeqCst);
+        let static_root_addr = std::ptr::from_ref(&STATIC_ROOT) as u64;
+        let target_pos_addr = std::ptr::from_ref(&leaf.pos) as u64;
+
+        let exe_name = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+            .expect("current exe name");
+        let mod_info = find_process_module(&exe_name)
+            .expect("find self module")
+            .expect("self module present");
+        assert_eq!(mod_info.pid, std::process::id());
+
+        let sampler =
+            ReadOnlyProcessSampler::attach_readonly(mod_info.pid).expect("attach self readonly");
+        let regions = sampler.enumerate_readable_regions().expect("regions");
+        assert!(!regions.is_empty());
+
+        let hits = sampler
+            .scan_vec3_candidates([123.25, 4.5, -67.75], 0.01, 256)
+            .expect("scan vec3");
+        assert!(hits.contains(&target_pos_addr));
+        let filtered = sampler.filter_vec3_candidates(&hits, [123.25, 4.5, -67.75], 0.01);
+        assert!(filtered.contains(&target_pos_addr));
+
+        if static_root_addr >= mod_info.module_base
+            && static_root_addr < mod_info.module_base + u64::from(mod_info.module_size)
+        {
+            let chains = sampler
+                .find_static_pointer_chains(
+                    mod_info.module_base,
+                    mod_info.module_size,
+                    &[target_pos_addr],
+                    64,
+                    3,
+                    16,
+                )
+                .expect("find chains");
+            assert!(
+                !chains.is_empty(),
+                "expected at least one static chain to leaf.pos"
+            );
+            let resolved = sampler
+                .resolve_chain(mod_info.module_base, &chains[0])
+                .expect("resolve discovered chain");
+            assert_eq!(resolved, target_pos_addr);
+        }
     }
 }

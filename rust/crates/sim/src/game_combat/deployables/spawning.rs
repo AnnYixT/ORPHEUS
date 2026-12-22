@@ -266,7 +266,8 @@ impl RoomSimulation {
         let max_hp = vitals.as_ref().map_or(0.0, Vitals::maximum);
         let solid_wall = attach.is_none()
             && entity_body_components.as_ref().is_some_and(|c| {
-                c.contains("STUHealthComponent")
+                c.contains("STU_FBBC6291")
+                    && c.contains("STUHealthComponent")
                     && c.contains("STUPetComponent")
                     && !c.contains("STUWeaponComponent")
                     && !c.contains("STUProjectileVisualComponent")

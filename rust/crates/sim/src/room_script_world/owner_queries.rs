@@ -430,7 +430,10 @@ impl RoomScriptWorld<'_> {
         let pose = &pose_comp.movement;
         Some(MovementSample {
             flags: sample_movement_flags(pose)?
-                | (u16::from(!pose_comp.wall_contacts.is_empty()) << 8),
+                | (u16::from(
+                    !pose_comp.wall_contacts.is_empty()
+                        || (pose.flags & crate::mover_posture::TOUCHING) != 0,
+                ) << 8),
             air_ticks: pose.air_ticks,
             pose_frame: pose.frame,
         })

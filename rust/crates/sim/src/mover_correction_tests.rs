@@ -97,6 +97,7 @@ mod tests {
                 spring: [-13, 27],
                 spring_speed: 0.25,
                 fall: -0.125,
+                speed_scale: 1.0,
                 parent: None,
             }));
             let correction = history.candidate(7010, true).unwrap().to_entity_update();

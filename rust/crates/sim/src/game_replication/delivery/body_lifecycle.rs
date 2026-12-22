@@ -163,6 +163,45 @@ impl WorldDelivery {
         )
     }
 
+    pub fn advance_auto_practice_hero(
+        &mut self,
+        scene: &mut PreparedScene,
+        viewer: &PlayerAppearance<'_>,
+        tick: u32,
+        quanta: u32,
+        now: Duration,
+    ) -> io::Result<()> {
+        if std::env::var_os("ORPHEUS_AUTO_PRACTICE").is_none()
+            || self.body.is_some()
+            || !self.mode_ready()
+            || self.controller.latest_data() == 0
+        {
+            return Ok(());
+        }
+        let Some(hero) = scene.heroes().find_hero("Cassidy").cloned() else {
+            return Ok(());
+        };
+        let Some(entity) = self.next_body(now) else {
+            return Ok(());
+        };
+        let skin = viewer
+            .card
+            .skins
+            .get(&hero.guid)
+            .copied()
+            .unwrap_or_default();
+        self.switch_at(
+            scene,
+            viewer,
+            tick,
+            quanta,
+            entity,
+            (&hero, skin),
+            None,
+            BodyTransition::Create,
+        )
+    }
+
     #[cfg(feature = "lua-mods")]
     pub fn advance_mod_hero_switch(
         &mut self,

@@ -1138,6 +1138,24 @@ impl Lobby {
             }
             social::notify_friends_of_account(self, login.identity.account_lo, true, wall_time);
             session.send(&join_chat_channel(general_channel()))?;
+            if std::env::var_os("ORPHEUS_AUTO_PRACTICE").is_some()
+                && !self.seat_is_active(&lease)?
+            {
+                std::thread::sleep(Duration::from_secs(2));
+                let seat = launcher::launch_solo_match(
+                    self,
+                    &login,
+                    launcher::MatchLaunchSpec::PracticeRange,
+                    session.local_ipv4(),
+                    session.peer_ipv4(),
+                    |message| session.send(message),
+                )?;
+                lease.set_seat(seat);
+                eprintln!(
+                    "[lobby] ORPHEUS_AUTO_PRACTICE launched Practice Range for {}",
+                    login.account.name
+                );
+            }
         }
         let menu_start = Instant::now();
         let mut retries = CHAT_FEATURE_RETRIES.into_iter().peekable();

@@ -160,7 +160,7 @@ impl ServerW1W2Data {
     }
 }
 
-fn active_body_id(client: &GameClient) -> Option<u32> {
+pub(crate) fn active_body_id(client: &GameClient) -> Option<u32> {
     if let Some(ctrl) = client.telemetry.local_controller {
         if let Some(body) = client
             .telemetry
@@ -222,7 +222,7 @@ fn query_rust_player_actor(
     None
 }
 
-fn authoritative_body_pos(
+pub(crate) fn authoritative_body_pos(
     client: &GameClient,
     debug_addr: Option<SocketAddrV4>,
 ) -> Option<[f32; 3]> {
@@ -244,7 +244,7 @@ fn active_body_qpos(client: &GameClient) -> Option<[i64; 3]> {
         .and_then(|e| e.quantized_pos)
 }
 
-fn active_body_hp(client: &GameClient) -> Option<f32> {
+pub(crate) fn active_body_hp(client: &GameClient) -> Option<f32> {
     let body = active_body_id(client)?;
     client
         .telemetry
@@ -271,7 +271,7 @@ fn yaw_rad_to_wire(yaw_deg: f64) -> u16 {
     ((rad * 65536.0 / std::f64::consts::TAU).round() as i64).rem_euclid(65536) as u16
 }
 
-fn connect_practice_range(
+pub(crate) fn connect_practice_range(
     endpoints: &ServerEndpoints,
     lobby_schemas: &Arc<Schemas>,
     game_schemas: &Arc<Schemas>,

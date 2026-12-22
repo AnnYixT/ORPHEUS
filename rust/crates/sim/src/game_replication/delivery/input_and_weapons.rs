@@ -1188,7 +1188,17 @@ impl WorldDelivery {
                 command.buttons |= injected;
             }
         }
-        let command = self.drive_temporary_control(scene, command, frame_us, budget)?;
+        let command = match self.drive_temporary_control(scene, command, frame_us, budget) {
+            Ok(cmd) => cmd,
+            Err(error) => {
+                orpheus_core::log_warn!(
+                    "remote_control",
+                    "temporary control step failed for owner {:08X}: {error}",
+                    self.owner
+                );
+                command
+            }
+        };
         let needs_deadeye = scene.simulation().player_body(id).and_then(|state| {
             state
                 .runtime
@@ -1227,9 +1237,10 @@ impl WorldDelivery {
         let mut used = 0;
         let mut fault = None;
         let team = state.team;
-        let blockers = motion_frame.as_ref().map_or_else(Vec::new, |frame| {
-            self.owner_movement_blockers(frame, id.entity, team)
-        });
+        let (solid_walls, soft_actors) = motion_frame.as_ref().map_or_else(
+            || (Vec::new(), Vec::new()),
+            |frame| self.owner_separated_blockers(frame, id.entity, team),
+        );
         let world_started = self.world_started();
         let created = &self.created;
         let pending_respawn = &self.pending_respawn_presentation;
@@ -1284,12 +1295,13 @@ impl WorldDelivery {
         }
         let mut posed_buttons: Vec<u32> = Vec::new();
         let dt = f64::from(frame_us) * movement_scale / 1_000_000.0;
-        let stepped = mover.step_pending(
+        let stepped = mover.step_pending_separated(
             rays,
             &mut pending.poses,
             dt,
             budget - used,
-            || &blockers,
+            &solid_walls,
+            &soft_actors,
             |mover, command| {
                 if alive {
                     posed_buttons.push(command.buttons);
@@ -1303,7 +1315,7 @@ impl WorldDelivery {
                             dt,
                             can_contact,
                         );
-                        mover.apply_ally_separation(separation, &blockers, dt);
+                        mover.apply_ally_separation(separation, &solid_walls, dt);
                     }
                 }
                 if script.is_none()

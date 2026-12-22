@@ -412,7 +412,16 @@ fn input_fields(
     delta(out, i64::from(state.air_ticks), &[4, 10])?;
     out.bit(false); // No timed movement event.
     delta(out, gravity, &[8, 10, 24])?;
-    out.bit(false); // Move-speed scale remains 1.
+    let speed_scale = if state.speed_scale > 0.0 && state.speed_scale.is_finite() {
+        state.speed_scale
+    } else {
+        1.0
+    };
+    let custom_speed = (speed_scale - 1.0).abs() > 1.0e-5;
+    out.bit(custom_speed);
+    if custom_speed {
+        out.bits(u64::from(speed_scale.to_bits()), 32)?;
+    }
 
     // Equal-to-record frames omit the historical throttles. The client copies
     // the current throttles in that case, and would consume the extras as angles.

@@ -1167,7 +1167,7 @@ fn swept_displacement_uses_the_existing_capsule_without_clipping_velocity() {
         SweptDisplacement::new(serde_json::from_value(input["wall_displacement"].clone()).unwrap())
             .unwrap();
     mover
-        .apply_swept_displacement(displacement, 0.016, &[])
+        .apply_swept_displacement(displacement, 0.016, MovementBlockers::default())
         .unwrap();
     let after = mover.pose();
     assert!(after.position[2] > fixture["expected"]["wall_min_z"].as_f64().unwrap());
@@ -1187,7 +1187,7 @@ fn swept_displacement_uses_the_existing_capsule_without_clipping_velocity() {
         ]
     );
     mover
-        .apply_swept_displacement(displacement, 0.016, &[])
+        .apply_swept_displacement(displacement, 0.016, MovementBlockers::default())
         .unwrap();
     let tolerance = fixture["expected"]["repeated_block_tolerance"]
         .as_f64()
@@ -2886,5 +2886,489 @@ fn surface_target_stays_under_low_overhang_when_stepping_under_ceiling() {
         mover.pose().position[2] > 1.5,
         "{:?}",
         mover.pose().position
+    );
+}
+
+#[test]
+fn soft_actor_does_not_lift_jumping_player_or_wedge_against_diagonal_wall() {
+    use crate::{
+        collision_cache::{Mesh, Triangle},
+        collision_index::SceneTriangle,
+        contact_mesh::ContactMesh,
+        contact_world::{StaticGeometry, StaticShape},
+    };
+
+    let category = 0x18;
+    // Floor at y=0, diagonal wall at x + z = 2.0 (normal ~ (-0.707, 0, -0.707) opposing +X/+Z).
+    let floor_tris = [
+        [[-10.0, 0.0, -10.0], [-10.0, 0.0, 10.0], [10.0, 0.0, -10.0]],
+        [[-10.0, 0.0, 10.0], [10.0, 0.0, 10.0], [10.0, 0.0, -10.0]],
+        [[2.0, 0.0, -4.0], [2.0, 3.0, -4.0], [-2.0, 0.0, 4.0]],
+        [[2.0, 3.0, -4.0], [-2.0, 3.0, 4.0], [-2.0, 0.0, 4.0]],
+    ];
+    let rays = TriangleIndex::new(floor_tris.map(|vertices| SceneTriangle {
+        vertices,
+        mask: category,
+        surface: 0,
+    }))
+    .unwrap();
+    let mesh = ContactMesh::new(
+        Mesh {
+            vertices: floor_tris
+                .iter()
+                .flatten()
+                .map(|p| p.map(|a| a as f32))
+                .collect(),
+            triangles: vec![
+                Triangle {
+                    corners: [0, 1, 2],
+                    wings: [-1; 3],
+                    mask: category,
+                    surface: 0,
+                },
+                Triangle {
+                    corners: [3, 4, 5],
+                    wings: [-1; 3],
+                    mask: category,
+                    surface: 0,
+                },
+                Triangle {
+                    corners: [6, 7, 8],
+                    wings: [-1; 3],
+                    mask: category,
+                    surface: 0,
+                },
+                Triangle {
+                    corners: [9, 10, 11],
+                    wings: [-1; 3],
+                    mask: category,
+                    surface: 0,
+                },
+            ],
+        },
+        [1.0; 3],
+        category,
+    )
+    .unwrap();
+    let world = Arc::new(
+        ContactWorld::new(vec![
+            StaticShape::new(StaticGeometry::Mesh(Arc::new(mesh)), None).unwrap(),
+        ])
+        .unwrap(),
+    );
+    let soft_bot =
+        crate::mover_ground::standing_capsule(&MoverSettings::default(), [0.0, 0.0, 1.5]);
+
+    // 1. Jumping past a soft actor must NOT lift onto its head (y <= 1.15m, never 2.0m).
+    let mut jumper = Mover::new(
+        MoverSettings::default(),
+        Arc::clone(&world),
+        [0.0, 0.0, 0.0],
+        0,
+        category,
+    )
+    .unwrap();
+    for frame in 1..=25 {
+        let mut pending = jumper.pending_poses(Command {
+            frame,
+            forward: 127,
+            buttons: if frame == 1 {
+                orpheus_wire::commands::JUMP
+            } else {
+                0
+            },
+            ..Command::default()
+        });
+        jumper
+            .step_pending_separated(
+                &rays,
+                &mut pending,
+                0.016,
+                usize::MAX,
+                &[],
+                &[soft_bot],
+                |_, _| {},
+            )
+            .unwrap();
+        assert!(
+            jumper.pose().position[1] < 1.35,
+            "jumper lifted onto soft_actor at frame {frame}: {:?}",
+            jumper.pose().position
+        );
+    }
+
+    // 2. Walking past a soft actor near a wall must NOT wedge at 0 velocity.
+    let mut slider = Mover::new(
+        MoverSettings::default(),
+        world,
+        [-0.35, 0.0, 0.0],
+        0,
+        category,
+    )
+    .unwrap();
+    for frame in 1..=45 {
+        let mut pending = slider.pending_poses(Command {
+            frame,
+            forward: 127,
+            ..Command::default()
+        });
+        slider
+            .step_pending_separated(
+                &rays,
+                &mut pending,
+                0.016,
+                usize::MAX,
+                &[],
+                &[soft_bot],
+                |_, _| {},
+            )
+            .unwrap();
+    }
+    assert!(
+        slider.pose().position[2] > 2.2,
+        "slider wedged against soft_actor + wall: {:?}",
+        slider.pose().position
+    );
+}
+
+#[test]
+fn rising_solid_blocker_respects_ceiling_clearance() {
+    use crate::{
+        collision_cache::{Mesh, Triangle},
+        collision_index::SceneTriangle,
+        contact_mesh::ContactMesh,
+        contact_world::{StaticGeometry, StaticShape},
+    };
+
+    let category = 0x18;
+    let tris = [
+        [[-10.0, 0.0, -10.0], [-10.0, 0.0, 10.0], [10.0, 0.0, -10.0]],
+        [[-10.0, 0.0, 10.0], [10.0, 0.0, 10.0], [10.0, 0.0, -10.0]],
+        // Ceiling at y = 2.5m (cannot fit a 2.0m tall capsule lifted to y = 2.78m).
+        [[-10.0, 2.5, -10.0], [10.0, 2.5, -10.0], [-10.0, 2.5, 10.0]],
+        [[-10.0, 2.5, 10.0], [10.0, 2.5, -10.0], [10.0, 2.5, 10.0]],
+    ];
+    let rays = TriangleIndex::new(tris.map(|vertices| SceneTriangle {
+        vertices,
+        mask: category,
+        surface: 0,
+    }))
+    .unwrap();
+    let mesh = ContactMesh::new(
+        Mesh {
+            vertices: tris.iter().flatten().map(|p| p.map(|a| a as f32)).collect(),
+            triangles: vec![
+                Triangle {
+                    corners: [0, 1, 2],
+                    wings: [-1; 3],
+                    mask: category,
+                    surface: 0,
+                },
+                Triangle {
+                    corners: [3, 4, 5],
+                    wings: [-1; 3],
+                    mask: category,
+                    surface: 0,
+                },
+                Triangle {
+                    corners: [6, 7, 8],
+                    wings: [-1; 3],
+                    mask: category,
+                    surface: 0,
+                },
+                Triangle {
+                    corners: [9, 10, 11],
+                    wings: [-1; 3],
+                    mask: category,
+                    surface: 0,
+                },
+            ],
+        },
+        [1.0; 3],
+        category,
+    )
+    .unwrap();
+    let world = Arc::new(
+        ContactWorld::new(vec![
+            StaticShape::new(StaticGeometry::Mesh(Arc::new(mesh)), None).unwrap(),
+        ])
+        .unwrap(),
+    );
+    let mut mover = Mover::new(
+        MoverSettings::default(),
+        world,
+        [0.0, 0.0, 0.0],
+        0,
+        category,
+    )
+    .unwrap();
+    let blocker = crate::contact_cache::CapsulePose {
+        position: [0.0, 0.0, 0.0],
+        radius: 0.78,
+        top: 2.0,
+    };
+    mover
+        .step_against(
+            &rays,
+            Command {
+                frame: 1,
+                ..Command::default()
+            },
+            0.016,
+            &[blocker],
+            |_, _| {},
+        )
+        .unwrap();
+    assert!(
+        mover.pose().position[1] <= 0.55,
+        "rising blocker pushed player through y=2.5m ceiling: {:?}",
+        mover.pose().position
+    );
+}
+
+#[test]
+fn slope_ground_gravity_accel_and_launch_tick_apply_fall() {
+    use crate::{
+        collision_cache::{Mesh, Triangle},
+        collision_index::SceneTriangle,
+        contact_mesh::ContactMesh,
+        contact_world::{StaticGeometry, StaticShape},
+    };
+
+    let category = 0x18;
+    // Ramp descending along +Z: y = 0 at z = -10, y = -10 at z = +10 (normal points +Y/+Z).
+    let tris = [
+        [
+            [-10.0, 0.0, -10.0],
+            [-10.0, -10.0, 10.0],
+            [10.0, 0.0, -10.0],
+        ],
+        [
+            [-10.0, -10.0, 10.0],
+            [10.0, -10.0, 10.0],
+            [10.0, 0.0, -10.0],
+        ],
+    ];
+    let rays = TriangleIndex::new(tris.map(|vertices| SceneTriangle {
+        vertices,
+        mask: category,
+        surface: 0,
+    }))
+    .unwrap();
+    let mesh = ContactMesh::new(
+        Mesh {
+            vertices: tris.iter().flatten().map(|p| p.map(|a| a as f32)).collect(),
+            triangles: vec![
+                Triangle {
+                    corners: [0, 1, 2],
+                    wings: [-1; 3],
+                    mask: category,
+                    surface: 0,
+                },
+                Triangle {
+                    corners: [3, 4, 5],
+                    wings: [-1; 3],
+                    mask: category,
+                    surface: 0,
+                },
+            ],
+        },
+        [1.0; 3],
+        category,
+    )
+    .unwrap();
+    let world = Arc::new(
+        ContactWorld::new(vec![
+            StaticShape::new(StaticGeometry::Mesh(Arc::new(mesh)), None).unwrap(),
+        ])
+        .unwrap(),
+    );
+    let settings = MoverSettings {
+        ground_gravity_accel: 1.75,
+        ..MoverSettings::default()
+    };
+    let mut mover =
+        Mover::new(settings, Arc::clone(&world), [0.0, -5.0, 0.0], 0, category).unwrap();
+    mover
+        .step(
+            &rays,
+            Command {
+                frame: 1,
+                ..Command::default()
+            },
+            0.016,
+            |_, _| {},
+        )
+        .unwrap();
+    assert!(
+        mover.pose().velocity[2] > 0.05,
+        "expected downhill slope gravity accel along +Z, got {:?}",
+        mover.pose().velocity
+    );
+
+    // Launch tick must apply fall gravity on the same tick script_velocity_change launches.
+    let mut launcher = Mover::new(
+        MoverSettings::default(),
+        world,
+        [0.0, -5.0, 0.0],
+        0,
+        category,
+    )
+    .unwrap();
+    launcher.queue_script_velocity_change(1, VelocityChange::Impulse([0.0, 6.0, 0.0]), false);
+    launcher
+        .step(
+            &rays,
+            Command {
+                frame: 1,
+                ..Command::default()
+            },
+            0.016,
+            |_, _| {},
+        )
+        .unwrap();
+    assert_ne!(
+        launcher.pose().flags & crate::mover_posture::IN_AIR,
+        0,
+        "launch tick must transition posture to IN_AIR, got flags={:#x}",
+        launcher.pose().flags
+    );
+}
+
+#[test]
+fn wave3_tether_liftoff_override_and_ascent_guard() {
+    use crate::{
+        collision_cache::{Mesh, Triangle},
+        collision_index::SceneTriangle,
+        contact_mesh::ContactMesh,
+        contact_world::{StaticGeometry, StaticShape},
+    };
+    let category: u16 = 0x18;
+    let tris = [
+        [[-20.0, 0.0, -20.0], [-20.0, 0.0, 20.0], [20.0, 0.0, -20.0]],
+        [[-20.0, 0.0, 20.0], [20.0, 0.0, 20.0], [20.0, 0.0, -20.0]],
+    ];
+    let rays = TriangleIndex::new(tris.map(|vertices| SceneTriangle {
+        vertices,
+        mask: category,
+        surface: 0,
+    }))
+    .unwrap();
+    let mesh = ContactMesh::new(
+        Mesh {
+            vertices: tris.iter().flatten().map(|p| p.map(|a| a as f32)).collect(),
+            triangles: vec![
+                Triangle {
+                    corners: [0, 1, 2],
+                    wings: [-1; 3],
+                    mask: category,
+                    surface: 0,
+                },
+                Triangle {
+                    corners: [3, 4, 5],
+                    wings: [-1; 3],
+                    mask: category,
+                    surface: 0,
+                },
+            ],
+        },
+        [1.0; 3],
+        category,
+    )
+    .unwrap();
+    let world = Arc::new(
+        ContactWorld::new(vec![
+            StaticShape::new(StaticGeometry::Mesh(Arc::new(mesh)), None).unwrap(),
+        ])
+        .unwrap(),
+    );
+
+    // C6: ball_roll_speed must not override speed while mover_override is active.
+    let mut mover = Mover::new(
+        MoverSettings::default(),
+        Arc::clone(&world),
+        [0.0, 0.0, 0.0],
+        0,
+        category,
+    )
+    .unwrap();
+    mover.set_ball_roll_speed(Some(10.0));
+    let slow_override = MoverSettings {
+        run_forward: 3.0,
+        run_backward: 3.0,
+        run_strafe: 3.0,
+        ..MoverSettings::default()
+    };
+    mover.set_mover_override(Some(slow_override));
+    mover
+        .step(
+            &rays,
+            Command {
+                frame: 1,
+                forward: 127,
+                ..Command::default()
+            },
+            0.016,
+            |_, _| {},
+        )
+        .unwrap();
+    assert!(
+        mover.pose().velocity[2] <= 3.1,
+        "mover_override should cap speed at 3.0 instead of ball_roll_speed 10.0, got {:?}",
+        mover.pose().velocity
+    );
+
+    // D10: LAND_LIMIT > 10.0 (e.g. 99999.0) must not snap an ascending airborne mover to Standing.
+    let mods = BTreeMap::from([(
+        ModifierKey {
+            instance: 1,
+            state: 1,
+            slot: usize::from(crate::mover_modifiers::LAND_LIMIT),
+        },
+        Modifier {
+            index: crate::mover_modifiers::LAND_LIMIT,
+            operation: Operation::Set,
+            value: 99999.0,
+            priority: 99.0,
+        },
+    )]);
+    let mut flyer = Mover::new(
+        MoverSettings::default(),
+        world,
+        [0.0, 0.0, 0.0],
+        0,
+        category,
+    )
+    .unwrap();
+    flyer.queue_script_velocity_change(1, VelocityChange::Impulse([0.0, 8.0, 0.0]), false);
+    flyer.track_modifiers(1, &mods);
+    flyer
+        .step(
+            &rays,
+            Command {
+                frame: 1,
+                ..Command::default()
+            },
+            0.016,
+            |_, _| {},
+        )
+        .unwrap();
+    flyer.track_modifiers(2, &mods);
+    flyer
+        .step(
+            &rays,
+            Command {
+                frame: 2,
+                ..Command::default()
+            },
+            0.016,
+            |_, _| {},
+        )
+        .unwrap();
+    assert_ne!(
+        flyer.pose().flags & crate::mover_posture::IN_AIR,
+        0,
+        "LAND_LIMIT > 10.0 ascent guard must keep flyer in air, got flags={:#x}",
+        flyer.pose().flags
     );
 }

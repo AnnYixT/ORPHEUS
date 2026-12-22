@@ -867,8 +867,12 @@ impl Evaluator {
                 }
                 65 => {
                     let hi = to_float(&pop(&mut stack, pc)?);
-                    let (value, lo) = pair(&mut stack, pc)?;
-                    let (value, lo) = (to_float(&value), to_float(&lo));
+                    let (raw_value, lo) = pair(&mut stack, pc)?;
+                    let value = match &raw_value {
+                        Value::Vector(v) => v[0].hypot(v[1]).hypot(v[2]),
+                        other => to_float(other),
+                    };
+                    let lo = to_float(&lo);
                     Value::Float(maximum(minimum(value, maximum(lo, hi)), minimum(lo, hi)))
                 }
                 66 => Value::Float(rounded(to_float(&pop(&mut stack, pc)?).floor())),

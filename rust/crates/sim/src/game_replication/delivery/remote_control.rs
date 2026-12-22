@@ -210,9 +210,17 @@ impl WorldDelivery {
             else {
                 return Ok(());
             };
-            let mut snapshot = encoder
-                .project_next(projection.snapshot, base)
-                .map_err(invalid)?;
+            let mut snapshot = match encoder.project_next(projection.snapshot, base) {
+                Ok(snapshot) => snapshot,
+                Err(error) => {
+                    orpheus_core::log_warn!(
+                        "remote_control",
+                        "temporary control delta projection skipped on {:08X}: {error}",
+                        control.lease.target
+                    );
+                    return Ok(());
+                }
+            };
             snapshot.map_entity_references(|id| references.resolve(id));
             if same_frame && &snapshot == control.stream.latest_snapshot().unwrap_or(base) {
                 return Ok(());
@@ -221,9 +229,17 @@ impl WorldDelivery {
                 .queue_delta(&mut control.stream, &snapshot, kind, 16)
                 .map_err(invalid)?
         } else {
-            let mut snapshot = encoder
-                .project(projection.snapshot, View::Owner)
-                .map_err(invalid)?;
+            let mut snapshot = match encoder.project(projection.snapshot, View::Owner) {
+                Ok(snapshot) => snapshot,
+                Err(error) => {
+                    orpheus_core::log_warn!(
+                        "remote_control",
+                        "temporary control initial projection skipped on {:08X}: {error}",
+                        control.lease.target
+                    );
+                    return Ok(());
+                }
+            };
             snapshot.map_entity_references(|id| references.resolve(id));
             Some(
                 encoder

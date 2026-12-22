@@ -5,6 +5,7 @@
 //! `LoadLibraryW` injection FFI boundary in `win_inject` and the `winmm.dll`
 //! 1ms timer resolution boundary in `win_timer`.
 
+pub mod p5_input;
 pub mod p5_sampler;
 pub mod settings_ini;
 #[cfg(windows)]
@@ -269,6 +270,15 @@ pub fn find_existing_relay_dll(
 /// Launch `Overwatch.exe` and inject `owwfd_relay.dll` on Windows.
 #[cfg(windows)]
 pub fn launch_and_inject_client(options: &LaunchOptions) -> io::Result<Child> {
+    launch_and_inject_client_with_extra_args(options, &[])
+}
+
+/// Launch `Overwatch.exe` with additional CLI flags and inject `owwfd_relay.dll` on Windows.
+#[cfg(windows)]
+pub fn launch_and_inject_client_with_extra_args(
+    options: &LaunchOptions,
+    extra_args: &[String],
+) -> io::Result<Child> {
     let exe = locate_client_program(&options.game_install);
     if !exe.is_file() {
         return Err(io::Error::new(
@@ -297,6 +307,9 @@ pub fn launch_and_inject_client(options: &LaunchOptions) -> io::Result<Child> {
     for arg in build_client_args(options, locale.as_deref()) {
         cmd.arg(arg);
     }
+    for arg in extra_args {
+        cmd.arg(arg);
+    }
     if let Some(parent) = exe.parent() {
         cmd.current_dir(parent);
     }
@@ -313,6 +326,17 @@ pub fn launch_and_inject_client(options: &LaunchOptions) -> io::Result<Child> {
 
 #[cfg(not(windows))]
 pub fn launch_and_inject_client(_options: &LaunchOptions) -> io::Result<Child> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "direct Overwatch.exe launch/injection is only supported on Windows; on Linux, run `orpheus serve` and attach via `orpheus proton`",
+    ))
+}
+
+#[cfg(not(windows))]
+pub fn launch_and_inject_client_with_extra_args(
+    _options: &LaunchOptions,
+    _extra_args: &[String],
+) -> io::Result<Child> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
         "direct Overwatch.exe launch/injection is only supported on Windows; on Linux, run `orpheus serve` and attach via `orpheus proton`",

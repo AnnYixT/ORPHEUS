@@ -1,5 +1,11 @@
 # Verification & Parity State (`rust`)
 
+### Selectable Practice Range targets
+
+On build 104319, the prepared room test puts Doomfist 1.5 m and 4 m in front of a selectable Doomfist target and holds Rocket Punch for 50 commands. The target takes damage and moves forward in both cases. In a separate catalog test, a 10-point hit leaves observer HUD health equal to the settled total on all 32 targets, including armoured heroes. The script retains its projection after lethal damage. The [respawn fixture](../fixtures/behavior/selectable-target-respawn-v1.json) covers identity, pool composition and reselection with synthetic data.
+
+Run `cargo test --locked -p orpheus-sim --lib -- --ignored prepared_selectable_target` with a local 104319 runtime. These checks cover simulation and observer data. Visible nameplates, impact animations and first-person motion still need client verification.
+
 - The [overtime HUD](../fixtures/behavior/objective-overtime-v1.json) uses the current fuse capacity and remaining time. The compatibility round still drives the clock.
 
 - Control starts the authored room appearance provider when uniquely bound. The [overlay receiver](../fixtures/behavior/control-room-appearance-provider-v1.json) uses defaults in isolation. Placement-specific visibility still uses the existing filter.

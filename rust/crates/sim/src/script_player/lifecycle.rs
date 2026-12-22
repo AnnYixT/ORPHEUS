@@ -224,6 +224,23 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
     fn into_component(self: Box<Self>) -> Option<Component> {
         Some(self.component)
     }
+    fn pet_owner(&self) -> Option<u32> {
+        let subject = self.subject_comp();
+        let graphs = &self.env().graphs;
+        let body = graphs
+            .entity_body(subject.body_definition)
+            .or_else(|| graphs.bodies().get(&subject.body_definition))?;
+        if body.components.iter().any(|c| c == "STUPetComponent") {
+            let owner = if subject.controller != 0 {
+                subject.controller
+            } else {
+                subject.owner
+            };
+            (owner != 0).then_some(owner)
+        } else {
+            None
+        }
+    }
     fn temporary_control(&mut self) -> Option<crate::game_replication::TemporaryControl> {
         if self.vitals().is_some_and(|v| v.death().is_some()) {
             return None;

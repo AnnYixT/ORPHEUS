@@ -11,13 +11,16 @@ use orpheus_wire::jam_codec::Schemas;
 use crate::adapters::{
     ManagedServer, ServerEndpoints, ServerKind, SpawnOptions, default_runtime_dir,
 };
-use crate::anchors::{default_anchors_path, load_anchor_catalog};
+use crate::anchors::{
+    default_anchors_path, find_clear_bot_vantage, find_clear_duel_pair,
+    find_practice_range_walk_path, load_anchor_catalog,
+};
 use crate::control::{LockstepClient, python_dashboard_start_two_player_room};
 use crate::oracle::{
     OracleSource, VerdictV2, eval_inv06_lifecycle_zero_leak, eval_inv08_dot_temporal,
     eval_inv09_team_consistency, eval_o2_head_vs_body, resolve_with_replay,
 };
-use crate::wire_client::{GameClient, LobbyClient, TrackedEntity, aim_angles};
+use crate::wire_client::{GameClient, LobbyClient, TrackedEntity, aim_angles, pump_ticks_pair};
 
 const BTN_PRIMARY: u16 = 0x0001;
 const BTN_ABILITY1: u16 = 0x0008;
@@ -195,7 +198,7 @@ fn query_rust_player_pos(
 ) -> Option<[f32; 3]> {
     let addr = debug_addr?;
     let state = LockstepClient::get_rust_state(addr).ok()?;
-    for room in state["rooms"].as_array()? {
+    for room in state["rooms"].as_array()?.iter().rev() {
         if let Some(actors) = room["actors"].as_array() {
             for actor in actors {
                 let kind = actor["kind"].as_str().unwrap_or("");
@@ -365,32 +368,107 @@ fn run_for_server(kind: ServerKind, runtime_dir: &std::path::Path) -> ServerW3W7
         Ok((_lobby, mut client)) => {
             let _ = client.send_pick_hero(CASSIDY_GUID);
             if client.wait_until_spawned(Duration::from_secs(12)).is_ok() {
-                let _ = client.pump_ticks(20, 0, 0, 0, 0, 0);
-                // Walk out of spawn doorway toward nearest bot
-                let _ = client.pump_ticks(85, 0, 0, 127, 49152, 0);
-                let cur_pos = authoritative_pos(&client, srv.endpoints.debug_addr)
-                    .unwrap_or([40.0, 1.0, 42.0]);
+                let _ = client.pump_ticks(70, 0, 0, 0, 0, 0);
+                let mut cur_pos = authoritative_pos(&client, srv.endpoints.debug_addr)
+                    .unwrap_or([54.565, 1.0, 42.148]);
+                let mut python_vantage: Option<([f32; 3], [f32; 3])> = None;
+
+                if kind == ServerKind::PythonZxym {
+                    let self_team = active_body_id(&client)
+                        .and_then(|id| client.telemetry.entities.get(&id))
+                        .and_then(|e| e.team);
+                    let snap1: Vec<(u32, [f32; 3], Option<u8>)> = client
+                        .telemetry
+                        .entities
+                        .values()
+                        .filter(|e| (e.entity & 0xFFFF_0000) == 0xC000_0000 && !e.destroyed)
+                        .filter_map(|e| e.pos.map(|p| (e.entity, p, e.team)))
+                        .collect();
+                    let _ = client.pump_ticks(12, 0, 0, 0, 0, 0);
+                    let all_bot_pos: Vec<[f32; 3]> = client
+                        .telemetry
+                        .entities
+                        .values()
+                        .filter(|e| (e.entity & 0xFFFF_0000) == 0xC000_0000 && !e.destroyed)
+                        .filter_map(|e| e.pos)
+                        .collect();
+                    let mut stationary_enemies: Vec<[f32; 3]> = snap1
+                        .iter()
+                        .filter(|(_, _, t)| self_team.is_none_or(|st| *t != Some(st)))
+                        .filter_map(|(id, p1, _)| {
+                            let p2 = client.telemetry.entities.get(id).and_then(|e| e.pos)?;
+                            let dx = p2[0] - p1[0];
+                            let dz = p2[2] - p1[2];
+                            (dx * dx + dz * dz < 0.05 * 0.05).then_some(p2)
+                        })
+                        .collect();
+                    stationary_enemies.sort_by(|a, b| {
+                        let da = (a[0] - cur_pos[0]).powi(2) + (a[2] - cur_pos[2]).powi(2);
+                        let db = (b[0] - cur_pos[0]).powi(2) + (b[2] - cur_pos[2]).powi(2);
+                        da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
+                    });
+                    for bpos in stationary_enemies {
+                        if let Some(spot) = find_clear_bot_vantage(runtime_dir, bpos, &all_bot_pos)
+                        {
+                            python_vantage = Some((bpos, spot));
+                            if let Some(waypoints) =
+                                find_practice_range_walk_path(runtime_dir, cur_pos, spot)
+                            {
+                                let mut budget = 180u32;
+                                let mut prev = cur_pos;
+                                for wp in waypoints.into_iter().skip(1) {
+                                    if budget == 0 {
+                                        break;
+                                    }
+                                    let seg = (wp[0] - prev[0]).hypot(wp[2] - prev[2]);
+                                    if seg < 0.2 {
+                                        continue;
+                                    }
+                                    let ticks =
+                                        ((seg / (5.5 * 0.016)).ceil() as u32).clamp(2, budget);
+                                    let (wyaw, _) = aim_angles(prev, wp);
+                                    let _ = client.pump_ticks(ticks, 0, 0, 127, wyaw, 0);
+                                    budget = budget.saturating_sub(ticks);
+                                    prev = wp;
+                                }
+                            } else {
+                                let _ = client.pump_ticks(85, 0, 0, 127, 49152, 0);
+                            }
+                            cur_pos = authoritative_pos(&client, srv.endpoints.debug_addr)
+                                .unwrap_or(cur_pos);
+                            break;
+                        }
+                    }
+                } else {
+                    let _ = client.pump_ticks(85, 0, 0, 127, 49152, 0);
+                    cur_pos = authoritative_pos(&client, srv.endpoints.debug_addr)
+                        .unwrap_or([40.0, 1.0, 42.0]);
+                }
 
                 // W3-BOT-HEAD-VS-BODY-01 & NEG & W6-QUICK-MELEE-01
-                if let Some(bot) = find_nearest_bot(&client, cur_pos) {
-                    let bpos = bot.pos.unwrap_or([0.0; 3]);
-                    let (walk_yaw, _) = aim_angles(cur_pos, bpos);
-                    let _ = client.pump_ticks(55, 0, 0, 127, walk_yaw, 0);
+                let target_bot_pos = python_vantage
+                    .map(|(b, _)| b)
+                    .or_else(|| find_nearest_bot(&client, cur_pos).and_then(|b| b.pos));
+                if let Some(bpos) = target_bot_pos {
+                    if python_vantage.is_none() {
+                        let (walk_yaw, _) = aim_angles(cur_pos, bpos);
+                        let _ = client.pump_ticks(55, 0, 0, 127, walk_yaw, 0);
+                    }
                     let from =
                         authoritative_pos(&client, srv.endpoints.debug_addr).unwrap_or(cur_pos);
 
-                    // Headshot
-                    let (hyaw, hpitch) = aim_angles(from, [bpos[0], bpos[1] + 1.55, bpos[2]]);
+                    // Headshot (+1.98m)
+                    let (hyaw, hpitch) = aim_angles(from, [bpos[0], bpos[1] + 1.98, bpos[2]]);
                     client.telemetry.clear_events();
                     let _ = client.pump_ticks(2, BTN_PRIMARY, 0, 0, hyaw, hpitch);
-                    let _ = client.pump_ticks(12, 0, 0, 0, hyaw, hpitch);
+                    let _ = client.pump_ticks(36, 0, 0, 0, hyaw, hpitch);
                     let head_hits = client.telemetry.hits.clone();
 
-                    // Bodyshot
-                    let (byaw, bpitch) = aim_angles(from, [bpos[0], bpos[1] + 0.95, bpos[2]]);
+                    // Bodyshot (+1.00m)
+                    let (byaw, bpitch) = aim_angles(from, [bpos[0], bpos[1] + 1.00, bpos[2]]);
                     client.telemetry.clear_events();
                     let _ = client.pump_ticks(2, BTN_PRIMARY, 0, 0, byaw, bpitch);
-                    let _ = client.pump_ticks(12, 0, 0, 0, byaw, bpitch);
+                    let _ = client.pump_ticks(16, 0, 0, 0, byaw, bpitch);
                     let body_hits = client.telemetry.hits.clone();
 
                     let o2 = eval_o2_head_vs_body(&head_hits, &body_hits, true);
@@ -526,58 +604,95 @@ fn run_for_server(kind: ServerKind, runtime_dir: &std::path::Path) -> ServerW3W7
                         .expect("connect ana");
                 let _ = a_client.send_pick_hero(ANA_GUID);
                 if a_client.wait_until_spawned(Duration::from_secs(12)).is_ok() {
-                    let _ = a_client.pump_ticks(15, 0, 0, 0, 0, 0);
-                    let _ = a_client.pump_ticks(85, 0, 0, 127, 49152, 0);
-                    let apos = authoritative_pos(&a_client, srv.endpoints.debug_addr)
-                        .unwrap_or([40.0, 1.0, 42.0]);
-                    if let Some(bot) = find_nearest_bot(&a_client, apos) {
-                        let bpos = bot.pos.unwrap_or([0.0; 3]);
-                        let (ayaw, apitch) = aim_angles(apos, [bpos[0], bpos[1] + 1.55, bpos[2]]);
+                    let _ = a_client.pump_ticks(70, 0, 0, 0, 0, 0);
+                    let mut apos = authoritative_pos(&a_client, srv.endpoints.debug_addr)
+                        .unwrap_or([54.565, 1.0, 42.148]);
+                    if let Some((bpos, spot)) = python_vantage {
+                        if let Some(waypoints) =
+                            find_practice_range_walk_path(runtime_dir, apos, spot)
+                        {
+                            let mut budget = 180u32;
+                            let mut prev = apos;
+                            for wp in waypoints.into_iter().skip(1) {
+                                if budget == 0 {
+                                    break;
+                                }
+                                let seg = (wp[0] - prev[0]).hypot(wp[2] - prev[2]);
+                                if seg < 0.2 {
+                                    continue;
+                                }
+                                let ticks = ((seg / (5.5 * 0.016)).ceil() as u32).clamp(2, budget);
+                                let (wyaw, _) = aim_angles(prev, wp);
+                                let _ = a_client.pump_ticks(ticks, 0, 0, 127, wyaw, 0);
+                                budget = budget.saturating_sub(ticks);
+                                prev = wp;
+                            }
+                        } else {
+                            let _ = a_client.pump_ticks(85, 0, 0, 127, 49152, 0);
+                        }
+                        apos =
+                            authoritative_pos(&a_client, srv.endpoints.debug_addr).unwrap_or(apos);
+                        let (ayaw, apitch) = aim_angles(apos, [bpos[0], bpos[1] + 1.25, bpos[2]]);
                         a_client.telemetry.clear_events();
                         let _ = a_client.pump_ticks(2, BTN_PRIMARY, 0, 0, ayaw, apitch);
-                        let _ = a_client.pump_ticks(45, 0, 0, 0, ayaw, apitch);
-                        let any_crit = a_client.telemetry.hits.iter().any(|h| h.critical);
-                        cases.push(CaseRecord {
-                            id: "W3-NONCRIT-ANA-01".to_owned(),
-                            wave: "W3".to_owned(),
-                            oracle: "O2(non_crit)".to_owned(),
-                            verdict: if a_client.telemetry.hits.is_empty() {
-                                VerdictV2::SmokeOnly
-                            } else if !any_crit {
-                                VerdictV2::Pass
-                            } else {
-                                VerdictV2::Fail
-                            },
-                            evidence: format!(
-                                "ana_hits={} any_crit={any_crit}",
-                                a_client.telemetry.hits.len()
-                            ),
-                            root_cause: if any_crit {
-                                Some("Ana primary falsely marked critical=true".to_owned())
-                            } else {
-                                None
-                            },
-                        });
-                        let hit_ticks: Vec<u32> =
-                            a_client.telemetry.hits.iter().map(|h| h.tick).collect();
-                        let dot_res = if hit_ticks.is_empty() {
-                            VerdictV2::SmokeOnly
-                        } else {
-                            eval_inv08_dot_temporal(&hit_ticks, None, 2, 10).verdict
-                        };
-                        cases.push(CaseRecord {
-                            id: "W4-ANA-DOT-TEMPORAL-01".to_owned(),
-                            wave: "W4".to_owned(),
-                            oracle: "O3(INV-08)".to_owned(),
-                            verdict: dot_res.clone(),
-                            evidence: format!("ana_hit_ticks={hit_ticks:?}"),
-                            root_cause: if dot_res == VerdictV2::Fail {
-                                Some("Ana DOT collapsed into single tick or insufficient temporal ticks".to_owned())
-                            } else {
-                                None
-                            },
-                        });
+                        let _ = a_client.pump_ticks(55, 0, 0, 0, ayaw, apitch);
+                    } else {
+                        let _ = a_client.pump_ticks(85, 0, 0, 127, 49152, 0);
+                        apos = authoritative_pos(&a_client, srv.endpoints.debug_addr)
+                            .unwrap_or([40.0, 1.0, 42.0]);
+                        if let Some(bot) = find_nearest_bot(&a_client, apos) {
+                            let bpos = bot.pos.unwrap_or([0.0; 3]);
+                            let (ayaw, apitch) =
+                                aim_angles(apos, [bpos[0], bpos[1] + 1.25, bpos[2]]);
+                            a_client.telemetry.clear_events();
+                            let _ = a_client.pump_ticks(2, BTN_PRIMARY, 0, 0, ayaw, apitch);
+                            let _ = a_client.pump_ticks(55, 0, 0, 0, ayaw, apitch);
+                        }
                     }
+                    let any_crit = a_client.telemetry.hits.iter().any(|h| h.critical);
+                    cases.push(CaseRecord {
+                        id: "W3-NONCRIT-ANA-01".to_owned(),
+                        wave: "W3".to_owned(),
+                        oracle: "O2(non_crit)".to_owned(),
+                        verdict: if a_client.telemetry.hits.is_empty() {
+                            VerdictV2::SmokeOnly
+                        } else if !any_crit {
+                            VerdictV2::Pass
+                        } else {
+                            VerdictV2::Fail
+                        },
+                        evidence: format!(
+                            "ana_hits={} any_crit={any_crit}",
+                            a_client.telemetry.hits.len()
+                        ),
+                        root_cause: if any_crit {
+                            Some("Ana primary falsely marked critical=true".to_owned())
+                        } else {
+                            None
+                        },
+                    });
+                    let hit_ticks: Vec<u32> =
+                        a_client.telemetry.hits.iter().map(|h| h.tick).collect();
+                    let dot_res = if hit_ticks.is_empty() {
+                        VerdictV2::SmokeOnly
+                    } else {
+                        eval_inv08_dot_temporal(&hit_ticks, None, 2, 10).verdict
+                    };
+                    cases.push(CaseRecord {
+                        id: "W4-ANA-DOT-TEMPORAL-01".to_owned(),
+                        wave: "W4".to_owned(),
+                        oracle: "O3(INV-08)".to_owned(),
+                        verdict: dot_res.clone(),
+                        evidence: format!("ana_hit_ticks={hit_ticks:?}"),
+                        root_cause: if dot_res == VerdictV2::Fail {
+                            Some(
+                                "Ana DOT collapsed into single tick or insufficient temporal ticks"
+                                    .to_owned(),
+                            )
+                        } else {
+                            None
+                        },
+                    });
                 }
 
                 // W7-MALFORMED-INPUT-RESILIENCE-01
@@ -697,167 +812,201 @@ fn run_for_server(kind: ServerKind, runtime_dir: &std::path::Path) -> ServerW3W7
 
     // === Part B: Rust-only S4 Lua cases (W3-BOT-HEAD-VS-BODY, W3-NONCRIT-ANA, W4-ANA-DOT, W3-BREAKABLE-RAILING-01, W4-ULT-CONSERVATION-01, W6-HERO-SWAP-ULT-RESET-01) ===
     if kind != ServerKind::PythonZxym {
-        // B1: Clear-LOS 5.5m Enemy Bot Headshot / Bodyshot / Ana DOT using CollisionScene
-        if let Ok(assets) = orpheus::scene_assets::SceneAssets::load(runtime_dir) {
-            if let Ok(prepared) = assets.prepare(orpheus::game_content::GameMap::practice_range()) {
-                let combat = prepared.combat_rays_scene();
-                let wcat = orpheus::scene_assets::weapon_terrain_category(combat);
-                // Known stationary enemy bot in Practice Range open yard (~[24.0, -2.0, 20.0]) or probe from map
-                // Query enemy bot position via a quick PR connect if available, else fallback
-                let mut enemy_bot_pos: Option<[f32; 3]> = None;
-                if let Ok(srv_q) = ManagedServer::spawn(kind, runtime_dir) {
-                    if let Ok((_lq, mut cq)) =
-                        connect_pr(&srv_q.endpoints, &lobby_schemas, &game_schemas, "w3_qbot")
-                    {
-                        let _ = cq.send_pick_hero(CASSIDY_GUID);
-                        if cq.wait_until_spawned(Duration::from_secs(10)).is_ok() {
-                            let _ = cq.pump_ticks(15, 0, 0, 0, 0, 0);
-                            if let Some(b) = find_nearest_bot(&cq, [30.0, 0.0, 20.0]) {
-                                enemy_bot_pos = b.pos;
-                            }
-                        }
+        // B1: Clear-LOS grounded Enemy Bot Headshot / Bodyshot / Ana DOT using CollisionScene
+        let mut chosen_bot_and_spot: Option<([f32; 3], [f32; 3])> = None;
+        if let Ok(srv_q) = ManagedServer::spawn(kind, runtime_dir) {
+            if let Ok((_lq, mut cq)) =
+                connect_pr(&srv_q.endpoints, &lobby_schemas, &game_schemas, "w3_qbot")
+            {
+                let _ = cq.send_pick_hero(CASSIDY_GUID);
+                if cq.wait_until_spawned(Duration::from_secs(10)).is_ok() {
+                    let _ = cq.pump_ticks(70, 0, 0, 0, 0, 0);
+                    let self_team = active_body_id(&cq)
+                        .and_then(|id| cq.telemetry.entities.get(&id))
+                        .and_then(|e| e.team);
+                    let snap1: Vec<(u32, [f32; 3], Option<u8>)> = cq
+                        .telemetry
+                        .entities
+                        .values()
+                        .filter(|e| (e.entity & 0xFFFF_0000) == 0xC000_0000 && !e.destroyed)
+                        .filter_map(|e| e.pos.map(|p| (e.entity, p, e.team)))
+                        .collect();
+                    let _ = cq.pump_ticks(20, 0, 0, 0, 0, 0);
+                    let all_bot_positions: Vec<[f32; 3]> = cq
+                        .telemetry
+                        .entities
+                        .values()
+                        .filter(|e| (e.entity & 0xFFFF_0000) == 0xC000_0000 && !e.destroyed)
+                        .filter_map(|e| e.pos)
+                        .collect();
+                    let mut enemy_bots: Vec<[f32; 3]> = snap1
+                        .iter()
+                        .filter(|(_, _, t)| self_team.is_none_or(|st| *t != Some(st)))
+                        .filter_map(|(id, p1, _)| {
+                            let p2 = cq.telemetry.entities.get(id).and_then(|e| e.pos)?;
+                            let dx = p2[0] - p1[0];
+                            let dz = p2[2] - p1[2];
+                            (dx * dx + dz * dz < 0.05 * 0.05).then_some(p2)
+                        })
+                        .collect();
+                    if enemy_bots.is_empty() {
+                        enemy_bots = cq
+                            .telemetry
+                            .entities
+                            .values()
+                            .filter(|e| {
+                                (e.entity & 0xFFFF_0000) == 0xC000_0000
+                                    && !e.destroyed
+                                    && e.pos.is_some()
+                                    && self_team.is_none_or(|t| e.team != Some(t))
+                            })
+                            .filter_map(|e| e.pos)
+                            .collect();
                     }
-                }
-                if let Some(bpos) = enemy_bot_pos {
-                    let mut clear_spot = [bpos[0] + 5.5, bpos[1], bpos[2]];
-                    for [dx, dz] in [[5.5f32, 0.0], [-5.5, 0.0], [0.0, 5.5], [0.0, -5.5]] {
-                        let cand = [
-                            f64::from(bpos[0] + dx),
-                            f64::from(bpos[1] + 1.4),
-                            f64::from(bpos[2] + dz),
-                        ];
-                        let target = [
-                            f64::from(bpos[0]),
-                            f64::from(bpos[1] + 1.4),
-                            f64::from(bpos[2]),
-                        ];
-                        let dir = [
-                            target[0] - cand[0],
-                            target[1] - cand[1],
-                            target[2] - cand[2],
-                        ];
-                        let dist = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt();
-                        let ndir = [dir[0] / dist, dir[1] / dist, dir[2] / dist];
-                        if combat
-                            .cast_ray(cand, ndir, dist - 0.5, wcat)
-                            .ok()
-                            .flatten()
-                            .is_none()
+                    enemy_bots.sort_by(|a, b| {
+                        let da = (a[0] - 82.0).powi(2) + (a[2] + 12.0).powi(2);
+                        let db = (b[0] - 82.0).powi(2) + (b[2] + 12.0).powi(2);
+                        da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
+                    });
+                    for bpos in enemy_bots {
+                        if let Some(spot) =
+                            find_clear_bot_vantage(runtime_dir, bpos, &all_bot_positions)
                         {
-                            clear_spot = [bpos[0] + dx, bpos[1], bpos[2] + dz];
+                            chosen_bot_and_spot = Some((bpos, spot));
                             break;
                         }
                     }
-                    let tmp_b = tempfile::TempDir::new().expect("tempdir");
-                    let lua_b = tmp_b.path().join("w3_los_bot.lua");
-                    let lua_b_src = format!(
-                        "local done = {{}}\nreturn {{\n  abi = 2,\n  info = {{ name = \"W3 LOS Bot\", version = \"1.0\" }},\n  on_tick = function(ctx, dt)\n    local p = ctx.players[1]\n    if p == nil or p.entity == nil or p.entity == 0 or not p.alive then return {{}} end\n    local n = done[p.entity] or 0\n    if n >= 5 then return {{}} end\n    done[p.entity] = n + 1\n    return {{ {{ kind = \"teleport\", entity = p.entity, position = {{ {:.4}, {:.4}, {:.4} }} }} }}\n  end\n}}\n",
-                        clear_spot[0], clear_spot[1], clear_spot[2]
-                    );
-                    let _ = fs::write(&lua_b, lua_b_src);
-                    if let Ok(srv_b) = ManagedServer::spawn_with_options(
-                        kind,
-                        runtime_dir,
-                        &SpawnOptions {
-                            mod_script: Some(lua_b),
-                            seed: Some(3034),
-                            enable_lockstep: true,
-                        },
-                    ) {
-                        if let Ok((_lb, mut cb)) =
-                            connect_pr(&srv_b.endpoints, &lobby_schemas, &game_schemas, "w3_los")
+                }
+            }
+        }
+        if let Some((bpos, clear_spot)) = chosen_bot_and_spot {
+            let tmp_b = tempfile::TempDir::new().expect("tempdir");
+            let lua_b = tmp_b.path().join("w3_los_bot.lua");
+            let lua_b_src = format!(
+                "return {{\n  abi = 2,\n  info = {{ name = \"W3 LOS Bot\", version = \"1.0\" }},\n  on_tick = function(ctx, dt)\n    local actions = {{}}\n    for _, p in ipairs(ctx.players) do\n      if p ~= nil and p.entity ~= nil and p.entity ~= 0 and p.alive then\n        local dx = p.position[1] - ({:.4})\n        local dz = p.position[3] - ({:.4})\n        if dx * dx + dz * dz >= 1.0 then\n          table.insert(actions, {{ kind = \"teleport\", entity = p.entity, position = {{ {:.4}, {:.4}, {:.4} }} }})\n        end\n      end\n    end\n    return actions\n  end\n}}\n",
+                clear_spot[0], clear_spot[2], clear_spot[0], clear_spot[1], clear_spot[2]
+            );
+            let _ = fs::write(&lua_b, lua_b_src);
+            if let Ok(srv_b) = ManagedServer::spawn_with_options(
+                kind,
+                runtime_dir,
+                &SpawnOptions {
+                    mod_script: Some(lua_b),
+                    seed: Some(3034),
+                    enable_lockstep: true,
+                },
+            ) {
+                if let Ok((_lb, mut cb)) =
+                    connect_pr(&srv_b.endpoints, &lobby_schemas, &game_schemas, "w3_los")
+                {
+                    let _ = cb.send_pick_hero(CASSIDY_GUID);
+                    if cb.wait_until_spawned(Duration::from_secs(12)).is_ok() {
+                        // Wait > SETTLE_TICKS (63) so bot.spawn_hitbox_ready(tick) is active
+                        let _ = cb.pump_ticks(70, 0, 0, 0, 0, 0);
+                        let from = authoritative_pos(&cb, srv_b.endpoints.debug_addr)
+                            .unwrap_or(clear_spot);
+                        let cur_bpos = find_nearest_bot(&cb, bpos)
+                            .and_then(|b| b.pos)
+                            .unwrap_or(bpos);
+
+                        // Training Bot critical head sphere: +1.979m (r=0.44), torso: +1.00m
+                        let (hyaw, hpitch) =
+                            aim_angles(from, [cur_bpos[0], cur_bpos[1] + 1.98, cur_bpos[2]]);
+                        cb.telemetry.clear_events();
+                        let _ = cb.pump_ticks(2, BTN_PRIMARY, 0, 0, hyaw, hpitch);
+                        let _ = cb.pump_ticks(36, 0, 0, 0, hyaw, hpitch);
+                        let head_hits = cb.telemetry.hits.clone();
+
+                        let (byaw, bpitch) =
+                            aim_angles(from, [cur_bpos[0], cur_bpos[1] + 1.00, cur_bpos[2]]);
+                        cb.telemetry.clear_events();
+                        let _ = cb.pump_ticks(2, BTN_PRIMARY, 0, 0, byaw, bpitch);
+                        let _ = cb.pump_ticks(16, 0, 0, 0, byaw, bpitch);
+                        let body_hits = cb.telemetry.hits.clone();
+
+                        let o2 = eval_o2_head_vs_body(&head_hits, &body_hits, true);
+                        let tp_miss =
+                            (from[0] - clear_spot[0]).hypot(from[2] - clear_spot[2]) > 2.0;
+                        if let Some(c) = cases.iter_mut().find(|c| c.id == "W3-BOT-HEAD-VS-BODY-01")
                         {
-                            let _ = cb.send_pick_hero(CASSIDY_GUID);
-                            if cb.wait_until_spawned(Duration::from_secs(12)).is_ok() {
-                                let _ = cb.pump_ticks(20, 0, 0, 0, 0, 0);
-                                let from = authoritative_pos(&cb, srv_b.endpoints.debug_addr)
-                                    .unwrap_or(clear_spot);
-                                let cur_bpos = find_nearest_bot(&cb, from)
-                                    .and_then(|b| b.pos)
-                                    .unwrap_or(bpos);
+                            c.verdict = o2.verdict.clone();
+                            c.evidence = if tp_miss {
+                                let logs = srv_b.recent_logs();
+                                let tail: Vec<String> = logs.into_iter().rev().take(3).collect();
+                                format!(
+                                    "LOS from={from:?} clear_spot={clear_spot:?} bot={cur_bpos:?} {} logs={tail:?}",
+                                    o2.evidence
+                                )
+                            } else {
+                                format!("LOS from={from:?} bot={cur_bpos:?} {}", o2.evidence)
+                            };
+                            c.root_cause = if o2.verdict == VerdictV2::Pass {
+                                None
+                            } else {
+                                Some(c.evidence.clone())
+                            };
+                        }
+                    }
+                }
 
-                                let (hyaw, hpitch) = aim_angles(
-                                    from,
-                                    [cur_bpos[0], cur_bpos[1] + 1.55, cur_bpos[2]],
-                                );
-                                cb.telemetry.clear_events();
-                                let _ = cb.pump_ticks(2, BTN_PRIMARY, 0, 0, hyaw, hpitch);
-                                let _ = cb.pump_ticks(12, 0, 0, 0, hyaw, hpitch);
-                                let head_hits = cb.telemetry.hits.clone();
-
-                                let (byaw, bpitch) = aim_angles(
-                                    from,
-                                    [cur_bpos[0], cur_bpos[1] + 0.95, cur_bpos[2]],
-                                );
-                                cb.telemetry.clear_events();
-                                let _ = cb.pump_ticks(2, BTN_PRIMARY, 0, 0, byaw, bpitch);
-                                let _ = cb.pump_ticks(12, 0, 0, 0, byaw, bpitch);
-                                let body_hits = cb.telemetry.hits.clone();
-
-                                let o2 = eval_o2_head_vs_body(&head_hits, &body_hits, true);
-                                if o2.verdict == VerdictV2::Pass {
-                                    if let Some(c) =
-                                        cases.iter_mut().find(|c| c.id == "W3-BOT-HEAD-VS-BODY-01")
-                                    {
-                                        c.verdict = o2.verdict.clone();
-                                        c.evidence = format!("LOS-5.5m: {}", o2.evidence);
-                                        c.root_cause = None;
-                                    }
-                                }
-
-                                // Ana Non-Crit + DOT
-                                let _ = cb.send_pick_hero(ANA_GUID);
-                                let _ = cb.pump_ticks(15, 0, 0, 0, 0, 0);
-                                let from_a = authoritative_pos(&cb, srv_b.endpoints.debug_addr)
-                                    .unwrap_or(from);
-                                let (ayaw, apitch) = aim_angles(
-                                    from_a,
-                                    [cur_bpos[0], cur_bpos[1] + 1.35, cur_bpos[2]],
-                                );
-                                cb.telemetry.clear_events();
-                                let _ = cb.pump_ticks(2, BTN_PRIMARY, 0, 0, ayaw, apitch);
-                                let _ = cb.pump_ticks(50, 0, 0, 0, ayaw, apitch);
-                                if !cb.telemetry.hits.is_empty() {
-                                    let any_crit = cb.telemetry.hits.iter().any(|h| h.critical);
-                                    if let Some(c) =
-                                        cases.iter_mut().find(|c| c.id == "W3-NONCRIT-ANA-01")
-                                    {
-                                        c.verdict = if !any_crit {
-                                            VerdictV2::Pass
-                                        } else {
-                                            VerdictV2::Fail
-                                        };
-                                        c.evidence = format!(
-                                            "LOS-5.5m ana_hits={} any_crit={any_crit}",
-                                            cb.telemetry.hits.len()
-                                        );
-                                        c.root_cause = if any_crit {
-                                            Some(
-                                                "Ana primary falsely marked critical=true"
-                                                    .to_owned(),
-                                            )
-                                        } else {
-                                            None
-                                        };
-                                    }
-                                    let hit_ticks: Vec<u32> =
-                                        cb.telemetry.hits.iter().map(|h| h.tick).collect();
-                                    let dot_res =
-                                        eval_inv08_dot_temporal(&hit_ticks, None, 2, 10).verdict;
-                                    if let Some(c) =
-                                        cases.iter_mut().find(|c| c.id == "W4-ANA-DOT-TEMPORAL-01")
-                                    {
-                                        c.verdict = dot_res.clone();
-                                        c.evidence =
-                                            format!("LOS-5.5m ana_hit_ticks={hit_ticks:?}");
-                                        c.root_cause = if dot_res == VerdictV2::Fail {
-                                            Some("Ana DOT collapsed into single tick or insufficient temporal ticks".to_owned())
-                                        } else {
-                                            None
-                                        };
-                                    }
-                                }
-                            }
+                // Fresh Practice Range client for Ana (picks ANA_GUID inside spawn before Lua teleports)
+                if let Ok((_la, mut ca)) = connect_pr(
+                    &srv_b.endpoints,
+                    &lobby_schemas,
+                    &game_schemas,
+                    "w3_los_ana",
+                ) {
+                    let _ = ca.send_pick_hero(ANA_GUID);
+                    if ca.wait_until_spawned(Duration::from_secs(12)).is_ok() {
+                        let _ = ca.pump_ticks(70, 0, 0, 0, 0, 0);
+                        let from_a = authoritative_pos(&ca, srv_b.endpoints.debug_addr)
+                            .unwrap_or(clear_spot);
+                        let cur_bpos = find_nearest_bot(&ca, bpos)
+                            .and_then(|b| b.pos)
+                            .unwrap_or(bpos);
+                        let (ayaw, apitch) =
+                            aim_angles(from_a, [cur_bpos[0], cur_bpos[1] + 1.25, cur_bpos[2]]);
+                        ca.telemetry.clear_events();
+                        let _ = ca.pump_ticks(2, BTN_PRIMARY, 0, 0, ayaw, apitch);
+                        let _ = ca.pump_ticks(55, 0, 0, 0, ayaw, apitch);
+                        let any_crit = ca.telemetry.hits.iter().any(|h| h.critical);
+                        if let Some(c) = cases.iter_mut().find(|c| c.id == "W3-NONCRIT-ANA-01") {
+                            c.verdict = if ca.telemetry.hits.is_empty() {
+                                VerdictV2::SmokeOnly
+                            } else if !any_crit {
+                                VerdictV2::Pass
+                            } else {
+                                VerdictV2::Fail
+                            };
+                            c.evidence = format!(
+                                "LOS ana_hits={} any_crit={any_crit}",
+                                ca.telemetry.hits.len()
+                            );
+                            c.root_cause = if any_crit {
+                                Some("Ana primary falsely marked critical=true".to_owned())
+                            } else {
+                                None
+                            };
+                        }
+                        let hit_ticks: Vec<u32> =
+                            ca.telemetry.hits.iter().map(|h| h.tick).collect();
+                        let dot_res = if hit_ticks.is_empty() {
+                            VerdictV2::SmokeOnly
+                        } else {
+                            eval_inv08_dot_temporal(&hit_ticks, None, 2, 10).verdict
+                        };
+                        if let Some(c) = cases.iter_mut().find(|c| c.id == "W4-ANA-DOT-TEMPORAL-01")
+                        {
+                            c.verdict = dot_res.clone();
+                            c.evidence = format!("LOS ana_hit_ticks={hit_ticks:?}");
+                            c.root_cause = if dot_res == VerdictV2::Fail {
+                                Some(
+                                    "Ana DOT collapsed into single tick or insufficient temporal ticks"
+                                        .to_owned(),
+                                )
+                            } else {
+                                None
+                            };
                         }
                     }
                 }
@@ -869,7 +1018,7 @@ fn run_for_server(kind: ServerKind, runtime_dir: &std::path::Path) -> ServerW3W7
                 let tmp = tempfile::TempDir::new().expect("tempdir");
                 let lua_path = tmp.path().join("w3_t3_ult.lua");
                 let lua_src = format!(
-                    "local done = {{}}\nreturn {{\n  abi = 2,\n  info = {{ name = \"W3/W4/W6\", version = \"1.0\" }},\n  on_tick = function(ctx, dt)\n    local p = ctx.players[1]\n    if p == nil or p.entity == nil or p.entity == 0 or not p.alive then return {{}} end\n    local n = done[p.entity] or 0\n    if n >= 5 then return {{}} end\n    done[p.entity] = n + 1\n    return {{\n      {{ kind = \"teleport\", entity = p.entity, position = {{ {:.4}, {:.4}, {:.4} }} }},\n      {{ kind = \"set_ult_charge\", entity = p.entity, percent = 100.0 }},\n    }}\n  end\n}}\n",
+                    "local initial_entity = nil\nlocal done_ticks = 0\nreturn {{\n  abi = 2,\n  info = {{ name = \"W3/W4/W6\", version = \"1.0\" }},\n  on_tick = function(ctx, dt)\n    local p = ctx.players[1]\n    if p == nil or p.entity == nil or p.entity == 0 or not p.alive then return {{}} end\n    if initial_entity == nil then initial_entity = p.entity end\n    if p.entity ~= initial_entity or done_ticks >= 5 then return {{}} end\n    done_ticks = done_ticks + 1\n    return {{\n      {{ kind = \"teleport\", entity = p.entity, position = {{ {:.4}, {:.4}, {:.4} }} }},\n      {{ kind = \"set_ult_charge\", entity = p.entity, percent = 100.0 }},\n    }}\n  end\n}}\n",
                     t3.position[0], t3.position[1], t3.position[2]
                 );
                 let _ = fs::write(&lua_path, lua_src);
@@ -1017,10 +1166,41 @@ fn run_for_server(kind: ServerKind, runtime_dir: &std::path::Path) -> ServerW3W7
     }
 
     // === Part C: 2-Player Custom Match (W3-ARMOR, W4-SLEEP, W5-TEAM/DEFLECT/DISCONNECT, W6-MODE) ===
+    let duel_pair = find_clear_duel_pair(
+        runtime_dir,
+        0x0800_0000_0000_00d4,
+        0x0230_0000_0000_0016,
+        "Hybrid",
+    );
     let tmp_2p = tempfile::TempDir::new().expect("tempdir");
     let lua_2p_path = tmp_2p.path().join("w5_face_to_face.lua");
-    let lua_2p_src = "\
-local done = {}\n\
+    let lua_2p_src = if let Some((sa, sb)) = duel_pair {
+        format!(
+            "return {{\n\
+               abi = 2,\n\
+               info = {{ name = \"W5 FaceToFace\", version = \"1.0\" }},\n\
+               on_tick = function(ctx, dt)\n\
+                 local actions = {{}}\n\
+                 for _, p in ipairs(ctx.players) do\n\
+                   if p ~= nil and p.entity ~= nil and p.entity ~= 0 and p.alive then\n\
+                     local tx, ty, tz = {:.4}, {:.4}, {:.4}\n\
+                     if p.team ~= 0 then\n\
+                       tx, ty, tz = {:.4}, {:.4}, {:.4}\n\
+                     end\n\
+                     local dx = p.position[1] - tx\n\
+                     local dz = p.position[3] - tz\n\
+                     if dx * dx + dz * dz >= 25.0 then\n\
+                       table.insert(actions, {{ kind = \"teleport\", entity = p.entity, position = {{ tx, ty, tz }} }})\n\
+                     end\n\
+                   end\n\
+                 end\n\
+                 return actions\n\
+               end\n\
+             }}\n",
+            sa[0], sa[1], sa[2], sb[0], sb[1], sb[2]
+        )
+    } else {
+        "\
 return {\n\
   abi = 2,\n\
   info = { name = \"W5 FaceToFace\", version = \"1.0\" },\n\
@@ -1028,15 +1208,18 @@ return {\n\
     local p1 = ctx.players[1]\n\
     local p2 = ctx.players[2]\n\
     if p1 == nil or p2 == nil or not p1.alive or not p2.alive then return {} end\n\
-    local key = tostring(p1.entity) .. \":\" .. tostring(p2.entity)\n\
-    local n = done[key] or 0\n\
-    if n >= 5 then return {} end\n\
-    done[key] = n + 1\n\
-    return {\n\
-      { kind = \"teleport\", entity = p2.entity, position = { p1.position[1] + 6.5, p1.position[2], p1.position[3] } }\n\
-    }\n\
+    local dx = p2.position[1] - p1.position[1]\n\
+    local dz = p2.position[3] - p1.position[3]\n\
+    if dx * dx + dz * dz >= 36.0 then\n\
+      return {\n\
+        { kind = \"teleport\", entity = p2.entity, position = { p1.position[1] + 4.8, p1.position[2], p1.position[3] } }\n\
+      }\n\
+    end\n\
+    return {}\n\
   end\n\
-}\n";
+}\n"
+        .to_owned()
+    };
     let _ = fs::write(&lua_2p_path, lua_2p_src);
     let srv_2p = ManagedServer::spawn_with_options(
         kind,
@@ -1052,43 +1235,70 @@ return {\n\
         },
     );
     if let Ok(srv2p) = srv_2p {
-        match start_two_player_custom_match(&srv2p.endpoints, &lobby_schemas, &game_schemas, "w5") {
-            Ok((_lh, _lg, mut h_game, mut g_game)) => {
-                let _ = h_game.send_pick_hero(CASSIDY_GUID);
-                let _ = g_game.send_pick_hero(GENJI_GUID);
-                let h_ok = h_game.wait_until_spawned(Duration::from_secs(12)).is_ok();
-                let g_ok = g_game.wait_until_spawned(Duration::from_secs(12)).is_ok();
-                let _ = h_game.pump_ticks(20, 0, 0, 0, 0, 0);
-                let _ = g_game.pump_ticks(20, 0, 0, 0, 0, 0);
-                let h_pos =
-                    authoritative_pos(&h_game, srv2p.endpoints.debug_addr).unwrap_or([0.0; 3]);
-                let g_pos = authoritative_pos(&g_game, srv2p.endpoints.debug_addr)
-                    .unwrap_or([6.5, 0.0, 0.0]);
-                let (h_aim_yaw, h_aim_pitch) =
-                    aim_angles(h_pos, [g_pos[0], g_pos[1] + 1.2, g_pos[2]]);
-                let (g_aim_yaw, g_aim_pitch) =
-                    aim_angles(g_pos, [h_pos[0], h_pos[1] + 1.2, h_pos[2]]);
+        type DuelSetup = (
+            LobbyClient,
+            LobbyClient,
+            GameClient,
+            GameClient,
+            [f32; 3],
+            [f32; 3],
+        );
+        let setup_pair = |tag: &str, h_hero: u64, g_hero: u64| -> Result<DuelSetup, String> {
+            let (lh, lg, mut h_game, mut g_game) = start_two_player_custom_match(
+                &srv2p.endpoints,
+                &lobby_schemas,
+                &game_schemas,
+                tag,
+            )?;
+            let _ = h_game.send_pick_hero(h_hero);
+            let _ = g_game.send_pick_hero(g_hero);
+            let h_ok = h_game.wait_until_spawned(Duration::from_secs(12)).is_ok();
+            let g_ok = g_game.wait_until_spawned(Duration::from_secs(12)).is_ok();
+            if !h_ok || !g_ok {
+                return Err(format!("spawn failed h_ok={h_ok} g_ok={g_ok}"));
+            }
+            let _ = pump_ticks_pair(
+                &mut h_game,
+                &mut g_game,
+                25,
+                (0, 0, 0, 0, 0),
+                (0, 0, 0, 0, 0),
+            );
+            let fallback_a = duel_pair.map_or([0.0; 3], |(a, _)| a);
+            let fallback_b = duel_pair.map_or([5.0, 0.0, 0.0], |(_, b)| b);
+            let h_pos =
+                authoritative_pos(&h_game, srv2p.endpoints.debug_addr).unwrap_or(fallback_a);
+            let g_pos =
+                authoritative_pos(&g_game, srv2p.endpoints.debug_addr).unwrap_or(fallback_b);
+            Ok((lh, lg, h_game, g_game, h_pos, g_pos))
+        };
 
-                // W6-MODE-OBJECTIVE-01
+        // 1) Cassidy vs Genji: W6-MODE-OBJECTIVE-01, W5-DUAL-VIEWER-TEAM-01, W5-GENJI-DEFLECT-OWNERSHIP-01
+        match setup_pair("w5_deflect", CASSIDY_GUID, GENJI_GUID) {
+            Ok((_lh, _lg, mut h_game, mut g_game, h_pos, g_pos)) => {
+                let (h_aim_yaw, h_aim_pitch) =
+                    aim_angles(h_pos, [g_pos[0], g_pos[1] + 1.25, g_pos[2]]);
+                let (g_aim_yaw, g_aim_pitch) =
+                    aim_angles(g_pos, [h_pos[0], h_pos[1] + 1.25, h_pos[2]]);
+
                 let has_mode = h_game.telemetry.entities.contains_key(&GAME_MODE_ENTITY);
                 cases.push(CaseRecord {
                     id: "W6-MODE-OBJECTIVE-01".to_owned(),
                     wave: "W6".to_owned(),
                     oracle: "O1+O6".to_owned(),
-                    verdict: if h_ok && g_ok && has_mode {
+                    verdict: if has_mode {
                         VerdictV2::Pass
                     } else {
                         VerdictV2::Fail
                     },
-                    evidence: format!("h_ok={h_ok} g_ok={g_ok} has_mode_entity={has_mode}"),
-                    root_cause: if h_ok && g_ok && has_mode {
+                    evidence: format!("h_ok=true g_ok=true has_mode_entity={has_mode}"),
+                    root_cause: if has_mode {
                         None
                     } else {
-                        Some("missing 2P bodies or GAME_MODE_ENTITY".to_owned())
+                        Some("missing GAME_MODE_ENTITY".to_owned())
                     },
                 });
 
-                // W5-DUAL-VIEWER-TEAM-01
                 let g_body = active_body_id(&g_game).unwrap_or(0);
                 let g_team = g_game
                     .telemetry
@@ -1121,13 +1331,29 @@ return {\n\
                     root_cause: if team_res == VerdictV2::Fail { Some("Component 26 team_filter mismatch across dual viewers".to_owned()) } else { None },
                 });
 
-                // W5-GENJI-DEFLECT-OWNERSHIP-01 + W4-SLEEP-DART-VOICE-01 + W3-ARMOR-MITIGATION-01
                 h_game.telemetry.clear_events();
                 g_game.telemetry.clear_events();
-                let _ = g_game.pump_ticks(4, BTN_ABILITY2, 0, 0, g_aim_yaw, g_aim_pitch);
-                let _ = h_game.pump_ticks(4, BTN_PRIMARY, 0, 0, h_aim_yaw, h_aim_pitch);
-                let _ = g_game.pump_ticks(15, 0, 0, 0, g_aim_yaw, g_aim_pitch);
-                let _ = h_game.pump_ticks(15, 0, 0, 0, h_aim_yaw, h_aim_pitch);
+                let _ = pump_ticks_pair(
+                    &mut h_game,
+                    &mut g_game,
+                    4,
+                    (0, 0, 0, h_aim_yaw, h_aim_pitch),
+                    (BTN_ABILITY2, 0, 0, g_aim_yaw, g_aim_pitch),
+                );
+                let _ = pump_ticks_pair(
+                    &mut h_game,
+                    &mut g_game,
+                    6,
+                    (BTN_PRIMARY, 0, 0, h_aim_yaw, h_aim_pitch),
+                    (0, 0, 0, g_aim_yaw, g_aim_pitch),
+                );
+                let _ = pump_ticks_pair(
+                    &mut h_game,
+                    &mut g_game,
+                    16,
+                    (0, 0, 0, h_aim_yaw, h_aim_pitch),
+                    (0, 0, 0, g_aim_yaw, g_aim_pitch),
+                );
                 let deflect_hit_on_host = !h_game.telemetry.damage_received.is_empty()
                     || !g_game.telemetry.hits.is_empty();
                 cases.push(CaseRecord {
@@ -1142,93 +1368,156 @@ return {\n\
                         VerdictV2::Fail
                     },
                     evidence: format!(
-                        "genji_deflect_chunks={} guest_hits={} host_dmg_recv={}",
+                        "genji_deflect_chunks={} guest_hits={} host_dmg_recv={} dist={:.2}m",
                         g_game.telemetry.script_chunk_count,
                         g_game.telemetry.hits.len(),
-                        h_game.telemetry.damage_received.len()
+                        h_game.telemetry.damage_received.len(),
+                        (h_pos[0] - g_pos[0]).hypot(h_pos[2] - g_pos[2]),
                     ),
                     root_cause: None,
                 });
-
-                // W4-SLEEP-DART-VOICE-01 (Ana sleep cast aimed at Guest)
-                let _ = h_game.send_pick_hero(ANA_GUID);
-                let _ = h_game.pump_ticks(12, 0, 0, 0, h_aim_yaw, h_aim_pitch);
-                h_game.telemetry.clear_events();
-                let _ = h_game.pump_ticks(4, BTN_ABILITY1, 0, 0, h_aim_yaw, h_aim_pitch);
-                let _ = h_game.pump_ticks(18, 0, 0, 0, h_aim_yaw, h_aim_pitch);
-                cases.push(CaseRecord {
-                    id: "W4-SLEEP-DART-VOICE-01".to_owned(),
-                    wave: "W4".to_owned(),
-                    oracle: "O1+O6".to_owned(),
-                    verdict: if !h_game.telemetry.hits.is_empty()
-                        && !h_game.telemetry.voices.is_empty()
-                    {
-                        VerdictV2::Pass
-                    } else if h_game.telemetry.script_chunk_count > 0
-                        || !h_game.telemetry.voices.is_empty()
-                    {
-                        VerdictV2::SmokeOnly
-                    } else {
-                        VerdictV2::Fail
-                    },
-                    evidence: format!(
-                        "sleep_chunks={} hits={} voices={}",
-                        h_game.telemetry.script_chunk_count,
-                        h_game.telemetry.hits.len(),
-                        h_game.telemetry.voices.len()
-                    ),
-                    root_cause: None,
-                });
-
-                // W4-CC-INTERRUPT-01 (Cassidy Flashbang stuns/interrupts Guest ability)
-                let _ = h_game.send_pick_hero(CASSIDY_GUID);
-                let _ = g_game.send_pick_hero(TRACER_GUID);
-                let _ = h_game.pump_ticks(15, 0, 0, 0, h_aim_yaw, h_aim_pitch);
-                let _ = g_game.pump_ticks(15, 0, 0, 0, g_aim_yaw, g_aim_pitch);
-                h_game.telemetry.clear_events();
-                g_game.telemetry.clear_events();
-                let _ = g_game.pump_ticks(2, BTN_ABILITY1, 0, 0, g_aim_yaw, g_aim_pitch);
-                let _ = h_game.pump_ticks(6, BTN_ABILITY2, 0, 0, h_aim_yaw, h_aim_pitch);
-                let _ = g_game.pump_ticks(12, 0, 0, 0, g_aim_yaw, g_aim_pitch);
-                let mut cc_dec = crate::s2_s3::StateScriptWireDecoder::default();
-                if let Some(gb) = active_body_id(&g_game) {
-                    cc_dec.apply_chunks_for_entity(&g_game.telemetry.body_scripts, gb, |g| {
-                        graph_store
-                            .as_ref()
-                            .and_then(|s| s.graph(g))
-                            .map(|gr| gr.header.states_bits)
+                h_game.disconnect();
+                g_game.disconnect();
+            }
+            Err(e) => {
+                for (id, wave) in [
+                    ("W6-MODE-OBJECTIVE-01", "W6"),
+                    ("W5-DUAL-VIEWER-TEAM-01", "W5"),
+                    ("W5-GENJI-DEFLECT-OWNERSHIP-01", "W5"),
+                ] {
+                    cases.push(CaseRecord {
+                        id: id.to_owned(),
+                        wave: wave.to_owned(),
+                        oracle: "O3".to_owned(),
+                        verdict: VerdictV2::SetupFailed,
+                        evidence: e.clone(),
+                        root_cause: Some(e.clone()),
                     });
                 }
-                cases.push(CaseRecord {
-                    id: "W4-CC-INTERRUPT-01".to_owned(),
-                    wave: "W4".to_owned(),
-                    oracle: "O1+S2".to_owned(),
-                    verdict: if h_game.telemetry.script_chunk_count > 0
-                        && (!h_game.telemetry.hits.is_empty() || cc_dec.chunks_applied > 0)
-                    {
-                        VerdictV2::Pass
-                    } else {
-                        VerdictV2::SmokeOnly
-                    },
-                    evidence: format!(
-                        "flash_chunks={} host_hits={} guest_dmg={} guest_s2=({})",
-                        h_game.telemetry.script_chunk_count,
-                        h_game.telemetry.hits.len(),
-                        g_game.telemetry.damage_received.len(),
-                        cc_dec.summary()
-                    ),
-                    root_cause: None,
-                });
+            }
+        }
 
-                // W3-ARMOR-MITIGATION-01 (Tracer shoots armored Reinhardt)
-                let _ = h_game.send_pick_hero(TRACER_GUID);
-                let _ = g_game.send_pick_hero(REINHARDT_GUID);
-                let _ = h_game.pump_ticks(15, 0, 0, 0, h_aim_yaw, h_aim_pitch);
-                let _ = g_game.pump_ticks(15, 0, 0, 0, g_aim_yaw, g_aim_pitch);
+        // 2) Ana vs Genji: W4-SLEEP-DART-VOICE-01
+        if let Ok((_lh, _lg, mut h_game, mut g_game, h_pos, g_pos)) =
+            setup_pair("w4_sleep", ANA_GUID, GENJI_GUID)
+        {
+            let (h_aim_yaw, h_aim_pitch) = aim_angles(h_pos, [g_pos[0], g_pos[1] + 1.25, g_pos[2]]);
+            let (g_aim_yaw, g_aim_pitch) = aim_angles(g_pos, [h_pos[0], h_pos[1] + 1.25, h_pos[2]]);
+            h_game.telemetry.clear_events();
+            let _ = pump_ticks_pair(
+                &mut h_game,
+                &mut g_game,
+                4,
+                (BTN_ABILITY1, 0, 0, h_aim_yaw, h_aim_pitch),
+                (0, 0, 0, g_aim_yaw, g_aim_pitch),
+            );
+            let _ = pump_ticks_pair(
+                &mut h_game,
+                &mut g_game,
+                22,
+                (0, 0, 0, h_aim_yaw, h_aim_pitch),
+                (0, 0, 0, g_aim_yaw, g_aim_pitch),
+            );
+            cases.push(CaseRecord {
+                id: "W4-SLEEP-DART-VOICE-01".to_owned(),
+                wave: "W4".to_owned(),
+                oracle: "O1+O6".to_owned(),
+                verdict: if !h_game.telemetry.hits.is_empty() && !h_game.telemetry.voices.is_empty()
+                {
+                    VerdictV2::Pass
+                } else if h_game.telemetry.script_chunk_count > 0
+                    || !h_game.telemetry.voices.is_empty()
+                {
+                    VerdictV2::SmokeOnly
+                } else {
+                    VerdictV2::Fail
+                },
+                evidence: format!(
+                    "sleep_chunks={} hits={} voices={}",
+                    h_game.telemetry.script_chunk_count,
+                    h_game.telemetry.hits.len(),
+                    h_game.telemetry.voices.len()
+                ),
+                root_cause: None,
+            });
+        }
+
+        // 3) Cassidy vs Tracer: W4-CC-INTERRUPT-01
+        if let Ok((_lh, _lg, mut h_game, mut g_game, h_pos, g_pos)) =
+            setup_pair("w4_cc", CASSIDY_GUID, TRACER_GUID)
+        {
+            let (h_aim_yaw, h_aim_pitch) = aim_angles(h_pos, [g_pos[0], g_pos[1] + 1.15, g_pos[2]]);
+            let (g_aim_yaw, g_aim_pitch) = aim_angles(g_pos, [h_pos[0], h_pos[1] + 1.15, h_pos[2]]);
+            h_game.telemetry.clear_events();
+            g_game.telemetry.clear_events();
+            let _ = pump_ticks_pair(
+                &mut h_game,
+                &mut g_game,
+                4,
+                (BTN_ABILITY2, 0, 0, h_aim_yaw, h_aim_pitch),
+                (BTN_ABILITY1, 0, 0, g_aim_yaw, g_aim_pitch),
+            );
+            let _ = pump_ticks_pair(
+                &mut h_game,
+                &mut g_game,
+                16,
+                (0, 0, 0, h_aim_yaw, h_aim_pitch),
+                (0, 0, 0, g_aim_yaw, g_aim_pitch),
+            );
+            let mut cc_dec = crate::s2_s3::StateScriptWireDecoder::default();
+            if let Some(gb) = active_body_id(&g_game) {
+                cc_dec.apply_chunks_for_entity(&g_game.telemetry.body_scripts, gb, |g| {
+                    graph_store
+                        .as_ref()
+                        .and_then(|s| s.graph(g))
+                        .map(|gr| gr.header.states_bits)
+                });
+            }
+            cases.push(CaseRecord {
+                id: "W4-CC-INTERRUPT-01".to_owned(),
+                wave: "W4".to_owned(),
+                oracle: "O1+S2".to_owned(),
+                verdict: if h_game.telemetry.script_chunk_count > 0
+                    && (!h_game.telemetry.hits.is_empty() || cc_dec.chunks_applied > 0)
+                {
+                    VerdictV2::Pass
+                } else {
+                    VerdictV2::SmokeOnly
+                },
+                evidence: format!(
+                    "flash_chunks={} host_hits={} guest_dmg={} guest_s2=({})",
+                    h_game.telemetry.script_chunk_count,
+                    h_game.telemetry.hits.len(),
+                    g_game.telemetry.damage_received.len(),
+                    cc_dec.summary()
+                ),
+                root_cause: None,
+            });
+        }
+
+        // 4) Tracer vs Reinhardt + Disconnect Cleanup: W3-ARMOR-MITIGATION-01 & W5-DISCONNECT-CLEANUP-01
+        match setup_pair("w3_armor", TRACER_GUID, REINHARDT_GUID) {
+            Ok((_lh, _lg, mut h_game, mut g_game, h_pos, g_pos)) => {
+                let (h_aim_yaw, h_aim_pitch) =
+                    aim_angles(h_pos, [g_pos[0], g_pos[1] + 1.25, g_pos[2]]);
+                let (g_aim_yaw, g_aim_pitch) =
+                    aim_angles(g_pos, [h_pos[0], h_pos[1] + 1.25, h_pos[2]]);
                 h_game.telemetry.clear_events();
                 g_game.telemetry.clear_events();
-                let _ = h_game.pump_ticks(8, BTN_PRIMARY, 0, 0, h_aim_yaw, h_aim_pitch);
-                let _ = g_game.pump_ticks(10, 0, 0, 0, g_aim_yaw, g_aim_pitch);
+                let _ = pump_ticks_pair(
+                    &mut h_game,
+                    &mut g_game,
+                    8,
+                    (BTN_PRIMARY, 0, 0, h_aim_yaw, h_aim_pitch),
+                    (0, 0, 0, g_aim_yaw, g_aim_pitch),
+                );
+                let _ = pump_ticks_pair(
+                    &mut h_game,
+                    &mut g_game,
+                    12,
+                    (0, 0, 0, h_aim_yaw, h_aim_pitch),
+                    (0, 0, 0, g_aim_yaw, g_aim_pitch),
+                );
                 let rein_armor = active_body_id(&g_game)
                     .and_then(|id| g_game.telemetry.entities.get(&id))
                     .and_then(|e| e.armor_health);
@@ -1255,11 +1544,10 @@ return {\n\
                     root_cause: None,
                 });
 
-                // W5-DISCONNECT-CLEANUP-01
                 h_game.telemetry.clear_events();
                 g_game.disconnect();
                 let before_f = h_game.telemetry.frames_received;
-                let _ = h_game.pump_ticks(30, 0, 0, 0, 0, 0);
+                let _ = h_game.pump_ticks(60, 0, 0, 0, 0, 0);
                 let host_ok = h_game.telemetry.frames_received > before_f;
                 cases.push(CaseRecord {
                     id: "W5-DISCONNECT-CLEANUP-01".to_owned(),
@@ -1283,14 +1571,19 @@ return {\n\
                 });
             }
             Err(e) => {
-                cases.push(CaseRecord {
-                    id: "W5-2P-CUSTOM-START".to_owned(),
-                    wave: "W5".to_owned(),
-                    oracle: "O3".to_owned(),
-                    verdict: VerdictV2::SetupFailed,
-                    evidence: e.clone(),
-                    root_cause: Some(e),
-                });
+                for (id, wave) in [
+                    ("W3-ARMOR-MITIGATION-01", "W3"),
+                    ("W5-DISCONNECT-CLEANUP-01", "W5"),
+                ] {
+                    cases.push(CaseRecord {
+                        id: id.to_owned(),
+                        wave: wave.to_owned(),
+                        oracle: "O3".to_owned(),
+                        verdict: VerdictV2::SetupFailed,
+                        evidence: e.clone(),
+                        root_cause: Some(e.clone()),
+                    });
+                }
             }
         }
         drop(srv2p);

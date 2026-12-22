@@ -903,7 +903,7 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         } else {
             return Ok(());
         };
-        let destination = match entity {
+        let mut destination = match entity {
             Some(actor) => {
                 let Some(point) = self.world.body_bone_point(actor, bone, point) else {
                     return Ok(());
@@ -918,6 +918,9 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             let Some(position) = self.world.position(site.entity) else {
                 return Ok(());
             };
+            if entity.is_none() && bone == 0 {
+                super::kinematics_status::adjust_timed_move_destination(position, &mut destination);
+            }
             let distance = destination
                 .into_iter()
                 .zip(position)

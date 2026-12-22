@@ -41,6 +41,8 @@ Target build: **Overwatch 1 retail 1.74.0.0.104319**.
 
 ## Original-Client Acceptance Gates
 
+- [ ] Verify in the 104319 client that selectable targets show damage and knockback, regain their overhead health bar after respawn and can be selected again without leaving a duplicate.
+
 - [ ] Create a custom room from the Game Browser and verify the King's Row preview and host slot. Leave and create another room.
 - [ ] Log in to the original 104319 client without a configured Anniversary event, then verify all 24 Arcade presets in custom settings and save Lúcioball.
 - [ ] Start the candidate with --debug-port and --gm-events, publish Archives from /gm, then relog with an existing and a fresh 104319 account and check the Arcade mission and challenge cards.

@@ -7049,3 +7049,41 @@ fn body_world_hardpoint_provider_preserves_selected_frame_and_body_yaw() {
         }
     }
 }
+
+#[test]
+fn pet_body_runtime_reports_controller_as_pet_owner_for_component_72() {
+    let (_, mut spawn) = fixture_body_factory();
+    spawn.controller = 0xa012_3400;
+    let body_guid = 0x0400_0000_0000_0407_u64;
+    let pet_bundle = serde_json::json!({
+        "version": 1,
+        "missing": [],
+        "bodies": {
+            "0x0400000000000407": {
+                "name": "D.Va MEKA",
+                "hero": "0x02E000000000007A",
+                "weapons": [],
+                "components": ["STUHealthComponent", "STUPetComponent", "STUStatescriptComponent"],
+                "graphs": []
+            }
+        },
+        "entities": {},
+        "graphs": []
+    });
+    let graphs =
+        Arc::new(GraphStore::from_json(&serde_json::to_vec(&pet_bundle).unwrap()).unwrap());
+    let codecs = Arc::new(CodecTable::from_json(r#"{"classes":{}}"#).unwrap());
+    let hero = crate::game_heroes::Hero {
+        guid: 0x02E0_0000_0000_007A,
+        name: "D.Va".to_string(),
+        role: "Tank".to_string(),
+        body: body_guid,
+    };
+    let factory = PlayerBodyFactory::from_body(graphs, codecs, 0, &hero, None, false).unwrap();
+    let runtime = factory.start(spawn).unwrap();
+    assert_eq!(runtime.pet_owner(), Some(spawn.controller));
+
+    let (regular_factory, regular_spawn) = fixture_body_factory();
+    let regular = regular_factory.start(regular_spawn).unwrap();
+    assert_eq!(regular.pet_owner(), None);
+}

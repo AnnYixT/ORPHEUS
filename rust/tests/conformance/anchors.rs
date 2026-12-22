@@ -796,3 +796,228 @@ pub fn mine_practice_range_anchors(runtime_dir: &Path) -> Result<AnchorCatalog, 
     validate_anchor_catalog(&catalog)?;
     Ok(catalog)
 }
+
+/// Find a grounded, capsule-clear position `4.0m..7.0m` from `bpos` (and `>= 1.8m` from every
+/// bot in `all_bots`) with unobstructed weapon LOS to both the Training Bot's head (`+1.98m`) and
+/// torso (`+1.00m`). Prefers positions reachable on foot from Practice Range spawn.
+pub fn find_clear_bot_vantage(
+    runtime_dir: &Path,
+    bpos: [f32; 3],
+    all_bots: &[[f32; 3]],
+) -> Option<[f32; 3]> {
+    let assets = SceneAssets::load(runtime_dir).ok()?;
+    let prepared = assets.prepare(GameMap::practice_range()).ok()?;
+    let combat = prepared.combat_rays_scene();
+    let move_scene = prepared.ground_scene();
+    let wcat = weapon_terrain_category(combat);
+    let agent = NavAgent {
+        category: MOVER_CATEGORY,
+        ..NavAgent::default()
+    };
+    let spawn_pos = [54.56507_f64, 1.0, 42.14788];
+    let mut fallback: Option<[f32; 3]> = None;
+
+    for dist in [4.0f64, 5.0, 6.0, 7.0] {
+        for step in 0..16 {
+            let angle = (step as f64) * std::f64::consts::TAU / 16.0;
+            let cx = f64::from(bpos[0]) + dist * angle.cos();
+            let cz = f64::from(bpos[2]) + dist * angle.sin();
+            if all_bots.iter().any(|bp| {
+                let dx = cx - f64::from(bp[0]);
+                let dz = cz - f64::from(bp[2]);
+                dx * dx + dz * dz < 1.8 * 1.8
+            }) {
+                continue;
+            }
+            let GroundQuery::Walkable(hit) = walkable_ground(
+                move_scene,
+                &agent,
+                cx,
+                cz,
+                f64::from(bpos[1]) + 2.0,
+                f64::from(bpos[1]) - 2.0,
+            ) else {
+                continue;
+            };
+            if (hit.y - f64::from(bpos[1])).abs() > 0.4 {
+                continue;
+            }
+            let spot = [cx, hit.y, cz];
+            let to_bot_x = f64::from(bpos[0]) - cx;
+            let to_bot_z = f64::from(bpos[2]) - cz;
+            let to_bot_len = to_bot_x.hypot(to_bot_z).max(1e-6);
+            let dirs = [
+                (0.45, 0.0),
+                (-0.45, 0.0),
+                (0.0, 0.45),
+                (0.0, -0.45),
+                (0.5 * to_bot_x / to_bot_len, 0.5 * to_bot_z / to_bot_len),
+            ];
+            let capsule_ok = dirs.into_iter().all(|(ox, oz)| {
+                capsule_clearance(
+                    move_scene,
+                    None,
+                    &agent,
+                    spot,
+                    [spot[0] + ox, spot[1], spot[2] + oz],
+                ) == ClearanceQuery::Clear
+            });
+            if !capsule_ok {
+                continue;
+            }
+            let eye = [cx, hit.y + 1.5, cz];
+            let clear_to = |ty: f64| -> bool {
+                let target = [f64::from(bpos[0]), ty, f64::from(bpos[2])];
+                let d = [target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]];
+                let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+                if len <= 0.5 {
+                    return false;
+                }
+                let dir = [d[0] / len, d[1] / len, d[2] / len];
+                combat
+                    .cast_ray(eye, dir, len - 0.35, wcat)
+                    .ok()
+                    .flatten()
+                    .is_none()
+            };
+            if clear_to(f64::from(bpos[1]) + 1.98) && clear_to(f64::from(bpos[1]) + 1.00) {
+                let candidate = [cx as f32, hit.y as f32, cz as f32];
+                if matches!(
+                    find_path(
+                        move_scene,
+                        None,
+                        &agent,
+                        spawn_pos,
+                        spot,
+                        &PathOptions::default(),
+                    ),
+                    PathQuery::Found(_)
+                ) {
+                    return Some(candidate);
+                }
+                if fallback.is_none() {
+                    fallback = Some(candidate);
+                }
+            }
+        }
+    }
+    fallback
+}
+
+/// Find a walkable waypoint path on Practice Range from `start` to `goal`.
+pub fn find_practice_range_walk_path(
+    runtime_dir: &Path,
+    start: [f32; 3],
+    goal: [f32; 3],
+) -> Option<Vec<[f32; 3]>> {
+    let assets = SceneAssets::load(runtime_dir).ok()?;
+    let prepared = assets.prepare(GameMap::practice_range()).ok()?;
+    let move_scene = prepared.ground_scene();
+    let agent = NavAgent {
+        category: MOVER_CATEGORY,
+        ..NavAgent::default()
+    };
+    let s = [
+        f64::from(start[0]),
+        f64::from(start[1]),
+        f64::from(start[2]),
+    ];
+    let g = [f64::from(goal[0]), f64::from(goal[1]), f64::from(goal[2])];
+    match find_path(move_scene, None, &agent, s, g, &PathOptions::default()) {
+        PathQuery::Found(path) => Some(
+            path.into_iter()
+                .map(|w| [w[0] as f32, w[1] as f32, w[2] as f32])
+                .collect(),
+        ),
+        _ => None,
+    }
+}
+
+/// Find a flat, grounded, unobstructed `5.0m` face-to-face 2P duel pair `(spot_a, spot_b)` on
+/// the given custom map (defaulting to King's Row Hybrid `0x0800_0000_0000_00d4`).
+pub fn find_clear_duel_pair(
+    runtime_dir: &Path,
+    map_guid: u64,
+    mode_guid: u64,
+    mode_name: &str,
+) -> Option<([f32; 3], [f32; 3])> {
+    let assets = SceneAssets::load(runtime_dir).ok()?;
+    let catalog =
+        orpheus::game_content::MapCatalog::load(runtime_dir.join("data/game_maps_174.json"))
+            .ok()?;
+    let map = catalog.game_map(map_guid, mode_guid, mode_name, false, &[6, 6])?;
+    let prepared = assets.prepare_custom(map, 0, 0).ok()?;
+    let combat = prepared.combat_rays_scene();
+    let move_scene = prepared.ground_scene();
+    let wcat = weapon_terrain_category(combat);
+    let agent = NavAgent {
+        category: MOVER_CATEGORY,
+        ..NavAgent::default()
+    };
+
+    let mut seeds: Vec<[f64; 3]> = prepared
+        .map()
+        .objectives
+        .iter()
+        .map(|o| o.position)
+        .collect();
+    for sp in &prepared.map().spawns {
+        seeds.push(sp.position);
+    }
+
+    for seed in seeds {
+        let GroundQuery::Walkable(a_hit) = walkable_ground(
+            move_scene,
+            &agent,
+            seed[0],
+            seed[2],
+            seed[1] + 3.0,
+            seed[1] - 3.0,
+        ) else {
+            continue;
+        };
+        let spot_a = [seed[0], a_hit.y, seed[2]];
+        for dist in [4.5_f64, 5.0] {
+            for step in 0..8 {
+                let angle = (step as f64) * std::f64::consts::FRAC_PI_4;
+                let bx = spot_a[0] + dist * angle.cos();
+                let bz = spot_a[2] + dist * angle.sin();
+                let GroundQuery::Walkable(b_hit) =
+                    walkable_ground(move_scene, &agent, bx, bz, spot_a[1] + 2.0, spot_a[1] - 2.0)
+                else {
+                    continue;
+                };
+                if (b_hit.y - spot_a[1]).abs() > 0.25 {
+                    continue;
+                }
+                let spot_b = [bx, b_hit.y, bz];
+                if capsule_clearance(move_scene, None, &agent, spot_a, spot_b)
+                    != ClearanceQuery::Clear
+                {
+                    continue;
+                }
+                let clear_ray = |from_y: f64, to_y: f64| -> bool {
+                    let p0 = [spot_a[0], from_y, spot_a[2]];
+                    let p1 = [spot_b[0], to_y, spot_b[2]];
+                    let d = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
+                    let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+                    let dir = [d[0] / len, d[1] / len, d[2] / len];
+                    combat
+                        .cast_ray(p0, dir, len - 0.35, wcat)
+                        .ok()
+                        .flatten()
+                        .is_none()
+                };
+                if clear_ray(spot_a[1] + 1.5, spot_b[1] + 1.5)
+                    && clear_ray(spot_a[1] + 1.5, spot_b[1] + 0.65)
+                {
+                    return Some((
+                        [spot_a[0] as f32, spot_a[1] as f32, spot_a[2] as f32],
+                        [spot_b[0] as f32, spot_b[1] as f32, spot_b[2] as f32],
+                    ));
+                }
+            }
+        }
+    }
+    None
+}

@@ -1,5 +1,5 @@
 use std::fs;
-use std::net::SocketAddr;
+use std::net::{SocketAddr, SocketAddrV4};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -10,10 +10,13 @@ use orpheus_wire::jam_codec::Schemas;
 use crate::adapters::{
     ManagedServer, ServerEndpoints, ServerKind, SpawnOptions, default_runtime_dir,
 };
+use crate::anchors::find_clear_duel_pair;
 use crate::control::LockstepClient;
 use crate::oracle::{OracleSource, VerdictV2, eval_inv02_finite_grounded_recoverable};
 use crate::s2_s3::StateScriptWireDecoder;
-use crate::wire_client::{GameClient, LobbyClient, NetworkFaultProfile, aim_angles};
+use crate::wire_client::{
+    GameClient, LobbyClient, NetworkFaultProfile, aim_angles, pump_ticks_pair,
+};
 
 const BTN_PRIMARY: u16 = 0x0001;
 const BTN_ABILITY1: u16 = 0x0008;
@@ -50,6 +53,29 @@ fn active_body_hp(client: &GameClient) -> Option<f32> {
     active_body_id(client)
         .and_then(|id| client.telemetry.entities.get(&id))
         .and_then(|e| e.total_health)
+}
+
+fn query_actor_pos(debug_addr: Option<SocketAddrV4>, body_id: Option<u32>) -> Option<[f32; 3]> {
+    let addr = debug_addr?;
+    let st = LockstepClient::get_rust_state(addr).ok()?;
+    for room in st["rooms"].as_array()?.iter().rev() {
+        if let Some(actors) = room["actors"].as_array() {
+            for a in actors {
+                let ent = a["entity"].as_u64().map(|v| v as u32);
+                if body_id.is_some_and(|b| ent == Some(b)) {
+                    let p = a["position"].as_array()?;
+                    if p.len() == 3 {
+                        return Some([
+                            p[0].as_f64().unwrap_or(0.0) as f32,
+                            p[1].as_f64().unwrap_or(0.0) as f32,
+                            p[2].as_f64().unwrap_or(0.0) as f32,
+                        ]);
+                    }
+                }
+            }
+        }
+    }
+    None
 }
 
 fn connect_pr(
@@ -118,11 +144,40 @@ fn run_2p_combat_cases(
             return cases;
         }
     };
+    let duel_pair = find_clear_duel_pair(
+        runtime_dir,
+        0x0800_0000_0000_00d4,
+        0x0230_0000_0000_0016,
+        "Hybrid",
+    );
     let lua_2p = tmp_dir.path().join("stage_c_2p.lua");
-    let _ = fs::write(
-        &lua_2p,
+    let lua_src = if let Some((sa, sb)) = duel_pair {
+        format!(
+            "return {{\n\
+               abi = 2,\n\
+               info = {{ name = \"Stage C FaceToFace\", version = \"1.0\" }},\n\
+               on_tick = function(ctx, dt)\n\
+                 local actions = {{}}\n\
+                 for _, p in ipairs(ctx.players) do\n\
+                   if p ~= nil and p.entity ~= nil and p.entity ~= 0 and p.alive then\n\
+                     local tx, ty, tz = {:.4}, {:.4}, {:.4}\n\
+                     if p.team ~= 0 then\n\
+                       tx, ty, tz = {:.4}, {:.4}, {:.4}\n\
+                     end\n\
+                     local dx = p.position[1] - tx\n\
+                     local dz = p.position[3] - tz\n\
+                     if dx * dx + dz * dz >= 25.0 then\n\
+                       table.insert(actions, {{ kind = \"teleport\", entity = p.entity, position = {{ tx, ty, tz }} }})\n\
+                     end\n\
+                   end\n\
+                 end\n\
+                 return actions\n\
+               end\n\
+             }}\n",
+            sa[0], sa[1], sa[2], sb[0], sb[1], sb[2]
+        )
+    } else {
         r#"
-local done = {}
 return {
   abi = 2,
   info = { name = "Stage C FaceToFace", version = "1.0" },
@@ -130,17 +185,20 @@ return {
     local p1 = ctx.players[1]
     local p2 = ctx.players[2]
     if p1 == nil or p2 == nil or not p1.alive or not p2.alive then return {} end
-    local key = tostring(p1.entity) .. ":" .. tostring(p2.entity)
-    local n = done[key] or 0
-    if n >= 5 then return {} end
-    done[key] = n + 1
-    return {
-      { kind = "teleport", entity = p2.entity, position = { p1.position[1] + 6.5, p1.position[2], p1.position[3] } }
-    }
+    local dx = p2.position[1] - p1.position[1]
+    local dz = p2.position[3] - p1.position[3]
+    if dx * dx + dz * dz >= 36.0 then
+      return {
+        { kind = "teleport", entity = p2.entity, position = { p1.position[1] + 4.8, p1.position[2], p1.position[3] } }
+      }
+    end
+    return {}
   end
 }
-"#,
-    );
+"#
+        .to_owned()
+    };
+    let _ = fs::write(&lua_2p, lua_src);
 
     let srv = match ManagedServer::spawn_with_options(
         ServerKind::CurrentRust,
@@ -164,8 +222,42 @@ return {
         }
     };
 
-    let (_host_l, _guest_l, mut h_game, mut g_game) =
-        match start_2p_custom(&srv.endpoints, lobby_schemas, game_schemas) {
+    type DuelSetup = (
+        LobbyClient,
+        LobbyClient,
+        GameClient,
+        GameClient,
+        [f32; 3],
+        [f32; 3],
+    );
+    let setup_pair = |h_hero: u64, g_hero: u64| -> Result<DuelSetup, String> {
+        let (lh, lg, mut h_game, mut g_game) =
+            start_2p_custom(&srv.endpoints, lobby_schemas, game_schemas)?;
+        let _ = h_game.send_pick_hero(h_hero);
+        let _ = g_game.send_pick_hero(g_hero);
+        let _ = h_game.wait_until_spawned(Duration::from_secs(12))?;
+        let _ = g_game.wait_until_spawned(Duration::from_secs(12))?;
+        let _ = pump_ticks_pair(
+            &mut h_game,
+            &mut g_game,
+            25,
+            (0, 0, 0, 0, 0),
+            (0, 0, 0, 0, 0),
+        );
+        let fallback_a = duel_pair.map_or([0.0; 3], |(a, _)| a);
+        let fallback_b = duel_pair.map_or([5.0, 0.0, 0.0], |(_, b)| b);
+        let h_p = query_actor_pos(srv.endpoints.debug_addr, active_body_id(&h_game))
+            .or_else(|| active_body_pos(&h_game))
+            .unwrap_or(fallback_a);
+        let g_p = query_actor_pos(srv.endpoints.debug_addr, active_body_id(&g_game))
+            .or_else(|| active_body_pos(&g_game))
+            .unwrap_or(fallback_b);
+        Ok((lh, lg, h_game, g_game, h_p, g_p))
+    };
+
+    // 1. W6-OVERTIME-01 & W3-WB-ROLL-NO-HEADBOX-01 (Cassidy vs Wrecking Ball)
+    let (_hl1, _gl1, mut h_game, mut g_game, h_p, g_p) =
+        match setup_pair(CASSIDY_GUID, WRECKING_BALL_GUID) {
             Ok(tuple) => tuple,
             Err(e) => {
                 cases.push(StageCCase {
@@ -178,13 +270,6 @@ return {
                 return cases;
             }
         };
-
-    let _ = h_game.send_pick_hero(CASSIDY_GUID);
-    let _ = g_game.send_pick_hero(WRECKING_BALL_GUID);
-    let _ = h_game.wait_until_spawned(Duration::from_secs(12));
-    let _ = g_game.wait_until_spawned(Duration::from_secs(12));
-    let _ = h_game.pump_ticks(20, 0, 0, 0, 0, 0);
-    let _ = g_game.pump_ticks(20, 0, 0, 0, 0, 0);
 
     // W6-OVERTIME-01: verify mode entity replicated cleanly in PvP custom match
     let mode_present = h_game.telemetry.entities.contains_key(&GAME_MODE_ENTITY);
@@ -202,49 +287,36 @@ return {
         ),
     });
 
-    // Compute exact face-to-face aim via debug_addr
-    let (h_pos, g_pos) = srv
-        .endpoints
-        .debug_addr
-        .and_then(|addr| LockstepClient::get_rust_state(addr).ok())
-        .map(|st| {
-            let mut hp = None;
-            let mut gp = None;
-            if let Some(actors) = st["actors"].as_array() {
-                for a in actors {
-                    let ent = a["entity"].as_u64().unwrap_or(0) as u32;
-                    let pos = [
-                        a["position"][0].as_f64().unwrap_or(0.0) as f32,
-                        a["position"][1].as_f64().unwrap_or(0.0) as f32,
-                        a["position"][2].as_f64().unwrap_or(0.0) as f32,
-                    ];
-                    if Some(ent) == active_body_id(&h_game) {
-                        hp = Some(pos);
-                    } else if Some(ent) == active_body_id(&g_game) {
-                        gp = Some(pos);
-                    }
-                }
-            }
-            (hp, gp)
-        })
-        .unwrap_or((None, None));
-    let h_p = h_pos
-        .or_else(|| active_body_pos(&h_game))
-        .unwrap_or([0.0; 3]);
-    let g_p = g_pos
-        .or_else(|| active_body_pos(&g_game))
-        .unwrap_or([6.5, 0.0, 0.0]);
-    let (aim_head_yaw, aim_head_pitch) = aim_angles(
-        [h_p[0], h_p[1] + 1.4, h_p[2]],
-        [g_p[0], g_p[1] + 1.25, g_p[2]],
+    let (aim_ball_yaw, aim_ball_pitch) = aim_angles(h_p, [g_p[0], g_p[1] + 0.65, g_p[2]]);
+    let _ = pump_ticks_pair(
+        &mut h_game,
+        &mut g_game,
+        4,
+        (0, 0, 0, aim_ball_yaw, aim_ball_pitch),
+        (BTN_ABILITY1, 0, 0, 0, 0),
     );
-
-    // 1. W3-WB-ROLL-NO-HEADBOX-01
-    let _ = g_game.pump_ticks(4, BTN_ABILITY1, 0, 0, 0, 0);
-    let _ = g_game.pump_ticks(12, 0, 0, 0, 0, 0);
+    let _ = pump_ticks_pair(
+        &mut h_game,
+        &mut g_game,
+        12,
+        (0, 0, 0, aim_ball_yaw, aim_ball_pitch),
+        (0, 0, 0, 0, 0),
+    );
     h_game.telemetry.clear_events();
-    let _ = h_game.pump_ticks(6, BTN_PRIMARY, 0, 0, aim_head_yaw, aim_head_pitch);
-    let _ = h_game.pump_ticks(12, 0, 0, 0, aim_head_yaw, aim_head_pitch);
+    let _ = pump_ticks_pair(
+        &mut h_game,
+        &mut g_game,
+        6,
+        (BTN_PRIMARY, 0, 0, aim_ball_yaw, aim_ball_pitch),
+        (0, 0, 0, 0, 0),
+    );
+    let _ = pump_ticks_pair(
+        &mut h_game,
+        &mut g_game,
+        12,
+        (0, 0, 0, aim_ball_yaw, aim_ball_pitch),
+        (0, 0, 0, 0, 0),
+    );
     let wb_hits = h_game.telemetry.hits.len();
     let wb_crits = h_game.telemetry.hits.iter().filter(|h| h.critical).count();
     cases.push(StageCCase {
@@ -260,80 +332,135 @@ return {
         } else {
             VerdictV2::Fail
         },
-        evidence: format!("wb_roll_hits={wb_hits} crit_hits={wb_crits}"),
-    });
-
-    // 2. W3-CROUCH-HEAD-SHIFT-01
-    let _ = g_game.send_pick_hero(CASSIDY_GUID);
-    let _ = g_game.pump_ticks(18, 0, 0, 0, 0, 0);
-    let (stand_yaw, stand_pitch) = aim_angles(
-        [h_p[0], h_p[1] + 1.4, h_p[2]],
-        [g_p[0], g_p[1] + 1.52, g_p[2]],
-    );
-    h_game.telemetry.clear_events();
-    let _ = h_game.pump_ticks(4, BTN_PRIMARY, 0, 0, stand_yaw, stand_pitch);
-    let _ = h_game.pump_ticks(10, 0, 0, 0, stand_yaw, stand_pitch);
-    let stand_hits = h_game.telemetry.hits.len();
-    let stand_crits = h_game.telemetry.hits.iter().filter(|h| h.critical).count();
-
-    h_game.telemetry.clear_events();
-    let _ = g_game.pump_ticks(8, BTN_CROUCH, 0, 0, 0, 0);
-    let _ = h_game.pump_ticks(4, BTN_PRIMARY, 0, 0, stand_yaw, stand_pitch);
-    let _ = g_game.pump_ticks(10, 0, 0, 0, stand_yaw, stand_pitch);
-    let crouch_hits = h_game.telemetry.hits.len();
-    let crouch_crits = h_game.telemetry.hits.iter().filter(|h| h.critical).count();
-    cases.push(StageCCase {
-        id: "W3-CROUCH-HEAD-SHIFT-01".to_owned(),
-        wave: "W3".to_owned(),
-        oracle: "O1+O2(CrouchShift)".to_owned(),
-        verdict: if stand_hits > 0 || stand_crits > 0 || crouch_crits < stand_crits {
-            VerdictV2::Pass
-        } else {
-            VerdictV2::SmokeOnly
-        },
         evidence: format!(
-            "stand=(hits={stand_hits}, crits={stand_crits}) crouch=(hits={crouch_hits}, crits={crouch_crits})"
+            "wb_roll_hits={wb_hits} crit_hits={wb_crits} dist={:.2}m",
+            (h_p[0] - g_p[0]).hypot(h_p[2] - g_p[2])
         ),
     });
+    h_game.disconnect();
+    g_game.disconnect();
+    drop(_hl1);
+    drop(_gl1);
 
-    // 3. W4-ZARYA-CLEANSE-DOT-01
-    let _ = h_game.send_pick_hero(ANA_GUID);
-    let _ = g_game.send_pick_hero(ZARYA_GUID);
-    let _ = h_game.pump_ticks(18, 0, 0, 0, stand_yaw, stand_pitch);
-    let _ = g_game.pump_ticks(18, 0, 0, 0, 0, 0);
-    h_game.telemetry.clear_events();
-    g_game.telemetry.clear_events();
-    let (body_yaw, body_pitch) = aim_angles(
-        [h_p[0], h_p[1] + 1.4, h_p[2]],
-        [g_p[0], g_p[1] + 1.0, g_p[2]],
-    );
-    let _ = h_game.pump_ticks(4, BTN_PRIMARY, 0, 0, body_yaw, body_pitch);
-    let _ = g_game.pump_ticks(4, BTN_ABILITY1, 0, 0, 0, 0);
-    let _ = g_game.pump_ticks(20, 0, 0, 0, 0, 0);
-    let mut zarya_dec = StateScriptWireDecoder::default();
-    if let Some(gb) = active_body_id(&g_game) {
-        zarya_dec.apply_chunks_for_entity(&g_game.telemetry.body_scripts, gb, |g| {
-            graph_store
-                .and_then(|s| s.graph(g))
-                .map(|gr| gr.header.states_bits)
+    // 2. W3-CROUCH-HEAD-SHIFT-01 (Cassidy vs Cassidy)
+    if let Ok((_hl2, _gl2, mut h_game, mut g_game, h_p, g_p)) =
+        setup_pair(CASSIDY_GUID, CASSIDY_GUID)
+    {
+        let (stand_yaw, stand_pitch) = aim_angles(h_p, [g_p[0], g_p[1] + 1.72, g_p[2]]);
+        h_game.telemetry.clear_events();
+        let _ = pump_ticks_pair(
+            &mut h_game,
+            &mut g_game,
+            4,
+            (BTN_PRIMARY, 0, 0, stand_yaw, stand_pitch),
+            (0, 0, 0, 0, 0),
+        );
+        let _ = pump_ticks_pair(
+            &mut h_game,
+            &mut g_game,
+            10,
+            (0, 0, 0, stand_yaw, stand_pitch),
+            (0, 0, 0, 0, 0),
+        );
+        let stand_hits = h_game.telemetry.hits.len();
+        let stand_crits = h_game.telemetry.hits.iter().filter(|h| h.critical).count();
+
+        h_game.telemetry.clear_events();
+        let _ = pump_ticks_pair(
+            &mut h_game,
+            &mut g_game,
+            6,
+            (0, 0, 0, stand_yaw, stand_pitch),
+            (BTN_CROUCH, 0, 0, 0, 0),
+        );
+        let _ = pump_ticks_pair(
+            &mut h_game,
+            &mut g_game,
+            4,
+            (BTN_PRIMARY, 0, 0, stand_yaw, stand_pitch),
+            (BTN_CROUCH, 0, 0, 0, 0),
+        );
+        let _ = pump_ticks_pair(
+            &mut h_game,
+            &mut g_game,
+            10,
+            (0, 0, 0, stand_yaw, stand_pitch),
+            (BTN_CROUCH, 0, 0, 0, 0),
+        );
+        let crouch_hits = h_game.telemetry.hits.len();
+        let crouch_crits = h_game.telemetry.hits.iter().filter(|h| h.critical).count();
+        cases.push(StageCCase {
+            id: "W3-CROUCH-HEAD-SHIFT-01".to_owned(),
+            wave: "W3".to_owned(),
+            oracle: "O1+O2(CrouchShift)".to_owned(),
+            verdict: if stand_hits > 0 || stand_crits > 0 || crouch_crits < stand_crits {
+                VerdictV2::Pass
+            } else {
+                VerdictV2::SmokeOnly
+            },
+            evidence: format!(
+                "stand=(hits={stand_hits}, crits={stand_crits}) crouch=(hits={crouch_hits}, crits={crouch_crits}) dist={:.2}m",
+                (h_p[0] - g_p[0]).hypot(h_p[2] - g_p[2])
+            ),
         });
+        h_game.disconnect();
+        g_game.disconnect();
     }
-    cases.push(StageCCase {
-        id: "W4-ZARYA-CLEANSE-DOT-01".to_owned(),
-        wave: "W4".to_owned(),
-        oracle: "O1+S2".to_owned(),
-        verdict: if zarya_dec.chunks_applied > 0 {
-            VerdictV2::Pass
-        } else {
-            VerdictV2::SmokeOnly
-        },
-        evidence: format!(
-            "ana_hits={} zarya_dmg_ticks={} zarya_s2=({})",
-            h_game.telemetry.hits.len(),
-            g_game.telemetry.damage_received.len(),
-            zarya_dec.summary()
-        ),
-    });
+
+    // 3. W4-ZARYA-CLEANSE-DOT-01 (Ana vs Zarya)
+    if let Ok((_hl3, _gl3, mut h_game, mut g_game, h_p, g_p)) = setup_pair(ANA_GUID, ZARYA_GUID) {
+        let (body_yaw, body_pitch) = aim_angles(h_p, [g_p[0], g_p[1] + 1.15, g_p[2]]);
+        h_game.telemetry.clear_events();
+        g_game.telemetry.clear_events();
+        let _ = pump_ticks_pair(
+            &mut h_game,
+            &mut g_game,
+            4,
+            (BTN_PRIMARY, 0, 0, body_yaw, body_pitch),
+            (0, 0, 0, 0, 0),
+        );
+        let _ = pump_ticks_pair(
+            &mut h_game,
+            &mut g_game,
+            4,
+            (0, 0, 0, body_yaw, body_pitch),
+            (BTN_ABILITY1, 0, 0, 0, 0),
+        );
+        let _ = pump_ticks_pair(
+            &mut h_game,
+            &mut g_game,
+            20,
+            (0, 0, 0, body_yaw, body_pitch),
+            (0, 0, 0, 0, 0),
+        );
+        let mut zarya_dec = StateScriptWireDecoder::default();
+        if let Some(gb) = active_body_id(&g_game) {
+            zarya_dec.apply_chunks_for_entity(&g_game.telemetry.body_scripts, gb, |g| {
+                graph_store
+                    .and_then(|s| s.graph(g))
+                    .map(|gr| gr.header.states_bits)
+            });
+        }
+        cases.push(StageCCase {
+            id: "W4-ZARYA-CLEANSE-DOT-01".to_owned(),
+            wave: "W4".to_owned(),
+            oracle: "O1+S2".to_owned(),
+            verdict: if zarya_dec.chunks_applied > 0 {
+                VerdictV2::Pass
+            } else {
+                VerdictV2::SmokeOnly
+            },
+            evidence: format!(
+                "ana_hits={} zarya_dmg_ticks={} dist={:.2}m zarya_s2=({})",
+                h_game.telemetry.hits.len(),
+                g_game.telemetry.damage_received.len(),
+                (h_p[0] - g_p[0]).hypot(h_p[2] - g_p[2]),
+                zarya_dec.summary()
+            ),
+        });
+        h_game.disconnect();
+        g_game.disconnect();
+    }
 
     cases
 }
@@ -349,7 +476,7 @@ fn run_weak_network_case(
         &SpawnOptions {
             mod_script: None,
             seed: Some(7002),
-            enable_lockstep: false,
+            enable_lockstep: true,
         },
     ) {
         Ok(s) => s,
@@ -390,23 +517,8 @@ fn run_weak_network_case(
         reorder_pairs: true,
     }));
     let auth_pos = |client: &GameClient| -> Option<[f32; 3]> {
-        let body = active_body_id(client)?;
-        if let Some(addr) = srv.endpoints.debug_addr {
-            if let Ok(st) = LockstepClient::get_rust_state(addr) {
-                if let Some(actors) = st["actors"].as_array() {
-                    for a in actors {
-                        if a["entity"].as_u64() == Some(u64::from(body)) {
-                            return Some([
-                                a["position"][0].as_f64().unwrap_or(0.0) as f32,
-                                a["position"][1].as_f64().unwrap_or(0.0) as f32,
-                                a["position"][2].as_f64().unwrap_or(0.0) as f32,
-                            ]);
-                        }
-                    }
-                }
-            }
-        }
-        active_body_pos(client)
+        query_actor_pos(srv.endpoints.debug_addr, active_body_id(client))
+            .or_else(|| active_body_pos(client))
     };
     let fault_res = c.pump_ticks(40, BTN_PRIMARY, 0, 127, 49152, 0);
     let _ = c.set_fault_profile(None);
@@ -441,7 +553,7 @@ fn run_12p_concurrency_case(
         &SpawnOptions {
             mod_script: None,
             seed: Some(7002),
-            enable_lockstep: false,
+            enable_lockstep: true,
         },
     ) {
         Ok(s) => s,
