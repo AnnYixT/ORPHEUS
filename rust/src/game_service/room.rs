@@ -1,7 +1,7 @@
 //! Room-local execution and fault types. Unwinding never resumes a damaged room.
 
 use super::*;
-use crate::game_instance::TeamMemberCounts;
+use crate::game_instance::{TeamMemberCounts, roster_fitting_budget};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use thiserror::Error;
 
@@ -317,7 +317,12 @@ impl Room {
         })
     }
 
-    pub(super) fn message(&self, slot: usize, initial: bool) -> Result<Message, RoomError> {
+    pub(super) fn message(
+        &self,
+        slot: usize,
+        initial: bool,
+        schemas: &Schemas,
+    ) -> Result<Message, RoomError> {
         let members: Vec<_> = self
             .players
             .iter()
@@ -346,20 +351,24 @@ impl Room {
                 team: bot.team,
             })
             .collect();
-        let instance = Instance {
-            map: &self.map,
-            members: &members,
-            bots: &bots,
-        };
         let player = self
             .players
             .get(slot)
             .ok_or(RoomError::Invariant("member slot outside roster"))?;
-        Ok(if initial {
-            instance.load(player.entity, player.quanta())
-        } else {
-            instance.update(player.entity)
-        })
+        let (viewer, quanta) = (player.entity, player.quanta());
+        let map = &self.map;
+        Ok(roster_fitting_budget(schemas, &bots, |bots| {
+            let instance = Instance {
+                map,
+                members: &members,
+                bots,
+            };
+            if initial {
+                instance.load(viewer, quanta)
+            } else {
+                instance.update(viewer)
+            }
+        }))
     }
 }
 
@@ -695,7 +704,7 @@ impl Room {
             })
             .collect();
         for (connection, slot) in viewers {
-            let roster = self.message(slot, false)?;
+            let roster = self.message(slot, false, schemas)?;
             if let Some(peer) = self
                 .members
                 .get_mut(&connection)
@@ -739,7 +748,7 @@ impl Room {
                 return Ok(());
             }
             if received.opened {
-                peer.reliable(schemas, room.message(slot, true)?)?;
+                peer.reliable(schemas, room.message(slot, true, schemas)?)?;
             }
             if let Some(payload) = &received.payload {
                 let Peer {

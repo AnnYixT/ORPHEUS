@@ -564,6 +564,21 @@ fn prepared_friendly_bot_nameplate_uses_settled_damage_and_healing() {
         let script = state.stock_script.as_ref().unwrap();
         assert_eq!(script.vitals().total(), expected);
         let snapshot = script.projection().unwrap().snapshot;
+        let bot_graph = snapshot
+            .instances
+            .values()
+            .find(|instance| instance.graph == 0x0c18)
+            .unwrap();
+        let pulses = match bot_graph.states.get(&8).map(|state| &state.kind) {
+            Some(script_init::StateKind::ClientPulse { count, .. }) => u64::from(*count),
+            None => 0,
+            other => panic!("unexpected training bot kill-feed state {other:?}"),
+        };
+        assert_eq!(
+            pulses,
+            values["living_kill_feed_pulses"].as_u64().unwrap(),
+            "healing a living bot announced its death at {expected} health"
+        );
         assert!(
             snapshot
                 .instances

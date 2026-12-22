@@ -559,12 +559,7 @@ impl StockBotScript {
         self.check_projection(result);
     }
 
-    pub(in super::super::super) fn on_heal(
-        &mut self,
-        healer: u32,
-        current_health: f64,
-        dealt: f64,
-    ) {
+    pub(in super::super::super) fn on_heal(&mut self, current_health: f64) {
         if self.faulted || self.subject_comp().dead {
             return;
         }
@@ -572,23 +567,7 @@ impl StockBotScript {
         if delta > 0.0 {
             self.vitals_mut().heal(delta);
         }
-        let result = self.publish_health(current_health).and_then(|()| {
-            if dealt > 0.0 && crate::script_expr::valid_entity(healer) {
-                let params = Variables::from([
-                    (0x12, Value::Entity(healer)),
-                    (0x3d, Value::Array(Vec::new())),
-                ]);
-                if self
-                    .component
-                    .queue_entity_message_from(healer, HEALED_MESSAGE, params)?
-                    > 0
-                {
-                    let mut host = RoomScriptWorld::new(&mut self.ecs, self.subject);
-                    self.component.run_now(&mut host)?;
-                }
-            }
-            Ok(())
-        });
+        let result = self.publish_health(current_health);
         self.drain_self_play_scripts();
         self.check_projection(result);
     }

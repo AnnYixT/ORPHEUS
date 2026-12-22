@@ -329,3 +329,5 @@ fn write_observation(destination: &std::path::Path, result: &Json) {
     file.persist_noclobber(destination)
         .expect("observation output must be new");
 }
+
+mod widow_movement;

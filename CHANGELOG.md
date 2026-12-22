@@ -7,6 +7,41 @@ This log records tested changes and their acceptance status. Entries are grouped
 - Fix missed Rocket Punch contacts on selectable Practice Range targets. Keep observer health in sync with settled damage and preserve the selected hero's health pools and identity across respawns.
 
 - **fix(npc): admit authored velocity operations on every live scene enemy, not only in Junkenstein mode (issue #217):** Doomfist Uppercut (hero graph `0x0DD8`) plays the knockback status graph `0x0E7D` on each Practice Range training bot, but the NPC pair host gated every `STU_FF3471E9` velocity operation behind Junkenstein mode. On the strict scene-enemy VM the graph's velocity node fell through to `UnsupportedAction("STU_FF3471E9")`, `commit_status_change` aborted the whole status attach, and the knockback never applied — the console spammed one failure line per bot per attempt and Uppercut/Rocket Punch failed to launch or displace training bots. The combat consumer already drains `control_records.velocity_changes` for every scene enemy each tick regardless of the room mode, so the admission is now mode-independent at the subject's own site; the vertical-impulse and scalar-edit velocity shapes gained matching NPC pair paths so all four `STU_FF3471E9` entry points behave uniformly. Pinned by the Rust-only fixture `fixtures/behavior/npc-status-velocity-admission-v1.json` and the updated `shared_flashbang_velocity_action_contract` (non-Junkenstein admission).
+- **Graphless projectile controllers:** a native projectile controller whose
+  entity record binds no loadable root graph (an empty binding list, or
+  bindings whose graph data the pack does not carry) is created scriptless
+  instead of mounting an idle VM, so the deployable idle sweep — which reads
+  a snapshot with no active state as a completed script — no longer retires
+  the controller mid-flight; the thrown mine lands and deploys again. Records
+  with a resolvable root mount their VM exactly as before, and explicit
+  retirement, death, maximum lifetime, completed-script cleanup and orphan
+  sweeps are unchanged. The regression was reproduced on the original 104319
+  client five times in five throws on the pre-fix build; two synthetic cases
+  in the mine presentation suite pin the new rule and its exception, and the
+  prepared Venom Mine lanes cover flight, impact, arrow, replacement and
+  detonation on the pack. Original-client acceptance of the fixed build is
+  pending.
+
+- **Owner drive completion:** an accepted same-frame move result now retains ordinary drive retirement even when a fresh jump is pressed; a cancelled scope still discards its stale result. Synthetic tests cover the ordering; exact-frame original-client acceptance is pending.
+
+- **Owner movement reconciliation:** mounted mobility blocker classes contribute their state sites once at
+  graph mount (no kit-wide static veto) and eligibility is recomputed from the VM's active state indices on every
+  completed posed step, so an aim-down-sights or other camera-only state no longer blanks the owner correction
+  channel while an actually active movement drive still does. A pinned synthetic fixture covers the eligibility
+  phases and the prepared Practice Range movement probe covers the live ADS channel. Original-client walking,
+  scoped motion and hit alignment on Widowmaker and Ana were accepted on the candidate.
+
+- **Airborne jump cancellation:** a player jump that cancels an active airborne fixed-target drive on its
+  processed command now keeps the drive's measured velocity exactly once (no withdrawal subtraction, no added
+  impulse) instead of dropping the body dead, while natural drive completion still retires normally; a held
+  jump, a command gap, or an earlier retirement never consume the release. Synthetic unit fixture and prepared
+  hook lanes cover both paths; original-client hook cancellation without rollback was accepted on the candidate.
+
+- **Localized roster budget:** the shared match-roster builder now checks the real framed datagram size and,
+  only on overflow, projects every bot display name to the largest common UTF-8-boundary byte ceiling that fits,
+  so a localized full roster is delivered bounded (identical for validation, the initial send and every retry)
+  instead of rejecting the owner body creation at the lobby screen. A synthetic fixture pins the fitting
+  pass-through and the projected sizes; original-client entry and spawn in a Russian Practice Range were accepted.
 
 - **Authored summoned-entity owners:** preserve the authored owner independently of the creating body through pet creation, component 72 and late-join snapshots, including explicit zero and creator transfers. Synthetic tests cover creation and relation cases; a prepared Reinhardt barrier diagnostic exercised its owner selector and receiver. The mapping to component 72 follows donor inference. A local 104319 client playtest on the uncommitted candidate still found the barrier invisible; barrier interception was not verified in the client.
 

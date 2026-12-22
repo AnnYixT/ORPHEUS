@@ -9,10 +9,17 @@ pub(super) struct StepBuffers<'a> {
 }
 
 pub(crate) fn stage_scripted_motion(runtime: &mut dyn OwnerBodyRuntime, mover: &mut Mover) {
+    let release = runtime.take_owner_motion_release(mover.pose().frame);
     if mover.is_stunned() {
         // Consume VM motion produced while controls are blocked.
         runtime.take_scripted_motion();
         return;
+    }
+    if release && mover.is_airborne() && !mover.has_pending_script_motion() {
+        // Airborne jump cancellation with no superseding motion queued: drop
+        // the drive bookkeeping without subtraction; the step keeps the pose
+        // velocity (which already carries any due external impulses).
+        mover.release_move_request();
     }
     mover.set_owner_move(runtime.owner_move());
     if mover.has_pending_script_motion() {
@@ -182,6 +189,18 @@ impl BodyScript {
                 mover.set_surface_target_mode(None);
                 mover.set_authored_facing(None);
                 return Err(error);
+            }
+            // Frame-based eligibility: copy the runtime's cached verdict,
+            // refreshed by the completed posed step. On (re-)eligibility the
+            // correction history starts or resumes from the current pose;
+            // while ineligible its pending mandatory impulse, contact and
+            // server-motion entries and any unsent retry simply survive.
+            self.continuous_corrections = runtime.continuous_corrections();
+            if self.continuous_corrections {
+                self.corrections.get_or_insert_with(|| {
+                    CorrectionHistory::new(self.id.entity, self.id.generation)
+                        .with_processed_at_spawn(self.processed_at_spawn.max(previously_processed))
+                });
             }
             *buffers.frame = command.frame;
             self.frame = command.frame;

@@ -311,7 +311,7 @@ impl RoomSimulation {
             if delta != 0.0 {
                 if delta > 0.0 {
                     if let Some(script) = &mut state.stock_script {
-                        script.on_heal(source.killer, state.vitals.total(), delta);
+                        script.on_heal(state.vitals.total());
                     }
                 }
                 let update = super::bot_health_update(state, killed);

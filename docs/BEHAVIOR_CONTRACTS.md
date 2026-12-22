@@ -33,6 +33,38 @@ ORPHEUS stores language-neutral JSON contracts under `fixtures/behavior/`. Cross
 The Rust-only [selectable target respawn fixture](../fixtures/behavior/selectable-target-respawn-v1.json) exercises a hero change, a forced respawn and a second selection. The replacement must own the selector, retain the health, armour and shield pools and leave exactly one target in the original slot after reselection. Run `cargo test --locked -p orpheus-sim --lib selectable_target_respawn_preserves`.
 
 The Rust-only [NPC status velocity admission fixture](../fixtures/behavior/npc-status-velocity-admission-v1.json) pins mode-independent velocity admission for live scene enemies. A played knockback status graph (Doomfist Uppercut `0x0E7D`) routes its `STU_FF3471E9` node through the generic velocity-op arm on both Junkenstein and non-Junkenstein NPC pair hosts: the strict scene-enemy VM completes without `UnsupportedAction`, and the authored vertical reset plus impulse land in the per-tick `control_records.velocity_changes` queue the combat consumer drains for every scene enemy (issue #217 follow-up: Uppercut failed to launch Practice Range training bots with console spam). The scalar-edit and vertical-impulse shapes gained matching NPC pair paths so all four velocity entry points behave uniformly; the flashbang horizontal-cap contract now accepts the same cap in non-Junkenstein modes.
+The Rust-only owner jump-cancel fixture also pins a fresh jump on the same frame as an accepted natural arrival: the drive velocity retires normally. A scope cancelled before result delivery still discards the stale result and follows the jump release path.
+
+The Rust-only [owner locomotion reconciliation fixture](../fixtures/behavior/owner-locomotion-reconciliation-v1.json)
+pins frame-based correction eligibility. Mounted mobility blocker classes contribute their state sites once
+at mount (never a kit-wide static veto); eligibility is recomputed from the VM's active state indices on
+completed posed steps, so dormant mobility, plain locomotion and camera-only states (aim-down-sights) keep
+the owner reconciliation channel open, while an actually active movement drive blanks it. The synthetic phase
+sequence pins the transitions: an ineligible span opens no voluntary history, a mandatory motion window inside
+the span opens and preserves it, the pending mandatory candidate survives the span, and re-eligibility resumes
+recording from the current pose. Frame ACK and the stale-correction guard keep their previous behavior. The
+mount-site extraction is pinned by the `mounted_blockers_pin_only_active_capable_state_sites` unit test and
+the end-to-end dormant-ADS channel by the prepared Practice Range movement probe.
+
+The Rust-only [owner jump-cancel fixture](../fixtures/behavior/owner-jump-cancel-v1.json)
+pins the airborne jump cancellation of an active fixed-target drive: one processed
+command step whose only jump transition is a fresh press retires the drive without
+the withdrawal subtraction and without an added impulse, keeping the pinned measured
+velocity for exactly one retirement step; the body flies on under gravity alone.
+Natural completion still retires through the ordinary subtraction path, and a
+held jump, a command gap, or an earlier retirement never consume the release. The
+synthetic lane is pinned by the `airborne_jump_cancel_release_keeps_the_pose_velocity_once`
+unit test and the authored-graph case by the prepared hook lane.
+
+The Rust-only [localized roster budget fixture](../fixtures/behavior/localized-roster-budget-v1.json)
+pins the shared match-roster datagram contract with synthetic localized display names:
+a roster that fits is returned byte-identical; an over-budget roster is returned with
+the largest common display-name byte ceiling (cut on UTF-8 boundaries) that fits,
+with every slot, team, controller and human name untouched and the pinned framed
+sizes on both sides so the ceiling cannot drift smaller unnoticed. An irreducible
+roster (empty names still over budget) keeps its existing hard failure. The contract
+runs through the production builder used by validation, the initial send and every
+retry in one place.
 
 The Rust [Venom Mine handoff fixture](../fixtures/behavior/venom-mine-handoff-v1.json)
 pins the supported hostile scan and instance-local result bindings across
@@ -50,7 +82,14 @@ sent by the actor's own wire through the script outbox, the frozen shared
 idle baseline (the host never advances after deploy), the pre-acknowledgement
 collapse of an unseen actor reference, the per-viewer re-key onto the handoff
 wire a viewer actually saw, replacement, retirement and the plain-gameplay
-degradation of a definition without an entity record.
+degradation of a definition without an entity record. The fixture also pins
+the flight-controller half of the rule: a record whose graph bindings are
+empty, or whose bindings reference graphs the pack does not carry, resolves
+no root and must leave a native projectile controller scriptless at creation
+(`expected_mount: scriptless`), because the deployable idle sweep reads the
+resulting snapshot-without-active-states as a completed script; a record
+with a resolvable binding still mounts its VM and is retired by the same
+sweep when that script completes.
 
 The Rust [custom-room creation contract](../fixtures/behavior/custom-room-create-v1.json) compares 104319 default room settings, roster, and leave message bodies against the Python reference using a synthetic player and room.
 

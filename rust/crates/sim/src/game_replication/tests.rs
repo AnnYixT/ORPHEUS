@@ -1771,6 +1771,8 @@ struct SyntheticOwner {
     ball_roll_speed: Option<f64>,
     queued_hitscan: Option<PosedHitscan>,
     hitscan_fault: Option<(u32, PosedHitscan)>,
+    eligibility: Arc<AtomicBool>,
+    server_motion_window: Arc<AtomicBool>,
 }
 
 impl OwnerBodyRuntime for SyntheticOwner {
@@ -1936,6 +1938,15 @@ impl OwnerBodyRuntime for SyntheticOwner {
         self.modifiers.as_ref()
     }
 
+    fn continuous_corrections(&self) -> bool {
+        self.modifiers.is_some() && self.eligibility.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn requires_server_motion_window(&self) -> bool {
+        self.server_motion_window
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     fn take_shots(&mut self, command: Option<Command>, _mover: &Mover) -> Vec<PosedShot> {
         let Some(command) = command.filter(|command| command.buttons & crate::commands::FIRE != 0)
         else {
@@ -2000,6 +2011,8 @@ fn synthetic_owner_with_vitals(
         ball_roll_speed: None,
         queued_hitscan: None,
         hitscan_fault: None,
+        eligibility: Arc::new(AtomicBool::new(true)),
+        server_motion_window: Arc::new(AtomicBool::new(false)),
     }
 }
 
@@ -5338,4 +5351,107 @@ fn death_spectate_component_and_hero_swap_notice_queue_rules() {
     // Valid team hero swap is queued.
     world.queue_hero_swap_notice(101, 0x02E0_0000_0000_0002, 0x02E0_0000_0000_0003, false);
     assert_eq!(world.pending_swap_notices.len(), 1);
+}
+
+#[test]
+fn ineligible_windows_pause_candidate_and_resume_restarts_history_from_the_current_pose() {
+    use crate::game_replication::OwnerBodyRuntime as _;
+    use std::sync::atomic::Ordering;
+
+    let contract: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../../fixtures/behavior/owner-locomotion-reconciliation-v1.json"
+    ))
+    .unwrap();
+    let phases = contract["input"]["phases"].as_array().unwrap().clone();
+    let id = BodyId {
+        entity: 72,
+        generation: 1,
+    };
+    let failed = Arc::new(AtomicBool::new(false));
+    let mut runtime = synthetic_owner(id.entity, 100, Arc::clone(&failed));
+    let eligibility = Arc::clone(&runtime.eligibility);
+    let window = Arc::clone(&runtime.server_motion_window);
+    eligibility.store(false, Ordering::SeqCst);
+    let mut script = BodyScript::new(body(id), 100, None, &runtime).unwrap();
+    assert!(
+        script.corrections.is_none(),
+        "ineligible spawn starts untracked"
+    );
+    let mut mover = empty_mover();
+    let mut frame = 100;
+    let mut fields = Vec::new();
+    let mut launches = Vec::new();
+    let mut hitscan = Vec::new();
+    let rays = TriangleIndex::new(Vec::new()).unwrap();
+    for phase in &phases {
+        let name = phase["name"].as_str().unwrap();
+        let frame_number = phase["frame"].as_u64().unwrap() as u32;
+        eligibility.store(phase["eligible"].as_bool().unwrap(), Ordering::SeqCst);
+        window.store(
+            phase["mandatory_window"].as_bool().unwrap(),
+            Ordering::SeqCst,
+        );
+        let mut buffers = StepBuffers {
+            frame: &mut frame,
+            fields: &mut fields,
+            launches: &mut launches,
+            hitscan: &mut hitscan,
+        };
+        mover
+            .step(
+                &rays,
+                Command {
+                    frame: frame_number,
+                    ..Command::default()
+                },
+                0.016,
+                |mover, command| {
+                    script
+                        .advance_step(
+                            &mut runtime,
+                            mover,
+                            &mut buffers,
+                            command,
+                            BodyStep::Posed,
+                            16_000,
+                            None,
+                        )
+                        .unwrap();
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            script.corrections.is_some(),
+            phase["expect_history"].as_bool().unwrap(),
+            "history presence in phase {name}"
+        );
+        match phase["candidate"].as_str() {
+            Some("mandatory-survives") => assert!(
+                script
+                    .corrections
+                    .as_ref()
+                    .unwrap()
+                    .candidate_with_hero(frame_number, true, false)
+                    .is_some(),
+                "a pending mandatory window must survive the ineligible span ({name})"
+            ),
+            Some("offered") => assert!(
+                script
+                    .corrections
+                    .as_ref()
+                    .unwrap()
+                    .candidate_with_hero(frame_number + 1, true, true)
+                    .is_some(),
+                "a resumed history must offer a candidate from the recorded poses ({name})"
+            ),
+            _ => {}
+        }
+        if let Some(verdict) = phase["verdict"].as_str() {
+            assert_eq!(
+                runtime.continuous_corrections(),
+                verdict == "eligible",
+                "the eligibility verdict must reach the delivery gate ({name})"
+            );
+        }
+    }
 }
