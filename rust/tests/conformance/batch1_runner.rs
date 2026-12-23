@@ -628,7 +628,8 @@ pub fn run_live_batch1_p0_closed_loop() -> Result<PathBuf, String> {
             connect_pr(&server.endpoints, &lobby_schemas, &game_schemas, "b1_junk")?;
         let body = pick_hero_and_settle(&mut client, JUNKRAT_GUID)?;
 
-        // Case 5: B1-JUNK-FRAG-01 (solo explosion + 2P indirect floor-splash damage)
+        // Case 5 (part A): solo explosion check — run Case 8 (RIP-Tire) back-to-back
+        // before spawning the 2P splash room so the solo client never hits SILENCE_TIME (10s)!
         let exp_before = read_room_explosions(debug_addr).len();
         client.telemetry.clear_events();
         client.pump_ticks(3, BTN_PRIMARY, 0, 0, 0, 3000)?;
@@ -641,70 +642,6 @@ pub fn run_live_batch1_p0_closed_loop() -> Result<PathBuf, String> {
             .filter(|r| !r.is_hidden_position())
             .count();
         let total_releases = client.telemetry.projectile_releases.len();
-
-        // 2P indirect explosion splash damage check (aim at floor right in front of enemy at 4.5m)
-        let (splash_dmg, splash_hp0, splash_hp1, splash_teams, splash_dist) = {
-            let (pos_a, pos_b) = duel_pair_close(&runtime_dir, 4.5);
-            let s_lua = tmp.path().join("b1_junk_frag_splash.lua");
-            write_duel_lua(&s_lua, pos_a, pos_b)?;
-            let s_srv = ManagedServer::spawn_with_options(
-                ServerKind::CurrentRust,
-                &runtime_dir,
-                &SpawnOptions {
-                    mod_script: Some(s_lua),
-                    seed: Some(1009),
-                    enable_lockstep: true,
-                },
-            )?;
-            let s_dbg = s_srv.endpoints.debug_addr.ok_or("missing debug_addr")?;
-            let (_hl, _gl, mut host, mut guest) = start_2p_custom(
-                &s_srv.endpoints,
-                &lobby_schemas,
-                &game_schemas,
-                "frag_splash",
-            )?;
-            host.send_pick_hero(JUNKRAT_GUID)?;
-            guest.send_pick_hero(SOLDIER_GUID)?;
-            let _ = host.wait_until_spawned(Duration::from_secs(15))?;
-            let _ = guest.wait_until_spawned(Duration::from_secs(15))?;
-            pump_ticks_pair(&mut host, &mut guest, 25, (0, 0, 0, 0, 0), (0, 0, 0, 0, 0))?;
-            let h_body = active_body_id(&host).ok_or("missing junk splash body")?;
-            let g_body = active_body_id(&guest).ok_or("missing soldier splash body")?;
-            let (h_pos, g_pos, h_team, g_team, d_pair) =
-                wait_for_duel_close(&mut host, &mut guest, s_dbg, h_body, g_body, 8.0);
-            let hp0 = query_actor_hp(s_dbg, g_body).unwrap_or(200.0);
-            let (yaw_h, _) = aim_angles(h_pos, g_pos);
-            // Aim downward at the floor in front of target (indirect splash, pitch=3800)
-            host.pump_ticks(4, BTN_PRIMARY, 0, 0, yaw_h, 3800)?;
-            pump_ticks_pair(
-                &mut host,
-                &mut guest,
-                110,
-                (0, 0, 0, yaw_h, 3800),
-                (0, 0, 0, 0, 0),
-            )?;
-            let hp1 = query_actor_hp(s_dbg, g_body).unwrap_or(hp0);
-            host.disconnect();
-            guest.disconnect();
-            drop(s_srv);
-            (hp0 - hp1, hp0, hp1, (h_team, g_team), d_pair)
-        };
-        let pass_frag = exp_after > exp_before && world_releases > 0 && splash_dmg >= 20.0;
-        eprintln!(
-            "[Batch1] B1-JUNK-FRAG-01: pass={pass_frag} exp={exp_before}->{exp_after} rel={total_releases} world_xyz={world_releases} splash_teams={splash_teams:?} dist={splash_dist:.2} hp={splash_hp0:.1}->{splash_hp1:.1} (splash_dmg={splash_dmg:.1})"
-        );
-        results.push(CaseResult {
-            id: "B1-JUNK-FRAG-01",
-            l1: format!(
-                "releases={total_releases} world_xyz_releases={world_releases} splash_dmg={splash_dmg:.1}"
-            ),
-            l2: format!(
-                "explosions={exp_before}->{exp_after} teams={splash_teams:?} dist={splash_dist:.2} hp={splash_hp0:.1}->{splash_hp1:.1}"
-            ),
-            l3: "N/A".to_owned(),
-            l4: if pass_frag { "PASS" } else { "FAIL" }.to_owned(),
-            passed: pass_frag,
-        });
 
         // Case 8: B1-JUNK-TIRE-01 (drive -X down open lane for 160 ticks past 1.6s arming, then LMB + 110 ticks)
         let tire_pos0 = query_actor_pos(debug_addr, body).unwrap_or(PR_OPEN_SPOT);
@@ -753,17 +690,6 @@ pub fn run_live_batch1_p0_closed_loop() -> Result<PathBuf, String> {
             "[Batch1] B1-JUNK-TIRE-01: pass={pass_tire} switch={saw_switch} floor_ok={floor_ok} min_y={min_tire_y:.2} base_y={:.2} disp={tire_disp:.2} returned={returned} after_body={after_body:?} orig={body:#x} pets={pets_q0}->{pets_q1}",
             tire_pos0[1]
         );
-        results.push(CaseResult {
-            id: "B1-JUNK-TIRE-01",
-            l1: format!("saw_switch={saw_switch} after_body={after_body:?} (orig={body:#x})"),
-            l2: format!(
-                "pets={pets_q0}->{pets_q1} min_y={min_tire_y:.2} base_y={:.2} disp_xz={tire_disp:.2} returned={returned}",
-                tire_pos0[1]
-            ),
-            l3: "N/A".to_owned(),
-            l4: if pass_tire { "PASS" } else { "FAIL" }.to_owned(),
-            passed: pass_tire,
-        });
         if !pass_tire {
             for line in server
                 .recent_logs()
@@ -776,6 +702,107 @@ pub fn run_live_batch1_p0_closed_loop() -> Result<PathBuf, String> {
         }
         client.disconnect();
         drop(server);
+
+        // Case 5 (part B): 2P PURE indirect explosion splash damage check (aim 1.5m laterally off target
+        // on the floor so a 120 direct body hit cannot mask broken splash damage!)
+        let (
+            splash_dmg,
+            splash_hp0,
+            splash_hp1,
+            splash_teams,
+            splash_dist,
+            exp_2p_before,
+            exp_2p_after,
+        ) = {
+            let (pos_a, pos_b) = duel_pair_close(&runtime_dir, 4.5);
+            let s_lua = tmp.path().join("b1_junk_frag_splash.lua");
+            write_duel_lua(&s_lua, pos_a, pos_b)?;
+            let s_srv = ManagedServer::spawn_with_options(
+                ServerKind::CurrentRust,
+                &runtime_dir,
+                &SpawnOptions {
+                    mod_script: Some(s_lua),
+                    seed: Some(1009),
+                    enable_lockstep: true,
+                },
+            )?;
+            let s_dbg = s_srv.endpoints.debug_addr.ok_or("missing debug_addr")?;
+            let (_hl, _gl, mut host, mut guest) = start_2p_custom(
+                &s_srv.endpoints,
+                &lobby_schemas,
+                &game_schemas,
+                "frag_splash",
+            )?;
+            host.send_pick_hero(JUNKRAT_GUID)?;
+            guest.send_pick_hero(SOLDIER_GUID)?;
+            let _ = host.wait_until_spawned(Duration::from_secs(15))?;
+            let _ = guest.wait_until_spawned(Duration::from_secs(15))?;
+            pump_ticks_pair(&mut host, &mut guest, 25, (0, 0, 0, 0, 0), (0, 0, 0, 0, 0))?;
+            let h_body = active_body_id(&host).ok_or("missing junk splash body")?;
+            let g_body = active_body_id(&guest).ok_or("missing soldier splash body")?;
+            let (h_pos, g_pos, h_team, g_team, d_pair) =
+                wait_for_duel_close(&mut host, &mut guest, s_dbg, h_body, g_body, 8.0);
+            let hp0 = query_actor_hp(s_dbg, g_body).unwrap_or(200.0);
+            let exp_2p_0 = read_room_explosions(s_dbg).len();
+            let dx = g_pos[0] - h_pos[0];
+            let dz = g_pos[2] - h_pos[2];
+            let len = dx.hypot(dz).max(0.001);
+            let (ux, uz) = (dx / len, dz / len);
+            let aim_pt = [g_pos[0] + (-uz) * 1.5, g_pos[1], g_pos[2] + ux * 1.5];
+            let (yaw_h, pitch_h) = aim_angles([h_pos[0], h_pos[1] + 1.4, h_pos[2]], aim_pt);
+            host.pump_ticks(4, BTN_PRIMARY, 0, 0, yaw_h, pitch_h)?;
+            pump_ticks_pair(
+                &mut host,
+                &mut guest,
+                120,
+                (0, 0, 0, yaw_h, pitch_h),
+                (0, 0, 0, 0, 0),
+            )?;
+            let hp1 = query_actor_hp(s_dbg, g_body).unwrap_or(hp0);
+            let exp_2p_1 = read_room_explosions(s_dbg).len();
+            host.disconnect();
+            guest.disconnect();
+            drop(s_srv);
+            (
+                hp0 - hp1,
+                hp0,
+                hp1,
+                (h_team, g_team),
+                d_pair,
+                exp_2p_0,
+                exp_2p_1,
+            )
+        };
+        let pass_frag = exp_after > exp_before
+            && world_releases > 0
+            && exp_2p_after > exp_2p_before
+            && (15.0..119.0).contains(&splash_dmg);
+        eprintln!(
+            "[Batch1] B1-JUNK-FRAG-01: pass={pass_frag} exp={exp_before}->{exp_after} exp2p={exp_2p_before}->{exp_2p_after} rel={total_releases} world_xyz={world_releases} splash_teams={splash_teams:?} dist={splash_dist:.2} hp={splash_hp0:.1}->{splash_hp1:.1} (splash_dmg={splash_dmg:.1})"
+        );
+        results.push(CaseResult {
+            id: "B1-JUNK-FRAG-01",
+            l1: format!(
+                "releases={total_releases} world_xyz_releases={world_releases} splash_dmg={splash_dmg:.1} exp2p={exp_2p_before}->{exp_2p_after}"
+            ),
+            l2: format!(
+                "explosions={exp_before}->{exp_after} teams={splash_teams:?} dist={splash_dist:.2} hp={splash_hp0:.1}->{splash_hp1:.1}"
+            ),
+            l3: "N/A".to_owned(),
+            l4: if pass_frag { "PASS" } else { "FAIL" }.to_owned(),
+            passed: pass_frag,
+        });
+        results.push(CaseResult {
+            id: "B1-JUNK-TIRE-01",
+            l1: format!("saw_switch={saw_switch} after_body={after_body:?} (orig={body:#x})"),
+            l2: format!(
+                "pets={pets_q0}->{pets_q1} min_y={min_tire_y:.2} base_y={:.2} disp_xz={tire_disp:.2} returned={returned}",
+                tire_pos0[1]
+            ),
+            l3: "N/A".to_owned(),
+            l4: if pass_tire { "PASS" } else { "FAIL" }.to_owned(),
+            passed: pass_tire,
+        });
     }
 
     // ------------------------------------------------------------------

@@ -25,7 +25,7 @@ use orpheus_launcher::{LaunchOptions, launch_and_inject_client_with_extra_args};
 use orpheus_wire::jam_codec::Schemas;
 
 use crate::adapters::{ManagedServer, ServerKind, SpawnOptions, default_runtime_dir};
-use crate::anchors::find_clear_duel_pair;
+use crate::anchors::{find_clear_duel_pair, find_clear_duel_pair_at};
 use crate::control::LockstepClient;
 use crate::p5_calibration::{
     ActiveSession, calibrate_feet_candidates, evaluate_trace_against_pred, is_sane_world_pos,
@@ -175,7 +175,11 @@ fn read_all_player_entities(debug_addr: SocketAddrV4) -> Vec<(u32, [f32; 3], f32
 }
 
 pub struct L3SoloSession {
-    pub sess: ActiveSession,
+    sess: Option<ActiveSession>,
+    pub exe_path: PathBuf,
+    pub base_seed: u64,
+    pub restarts: u64,
+    pub swaps_in_session: usize,
     pub fp: PeFingerprint,
     pub feet_cands: Vec<u64>,
     pub pred_addrs: Vec<u64>,
@@ -190,7 +194,11 @@ impl L3SoloSession {
         let (exe_path, fp) = resolve_retail_overwatch_exe()?;
         let sess = ActiveSession::start(&exe_path, seed)?;
         Ok(Self {
-            sess,
+            sess: Some(sess),
+            exe_path,
+            base_seed: seed,
+            restarts: 0,
+            swaps_in_session: 0,
             fp,
             feet_cands: Vec::new(),
             pred_addrs: Vec::new(),
@@ -201,55 +209,113 @@ impl L3SoloSession {
         })
     }
 
+    fn sess(&self) -> &ActiveSession {
+        self.sess
+            .as_ref()
+            .expect("L3SoloSession active session missing")
+    }
+
+    fn sess_mut(&mut self) -> &mut ActiveSession {
+        self.sess
+            .as_mut()
+            .expect("L3SoloSession active session missing")
+    }
+
+    fn restart_session(&mut self) -> Result<(), String> {
+        eprintln!(
+            "[L3Solo] restarting Overwatch.exe session (restarts={} swaps_in_session={})",
+            self.restarts + 1,
+            self.swaps_in_session
+        );
+        // Drop old ActiveSession BEFORE starting the next so zero Overwatch.exe overlap.
+        let _ = self.sess.take();
+        let exit_deadline = Instant::now() + Duration::from_secs(8);
+        while Instant::now() < exit_deadline {
+            if matches!(find_process_module("Overwatch.exe"), Ok(None)) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        self.restarts += 1;
+        let next_seed = self.base_seed.wrapping_add(self.restarts * 1000);
+        let sess = ActiveSession::start(&self.exe_path, next_seed)?;
+        self.sess = Some(sess);
+        self.feet_cands.clear();
+        self.pred_addrs.clear();
+        self.repl_addrs.clear();
+        self.current_hero_guid = None;
+        self.swaps_in_session = 0;
+        Ok(())
+    }
+
     pub fn is_client_alive(&self) -> bool {
+        let pid = self.sess().mod_info.pid;
         matches!(
             find_process_module("Overwatch.exe"),
-            Ok(Some(info)) if info.pid == self.sess.mod_info.pid
+            Ok(Some(info)) if info.pid == pid
         )
+    }
+
+    fn swap_to_hero(&mut self, hero_guid: u64) -> Result<(), String> {
+        let hex = hero_guid_hex(hero_guid);
+        let (debug_addr, lua_path, prev_ent) = {
+            let s = self.sess();
+            (s.debug_addr, s.lua_path.clone(), s.cur_entity)
+        };
+        let new_ent = swap_hero_and_wait(debug_addr, &lua_path, &hex, prev_ent)?;
+        self.sess_mut().cur_entity = new_ent;
+        self.current_hero_guid = Some(hex);
+        self.swaps_in_session += 1;
+        self.feet_cands.clear();
+        self.pred_addrs.clear();
+        self.repl_addrs.clear();
+        Ok(())
     }
 
     pub fn ensure_hero(&mut self, hero_guid: u64) -> Result<(), String> {
         let hex = hero_guid_hex(hero_guid);
         let need_swap = self.current_hero_guid.as_deref() != Some(hex.as_str());
+        if need_swap && self.swaps_in_session >= 3 {
+            self.restart_session()?;
+        }
+        let need_swap = self.current_hero_guid.as_deref() != Some(hex.as_str());
         if need_swap {
-            self.sess.cur_entity = swap_hero_and_wait(
-                self.sess.debug_addr,
-                &self.sess.lua_path,
-                &hex,
-                self.sess.cur_entity,
-            )?;
-            self.current_hero_guid = Some(hex);
-            self.feet_cands.clear();
-            self.pred_addrs.clear();
-            self.repl_addrs.clear();
+            if let Err(first_err) = self.swap_to_hero(hero_guid) {
+                eprintln!("[L3Solo] swap failed ({first_err}); restarting session once");
+                self.restart_session()?;
+                self.swap_to_hero(hero_guid)?;
+            }
         }
         if !self.pred_addrs.is_empty() && !self.feet_cands.is_empty() {
             return Ok(());
         }
-        let mut last_err = String::new();
-        for attempt in 0..2 {
-            match self.calibrate_once() {
-                Ok(()) => return Ok(()),
-                Err(e) => {
-                    last_err = format!("attempt {}: {e}", attempt + 1);
-                    std::thread::sleep(Duration::from_millis(400));
-                }
+        match self.calibrate_once() {
+            Ok(()) => Ok(()),
+            Err(first_err) => {
+                eprintln!("[L3Solo] calibrate failed ({first_err}); restarting session once");
+                self.restart_session()?;
+                self.swap_to_hero(hero_guid)?;
+                self.calibrate_once()
+                    .map_err(|e| format!("L3SoloSession calibrate failed after restart: {e}"))
             }
         }
-        Err(format!("L3SoloSession calibrate failed: {last_err}"))
     }
 
     fn calibrate_once(&mut self) -> Result<(), String> {
+        let (debug_addr, lua_path, pid) = {
+            let s = self.sess();
+            (s.debug_addr, s.lua_path.clone(), s.mod_info.pid)
+        };
         let cands = calibrate_feet_candidates(
-            &self.sess.sampler,
-            self.sess.debug_addr,
-            &self.sess.lua_path,
+            &self.sess().sampler,
+            debug_addr,
+            &lua_path,
             &self.waypoints,
         )?;
         let mut w_dn = false;
         let mut j_dn = false;
         let _ = record_closed_loop_trace_with_opts(
-            &self.sess,
+            self.sess(),
             &cands,
             self.open_spot,
             None,
@@ -274,11 +340,11 @@ impl L3SoloSession {
             },
         )?;
         let (pred_addrs, repl_addrs, _, _) = separate_predicted_mover_with_ms(
-            &self.sess.sampler,
-            self.sess.mod_info.pid,
-            self.sess.debug_addr,
-            &self.sess.lockstep,
-            &self.sess.lua_path,
+            &self.sess().sampler,
+            pid,
+            debug_addr,
+            &self.sess().lockstep,
+            &lua_path,
             &cands,
             240,
         )?;
@@ -310,7 +376,7 @@ impl L3SoloSession {
         let mut last_sum = None;
         for attempt in 0..2 {
             let trace = match record_closed_loop_trace_with_opts(
-                &self.sess,
+                self.sess(),
                 &self.pred_addrs,
                 start_pos,
                 ult_percent,
@@ -335,8 +401,8 @@ impl L3SoloSession {
             if matched >= MIN_MATCHED_SAMPLES || !self.is_client_alive() || attempt == 1 {
                 break;
             }
-            if self.calibrate_once().is_ok() {
-                std::thread::sleep(Duration::from_millis(300));
+            if self.restart_session().is_ok() {
+                let _ = self.ensure_hero(hero_guid);
             }
         }
         let (Some(trace), Some(sum)) = (last_trace, last_sum) else {
@@ -399,12 +465,18 @@ impl L3SoloSession {
         if let Err(e) = self.ensure_hero(hero_guid) {
             return L3Result::fail("SETUP_FAILED", format!("SETUP_FAILED: {e}"));
         }
-        let pets_before = read_room_pets(self.sess.debug_addr).len();
+        let debug_addr = self.sess().debug_addr;
+        let pets_before = read_room_pets(debug_addr).len();
         let mut q_dn = false;
         let mut w_dn = false;
         let mut l_dn = false;
+        let mut last_poll_ms = 0u64;
+        let mut peak_pets = pets_before;
+        let mut tire_start: Option<[f32; 3]> = None;
+        let mut tire_max_disp_xz = 0.0_f32;
+        let mut tire_min_y = f32::INFINITY;
         let trace = match record_closed_loop_trace_with_opts(
-            &self.sess,
+            self.sess(),
             &self.pred_addrs,
             start_pos,
             Some(100.0),
@@ -414,13 +486,35 @@ impl L3SoloSession {
                 tap_key_once(g, ms, 80, 220, VK_Q, SC_Q, &mut q_dn);
                 tap_key_once(g, ms, 950, 1550, VK_W, SC_W, &mut w_dn);
                 hold_mouse_once(g, ms, 1650, 1780, false, &mut l_dn);
+                // Sample live RIP-Tire pet BEFORE LMB detonation at 1650ms.
+                if (300..=1620).contains(&ms) && ms.saturating_sub(last_poll_ms) >= 80 {
+                    last_poll_ms = ms;
+                    let pets = read_room_pets(debug_addr);
+                    if pets.len() > peak_pets {
+                        peak_pets = pets.len();
+                    }
+                    if let Some(pet) = pets.last() {
+                        if let Some(p) = pet["position"].as_array() {
+                            if p.len() == 3 {
+                                let pos = [
+                                    p[0].as_f64().unwrap_or(0.0) as f32,
+                                    p[1].as_f64().unwrap_or(0.0) as f32,
+                                    p[2].as_f64().unwrap_or(0.0) as f32,
+                                ];
+                                let p0 = *tire_start.get_or_insert(pos);
+                                tire_max_disp_xz = tire_max_disp_xz.max(dist_xz(p0, pos));
+                                tire_min_y = tire_min_y.min(pos[1]);
+                            }
+                        }
+                    }
+                }
             },
         ) {
             Ok(t) => t,
             Err(e) => return L3Result::fail("SETUP_FAILED", format!("SETUP_FAILED trace: {e}")),
         };
         std::thread::sleep(Duration::from_millis(800));
-        let pets_after = read_room_pets(self.sess.debug_addr).len();
+        let pets_after = read_room_pets(debug_addr).len();
         let alive = self.is_client_alive();
         if !alive {
             return L3Result::fail("CLIENT_USABILITY_FAIL", "CLIENT_DEAD during RIP-Tire probe");
@@ -448,26 +542,123 @@ impl L3SoloSession {
                 }
             }
         }
+        let tire_y_txt = if tire_min_y.is_finite() {
+            format!("{tire_min_y:.2}")
+        } else {
+            "N/A".to_owned()
+        };
         let summary = format!(
-            "pets={pets_before}->{pets_after} matched={} mean={:.1}cm max={:.1}cm cli_xz={:.2}m srv_xz={:.2}m min_y={:.2} alive=true",
+            "pets={pets_before}->{peak_pets}->{pets_after} tire_xz={tire_max_disp_xz:.2}m tire_min_y={tire_y_txt} matched={} mean={:.1}cm max={:.1}cm alive=true",
+            sum.aligned_o4.matched_samples, sum.aligned_o4.mean_err_cm, sum.aligned_o4.max_err_cm,
+        );
+        if (tire_min_y.is_finite() && tire_min_y < start_pos[1] - 2.0)
+            || (min_client_y.is_finite() && min_client_y < start_pos[1] - 3.0)
+        {
+            return L3Result::fail("CAMERA_OR_UI_FAIL", format!("SANK_UNDERGROUND {summary}"));
+        }
+        if peak_pets <= pets_before {
+            return L3Result::fail(
+                "CLIENT_USABILITY_FAIL",
+                format!("TIRE_NEVER_SPAWNED {summary}"),
+            );
+        }
+        if tire_max_disp_xz < 1.0 {
+            return L3Result::fail("CLIENT_USABILITY_FAIL", format!("TIRE_NO_MOVE {summary}"));
+        }
+        if pets_after > pets_before {
+            return L3Result::fail(
+                "CLIENT_USABILITY_FAIL",
+                format!("TIRE_FAILED_DETONATE {summary}"),
+            );
+        }
+        L3Result::pass(summary)
+    }
+
+    pub fn probe_mei_wall(&mut self, hero_guid: u64, start_pos: [f32; 3]) -> L3Result {
+        if let Err(e) = self.ensure_hero(hero_guid) {
+            return L3Result::fail("SETUP_FAILED", format!("SETUP_FAILED: {e}"));
+        }
+        let debug_addr = self.sess().debug_addr;
+        let mut e_dn = false;
+        let mut l_dn = false;
+        let mut w_dn = false;
+        let mut checked_preview = false;
+        let mut preview_pillars = 0usize;
+        let trace = match record_closed_loop_trace_with_opts(
+            self.sess(),
+            &self.pred_addrs,
+            start_pos,
+            None,
+            true,
+            1650,
+            |ms, g| {
+                tap_key_once(g, ms, 80, 200, VK_E, SC_E, &mut e_dn);
+                if ms >= 500 && !checked_preview {
+                    checked_preview = true;
+                    preview_pillars = read_room_barriers(debug_addr)
+                        .iter()
+                        .filter(|b| b["solid_wall"].as_bool() == Some(true))
+                        .count();
+                }
+                hold_mouse_once(g, ms, 700, 860, false, &mut l_dn);
+                tap_key_once(g, ms, 1050, 1450, VK_W, SC_W, &mut w_dn);
+            },
+        ) {
+            Ok(t) => t,
+            Err(e) => return L3Result::fail("SETUP_FAILED", format!("SETUP_FAILED trace: {e}")),
+        };
+        let alive = self.is_client_alive();
+        if !alive {
+            return L3Result::fail("CLIENT_USABILITY_FAIL", "CLIENT_DEAD during Mei Wall probe");
+        }
+        let sum = evaluate_trace_against_pred(
+            &trace,
+            &self.pred_addrs,
+            self.fp.time_date_stamp,
+            self.fp.size_of_image,
+        );
+        if sum.aligned_o4.matched_samples < MIN_MATCHED_SAMPLES {
+            return L3Result::fail(
+                "SETUP_FAILED",
+                format!(
+                    "SETUP_FAILED matched={} (<{MIN_MATCHED_SAMPLES}) during Mei Wall probe",
+                    sum.aligned_o4.matched_samples
+                ),
+            );
+        }
+        let deployed_pillars = read_room_barriers(debug_addr)
+            .iter()
+            .filter(|b| b["solid_wall"].as_bool() == Some(true))
+            .count();
+        let summary = format!(
+            "e_prev={preview_pillars} lmb_pillars={deployed_pillars} matched={} mean={:.1}cm max={:.1}cm srv_xz={:.2}m cli_xz={:.2}m alive=true",
             sum.aligned_o4.matched_samples,
             sum.aligned_o4.mean_err_cm,
             sum.aligned_o4.max_err_cm,
-            sum.client_xz,
             sum.server_xz,
-            if min_client_y.is_finite() {
-                min_client_y
-            } else {
-                start_pos[1]
-            },
+            sum.client_xz,
         );
-        if min_client_y.is_finite() && min_client_y < start_pos[1] - 3.0 {
-            return L3Result::fail("CAMERA_OR_UI_FAIL", format!("SANK_UNDERGROUND {summary}"));
+        if preview_pillars > 0 {
+            return L3Result::fail(
+                "CAMERA_OR_UI_FAIL",
+                format!("MEI_E_AUTO_DEPLOYED_NO_PREVIEW {summary}"),
+            );
         }
-        if pets_after <= pets_before && sum.server_xz < 1.0 {
+        if deployed_pillars != 5 {
             return L3Result::fail(
                 "CLIENT_USABILITY_FAIL",
-                format!("TIRE_NO_PET_AND_NO_MOVE {summary}"),
+                format!(
+                    "MEI_WALL_NOT_DEPLOYED(e_prev={preview_pillars},lmb={deployed_pillars},exp=5) {summary}"
+                ),
+            );
+        }
+        if sum.aligned_o4.mean_err_cm > 35.0 || sum.aligned_o4.max_err_cm > 120.0 {
+            return L3Result::fail("VISUAL_SPATIAL_MISMATCH", summary);
+        }
+        if sum.server_xz < 0.8 {
+            return L3Result::fail(
+                "CLIENT_USABILITY_FAIL",
+                format!("MEI_STUCK_AFTER_E {summary}"),
             );
         }
         L3Result::pass(summary)
@@ -487,8 +678,9 @@ impl L3SoloSession {
         if let Err(e) = self.ensure_hero(hero_guid) {
             return L3Result::fail("SETUP_FAILED", format!("SETUP_FAILED: {e}"));
         }
+        let debug_addr = self.sess().debug_addr;
         let trace = match record_closed_loop_trace_with_opts(
-            &self.sess,
+            self.sess(),
             &self.pred_addrs,
             start_pos,
             None,
@@ -518,8 +710,8 @@ impl L3SoloSession {
                 ),
             );
         }
-        let barriers = read_room_barriers(self.sess.debug_addr);
-        let server_end = read_first_player_actor_full(self.sess.debug_addr)
+        let barriers = read_room_barriers(debug_addr);
+        let server_end = read_first_player_actor_full(debug_addr)
             .map(|(_, p, _, _)| p)
             .unwrap_or(start_pos);
         match check_barrier(&barriers, server_end) {
@@ -545,10 +737,11 @@ impl L3SoloSession {
         if let Err(e) = self.ensure_hero(hero_guid) {
             return L3Result::fail("SETUP_FAILED", format!("SETUP_FAILED: {e}"));
         }
+        let debug_addr = self.sess().debug_addr;
         let mut h_sent = false;
         let mut w_sent = false;
         let trace = match record_closed_loop_trace_with_opts(
-            &self.sess,
+            self.sess(),
             &self.pred_addrs,
             outside_pos,
             None,
@@ -572,7 +765,7 @@ impl L3SoloSession {
             self.fp.time_date_stamp,
             self.fp.size_of_image,
         );
-        let actor_ok = read_first_player_actor_full(self.sess.debug_addr).is_some();
+        let actor_ok = read_first_player_actor_full(debug_addr).is_some();
         if !actor_ok {
             return L3Result::fail(
                 "CAMERA_OR_UI_FAIL",
@@ -632,6 +825,21 @@ pub struct L3DuelSession {
 
 impl L3DuelSession {
     pub fn start(
+        seed: u64,
+        lobby_schemas: Arc<Schemas>,
+        game_schemas: Arc<Schemas>,
+    ) -> Result<Self, String> {
+        match Self::start_once(seed, Arc::clone(&lobby_schemas), Arc::clone(&game_schemas)) {
+            Ok(duel) => Ok(duel),
+            Err(first_err) => {
+                eprintln!("[L3Duel] start retry after: {first_err}");
+                std::thread::sleep(Duration::from_secs(2));
+                Self::start_once(seed.wrapping_add(100_000), lobby_schemas, game_schemas)
+            }
+        }
+    }
+
+    fn start_once(
         seed: u64,
         lobby_schemas: Arc<Schemas>,
         game_schemas: Arc<Schemas>,
@@ -745,7 +953,7 @@ impl L3DuelSession {
         let spawn_deadline = Instant::now() + Duration::from_secs(35);
         let (wire_entity, client_entity, room_hex) = loop {
             let _ = hide_process_window(mod_info.pid);
-            let _ = wire_client.poll_drain();
+            let _ = wire_client.pump_ticks(1, 0, 0, 0, 0, 0);
             let players = read_all_player_entities(debug_addr);
             if let Some(w_ent) = wire_client
                 .telemetry
@@ -763,7 +971,7 @@ impl L3DuelSession {
             if Instant::now() >= spawn_deadline {
                 return Err("timed out waiting for both duel player actors to spawn".to_owned());
             }
-            std::thread::sleep(Duration::from_millis(150));
+            std::thread::sleep(Duration::from_millis(120));
         };
 
         let lockstep = LockstepClient::new(debug_addr, room_hex);
@@ -785,15 +993,41 @@ impl L3DuelSession {
             pred_addrs: Vec::new(),
             repl_addrs: Vec::new(),
         };
-        let base_pos = read_actor_by_entity(duel.debug_addr, duel.client_entity)
-            .map(|(p, _, _)| p)
-            .unwrap_or([0.0, 1.0, 0.0]);
-        let waypoints = [
-            [base_pos[0] + 6.0, base_pos[1], base_pos[2]],
-            [base_pos[0] - 4.0, base_pos[1], base_pos[2] + 4.0],
-            [base_pos[0] + 2.0, base_pos[1], base_pos[2] - 5.0],
+        // Wait 6s for Overwatch.exe to finish King's Row 3D scene load before calibration.
+        let scene_settle_dl = Instant::now() + Duration::from_secs(6);
+        while Instant::now() < scene_settle_dl {
+            let _ = hide_process_window(duel.mod_info.pid);
+            let _ = duel.wire_client.pump_ticks(2, 0, 0, 0, 0, 0);
+        }
+        let (spot_a, spot_b) = if let Some((a, b)) = find_clear_duel_pair_at(
+            &default_runtime_dir(),
+            0x0800_0000_0000_00d4,
+            0x0230_0000_0000_0016,
+            "Hybrid",
+            &[4.5, 5.0, 6.0],
+        ) {
+            (a, b)
+        } else {
+            let base = read_actor_by_entity(duel.debug_addr, duel.client_entity)
+                .map(|(p, _, _)| p)
+                .unwrap_or([0.0, 1.0, 0.0]);
+            (base, [base[0] + 4.5, base[1], base[2]])
+        };
+        let mid = [
+            (spot_a[0] + spot_b[0]) * 0.5,
+            spot_a[1],
+            (spot_a[2] + spot_b[2]) * 0.5,
         ];
-        duel.calibrate_client(&waypoints)?;
+        // Move full 4.5m (spot_a -> spot_b) first, then mid.
+        let waypoints = [spot_a, spot_b, mid];
+        if let Err(first_err) = duel.calibrate_client(&waypoints) {
+            eprintln!("[L3Duel] calibrate attempt 1 failed ({first_err}); retrying once");
+            let retry_dl = Instant::now() + Duration::from_millis(500);
+            while Instant::now() < retry_dl {
+                let _ = duel.wire_client.pump_ticks(2, 0, 0, 0, 0, 0);
+            }
+            duel.calibrate_client(&waypoints)?;
+        }
         Ok(duel)
     }
 
@@ -814,13 +1048,19 @@ impl L3DuelSession {
         victim_pos: [f32; 3],
     ) -> Result<(), String> {
         let prev_wire = self.wire_entity;
-        let lua = format!(
-            "local did = false\nreturn {{\n  abi = 2,\n  info = {{ name = \"L3 AtkHero\", version = \"1.0\" }},\n  on_tick = function(ctx, dt)\n    if did then return {{}} end\n    did = true\n    return {{\n      {{ kind = \"set_hero\", entity = {}, hero = \"0x{:016X}\" }},\n    }}\n  end\n}}\n",
-            self.wire_entity, attacker_hero,
-        );
-        fs::write(&self.lua_path, lua).map_err(|e| format!("write atk hero lua: {e}"))?;
-        reload_mods(self.debug_addr)?;
-        let swap_deadline = Instant::now() + Duration::from_secs(5);
+        // Pick attacker hero via protocol (set_hero Lua despawns the headless client's body on Hybrid).
+        if let Err(e) = self.wire_client.send_pick_hero(attacker_hero) {
+            eprintln!(
+                "[L3Duel] send_pick_hero(0x{attacker_hero:X}) err={e}; falling back to Lua set_hero"
+            );
+            let lua = format!(
+                "local did = false\nreturn {{\n  abi = 2,\n  info = {{ name = \"L3 AtkHero\", version = \"1.0\" }},\n  on_tick = function(ctx, dt)\n    if did then return {{}} end\n    did = true\n    return {{\n      {{ kind = \"set_hero\", entity = {}, hero = \"0x{:016X}\" }},\n    }}\n  end\n}}\n",
+                self.wire_entity, attacker_hero,
+            );
+            fs::write(&self.lua_path, lua).map_err(|e| format!("write atk hero lua: {e}"))?;
+            reload_mods(self.debug_addr)?;
+        }
+        let swap_deadline = Instant::now() + Duration::from_secs(6);
         while Instant::now() < swap_deadline {
             let _ = self.wire_client.pump_ticks(2, 0, 0, 0, 0, 0);
             let players = read_all_player_entities(self.debug_addr);
@@ -831,6 +1071,16 @@ impl L3DuelSession {
                 self.wire_entity = *w_ent;
                 break;
             }
+            if let Some((w_ent, _, _, _)) =
+                players.iter().find(|(e, _, _, _)| *e != self.client_entity)
+            {
+                self.wire_entity = *w_ent;
+            }
+        }
+        // Fallback: if wire_entity still missing after swap, re-issue Lua set_hero only if present.
+        if read_actor_by_entity(self.debug_addr, self.wire_entity).is_none() {
+            let _ = self.wire_client.wait_until_spawned(Duration::from_secs(5));
+            let players = read_all_player_entities(self.debug_addr);
             if let Some((w_ent, _, _, _)) =
                 players.iter().find(|(e, _, _, _)| *e != self.client_entity)
             {
@@ -862,21 +1112,69 @@ impl L3DuelSession {
     }
 
     pub fn calibrate_client(&mut self, waypoints: &[[f32; 3]; 3]) -> Result<(), String> {
+        let _ = self.wire_client.poll_drain();
+        if let Some(w_ent) = self
+            .wire_client
+            .telemetry
+            .local_controller
+            .and_then(|c| self.wire_client.telemetry.entities.get(&c))
+            .and_then(|e| e.possessed_body)
+        {
+            self.wire_entity = w_ent;
+        }
+        let players = read_all_player_entities(self.debug_addr);
+        if let Some((c_ent, _, _, _)) = players.iter().find(|(e, _, _, _)| *e != self.wire_entity) {
+            self.client_entity = *c_ent;
+        }
+        eprintln!(
+            "[L3Duel] pre-cal alive={} wire={} client={} players={players:?}",
+            self.is_client_alive(),
+            self.wire_entity,
+            self.client_entity
+        );
+        // First teleport client_entity to collision-verified open ground (wp[0]).
+        let wp0 = waypoints[0];
+        let tp0_lua = format!(
+            "return {{\n  abi = 2,\n  info = {{ name = \"L3 Duel Cal0\", version = \"1.0\" }},\n  on_tick = function(ctx, dt)\n    return {{ {{ kind = \"teleport\", entity = {}, position = {{ {:.4}, {:.4}, {:.4} }} }} }}\n  end\n}}\n",
+            self.client_entity, wp0[0], wp0[1], wp0[2]
+        );
+        fs::write(&self.lua_path, tp0_lua).map_err(|e| format!("write duel cal0 lua: {e}"))?;
+        reload_mods(self.debug_addr)?;
+        let tp0_dl = Instant::now() + Duration::from_millis(900);
+        while Instant::now() < tp0_dl {
+            let _ = self.wire_client.pump_ticks(2, 0, 0, 0, 0, 0);
+        }
+        let noop = "return { abi = 2, info = { name = \"L3 CalNoop\", version = \"1.0\" }, on_tick = function(ctx, dt) return {} end }\n";
+        fs::write(&self.lua_path, noop).map_err(|e| format!("write noop lua: {e}"))?;
+        reload_mods(self.debug_addr)?;
+        let _ = self.wire_client.pump_ticks(4, 0, 0, 0, 0, 0);
+
         let Some((p0, _, _)) = read_actor_by_entity(self.debug_addr, self.client_entity) else {
             return Err("client_entity missing during calibration".to_owned());
         };
-        let mut buckets = self
-            .sampler
-            .scan_vec3_multi(
-                &[
-                    (p0, 0.55),
-                    ([p0[0], p0[1] + 0.85, p0[2]], 0.55),
-                    ([p0[0], p0[1] + 1.50, p0[2]], 0.55),
-                ],
-                250_000,
-            )
-            .map_err(|e| format!("scan_vec3_multi: {e}"))?;
-        for tgt in waypoints {
+        // Keep wire_client alive during the ~10-12s synchronous Overwatch.exe memory scan
+        // so the server never expires peer 1 past SILENCE_TIME (10s).
+        let done = std::sync::atomic::AtomicBool::new(false);
+        let scan_res = std::thread::scope(|s| {
+            let wire_ref = &mut self.wire_client;
+            let done_ref = &done;
+            let _keepalive = s.spawn(move || {
+                while !done_ref.load(std::sync::atomic::Ordering::Acquire) {
+                    let _ = wire_ref.pump_ticks(2, 0, 0, 0, 0, 0);
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            });
+            let res = self.sampler.scan_vec3_candidates(p0, 0.55, 65536);
+            done.store(true, std::sync::atomic::Ordering::Release);
+            res
+        });
+        let mut cands = scan_res.map_err(|e| format!("scan_vec3_candidates P0: {e}"))?;
+        let init_n = cands.len();
+        if cands.is_empty() {
+            return Err(format!("L3DuelSession initial_cands=0 at p0={p0:?}"));
+        }
+        let mut counts = Vec::new();
+        for (idx, tgt) in waypoints.iter().skip(1).enumerate() {
             let lua = format!(
                 "return {{\n  abi = 2,\n  info = {{ name = \"L3 Duel Cal\", version = \"1.0\" }},\n  on_tick = function(ctx, dt)\n    return {{ {{ kind = \"teleport\", entity = {}, position = {{ {:.4}, {:.4}, {:.4} }} }} }}\n  end\n}}\n",
                 self.client_entity, tgt[0], tgt[1], tgt[2]
@@ -887,24 +1185,39 @@ impl L3DuelSession {
             while Instant::now() < cal_deadline {
                 let _ = self.wire_client.pump_ticks(2, 0, 0, 0, 0, 0);
             }
+            fs::write(&self.lua_path, noop).map_err(|e| format!("write noop lua: {e}"))?;
+            reload_mods(self.debug_addr)?;
+            let _ = self.wire_client.pump_ticks(4, 0, 0, 0, 0, 0);
             let cur_p = read_actor_by_entity(self.debug_addr, self.client_entity)
                 .map(|(p, _, _)| p)
                 .unwrap_or(*tgt);
-            let f_targets = [
-                cur_p,
-                [cur_p[0], cur_p[1] + 0.85, cur_p[2]],
-                [cur_p[0], cur_p[1] + 1.50, cur_p[2]],
-            ];
-            for (i, ft) in f_targets.iter().enumerate() {
-                buckets[i] = self.sampler.filter_vec3_candidates(&buckets[i], *ft, 0.55);
+            let mut next = self.sampler.filter_vec3_candidates(&cands, cur_p, 0.65);
+            if next.is_empty() {
+                let extra_dl = Instant::now() + Duration::from_millis(600);
+                while Instant::now() < extra_dl {
+                    let _ = self.wire_client.pump_ticks(2, 0, 0, 0, 0, 0);
+                }
+                next = self.sampler.filter_vec3_candidates(&cands, cur_p, 0.65);
+            }
+            cands = next;
+            counts.push(format!("wp{}={}", idx + 1, cands.len()));
+            if cands.is_empty() {
+                eprintln!(
+                    "[L3Duel] scan p0={p0:?} init={init_n} -> {}",
+                    counts.join(" -> ")
+                );
+                return Err(format!(
+                    "L3DuelSession found 0 feet candidates at wp[{}]={cur_p:?}",
+                    idx + 1
+                ));
             }
         }
-        let chosen = buckets
-            .into_iter()
-            .find(|b| !b.is_empty())
-            .ok_or_else(|| "L3DuelSession found 0 feet candidates".to_owned())?;
-        self.feet_cands = chosen;
-        self.pred_addrs = self.feet_cands.iter().copied().take(12).collect();
+        eprintln!(
+            "[L3Duel] scan p0={p0:?} init={init_n} -> {}",
+            counts.join(" -> ")
+        );
+        self.feet_cands = cands;
+        self.pred_addrs = self.feet_cands.iter().copied().take(16).collect();
         self.repl_addrs.clear();
         Ok(())
     }
@@ -1447,36 +1760,10 @@ pub fn run_batch2_l3_map() -> BTreeMap<&'static str, L3Result> {
                     ),
                 );
             }
-            {
-                let mut e_dn = false;
-                let mut l_dn = false;
-                out.insert(
-                    "B2-MEI-WALL-01",
-                    solo.probe_barrier_3d(
-                        MEI,
-                        PR_DEFAULT_OPEN_SPOT,
-                        1500,
-                        |ms, g| {
-                            tap_key_once(g, ms, 80, 220, VK_E, SC_E, &mut e_dn);
-                            hold_mouse_once(g, ms, 420, 580, false, &mut l_dn);
-                        },
-                        |barriers, _| {
-                            let pillars = barriers
-                                .iter()
-                                .filter(|b| b["solid_wall"].as_bool() == Some(true))
-                                .count();
-                            if pillars == 5 {
-                                Ok(format!("mei_wall_pillars={pillars}"))
-                            } else {
-                                Err((
-                                    "CLIENT_USABILITY_FAIL",
-                                    format!("mei_wall_pillars={pillars} (expected 5)"),
-                                ))
-                            }
-                        },
-                    ),
-                );
-            }
+            out.insert(
+                "B2-MEI-WALL-01",
+                solo.probe_mei_wall(MEI, PR_DEFAULT_OPEN_SPOT),
+            );
             {
                 let mut r_dn = false;
                 let mut w_dn = false;
