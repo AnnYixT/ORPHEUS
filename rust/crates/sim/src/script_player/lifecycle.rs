@@ -652,6 +652,10 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
             .map(|(_, aim)| *aim)
     }
 
+    fn yaw_steer(&self) -> Option<crate::script_init::YawSteerConfig> {
+        self.component.yaw_steer()
+    }
+
     fn pitch_lock(&self) -> Option<i32> {
         if self.vitals_comp().vitals.death().is_some() {
             return None;

@@ -261,10 +261,11 @@ impl RoomScriptWorld<'_> {
                     .tags_mods()
                     .is_some_and(|t| t.pet_positions.contains_key(&entity))
                 || self.spatial_frame().is_some_and(|frame| {
-                    frame
-                        .candidates()
-                        .iter()
-                        .any(|candidate| candidate.entity == entity)
+                    frame.has_script_target(entity)
+                        || frame
+                            .candidates()
+                            .iter()
+                            .any(|candidate| candidate.entity == entity)
                 }))
         {
             return Some(true);
@@ -1105,7 +1106,7 @@ impl RoomScriptWorld<'_> {
                 .spatial_frame()
                 .is_some_and(|frame| frame.actor_pose(entity).is_some())
             {
-                if matches!(id, 478 | 8193) {
+                if id == 8193 {
                     return Some(Value::Float(250.0));
                 }
                 return Some(Value::Null);

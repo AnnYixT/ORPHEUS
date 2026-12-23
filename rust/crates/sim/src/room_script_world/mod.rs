@@ -882,16 +882,7 @@ impl World for RoomScriptWorld<'_> {
     }
 
     fn entity_ruleset(&mut self, entity: u32, id: u32) -> Option<Value> {
-        if entity != crate::world::GAME_MODE_ENTITY {
-            return None;
-        }
-        self.world
-            .get::<RoomPublicationRules>(self.subject)
-            .and_then(|rules| rules.0.get(&id).cloned())
-            .or_else(|| match self.world.get_resource::<AreaModeRules>() {
-                Some(rules) => rules.0.get(&id).cloned(),
-                None => self.graphs().mode_ruleset_value(self.mode(), 0, id),
-            })
+        self.ecs_entity_ruleset(entity, id)
     }
 
     fn entity_variable(&mut self, entity: u32, id: u32) -> Option<Value> {
@@ -1460,6 +1451,10 @@ impl World for RoomScriptWorld<'_> {
     }
     fn admits_target_status(&self, site: Site, effect: u64) -> bool {
         effect != 0 && self.admits_generic_player_runtime(site)
+    }
+
+    fn set_target_status(&mut self, site: Site, effect: u64, targets: &[u32], params: Variables) {
+        self.ecs_set_target_aura(site, targets, effect, None, &params, 0);
     }
     fn write_foreign_entity_variable(
         &mut self,

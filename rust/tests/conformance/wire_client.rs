@@ -421,10 +421,25 @@ pub struct TrackedEntity {
     pub armor_health: Option<f32>,
     pub shield_health: Option<f32>,
     pub possessed_body: Option<u32>,
+    pub pet_owner: Option<u32>,
     pub destroyed: bool,
     pub anim_chunks: usize,
     pub projectile_launches: usize,
     pub projectile_releases: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DecodedProjectileRelease {
+    pub tick: u32,
+    pub entity: u32,
+    pub position: [f32; 3],
+    pub explosion_frame: u32,
+}
+
+impl DecodedProjectileRelease {
+    pub fn is_hidden_position(&self) -> bool {
+        self.position[1] <= -999.0
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -494,6 +509,7 @@ pub struct WireTelemetry {
     pub script_chunk_count: usize,
     pub projectile_launch_count: usize,
     pub projectile_release_count: usize,
+    pub projectile_releases: Vec<DecodedProjectileRelease>,
     pub other_messages: Vec<u32>,
     pub saw_load_20300: bool,
     pub saw_ownership_20302: bool,
@@ -523,6 +539,7 @@ impl WireTelemetry {
         self.script_chunk_count = 0;
         self.projectile_launch_count = 0;
         self.projectile_release_count = 0;
+        self.projectile_releases.clear();
         self.other_messages.clear();
         self.raw_world_frames.clear();
         self.controller_scripts.clear();
@@ -795,12 +812,11 @@ impl GameClient {
     pub fn send_frame_with_messages(
         &mut self,
         buttons: u16,
-        _move_x: i8,
+        move_x: i8,
         move_y: i8,
         yaw: u16,
         pitch: i16,
     ) -> Result<(), String> {
-        let forward = move_y > 0;
         if self.cmd_seq <= self.telemetry.server_tick {
             self.cmd_seq = self.telemetry.server_tick.saturating_add(1);
         } else if self.cmd_seq > self.telemetry.server_tick.saturating_add(8) {
@@ -815,11 +831,23 @@ impl GameClient {
         input
             .bits(u64::from(first), 32)
             .map_err(|e| e.to_string())?;
-        input.bit(forward);
-        if forward {
-            input.bit(true);
-            input.bit(true);
-            input.bits(2, 3).map_err(|e| e.to_string())?;
+        if move_x == 0 && move_y == 0 {
+            input.bit(false);
+        } else {
+            input.bit(true); // throttles present
+            input.bit(false); // explicit signed 8-bit form (not 3-bit cardinal)
+            input.bit(move_x != 0);
+            if move_x != 0 {
+                input
+                    .signed(i64::from(move_x), 8)
+                    .map_err(|e| e.to_string())?;
+            }
+            input.bit(move_y != 0);
+            if move_y != 0 {
+                input
+                    .signed(i64::from(move_y), 8)
+                    .map_err(|e| e.to_string())?;
+            }
         }
         input
             .signed(i64::from(yaw as i16), 16)
@@ -1097,15 +1125,29 @@ pub fn apply_world_frame_payload(
         }
 
         if reader.bit().unwrap_or(false) {
-            if reader.var_b().is_err() || reader.var_b().is_err() || reader.bits(2).is_err() {
+            let Ok(_baseline) = reader.var_b() else {
+                break;
+            };
+            let Ok(explosion_frame) = reader.var_b() else {
+                break;
+            };
+            if reader.bits(2).is_err() {
                 break;
             }
-            for _ in 0..3 {
-                if reader.f32().is_err() {
-                    return Ok(());
+            let (Ok(px), Ok(py), Ok(pz)) = (reader.f32(), reader.f32(), reader.f32()) else {
+                return Ok(());
+            };
+            let Ok(has_vel) = reader.bit() else {
+                break;
+            };
+            if has_vel {
+                for _ in 0..3 {
+                    if reader.f32().is_err() {
+                        return Ok(());
+                    }
                 }
             }
-            if reader.bits(5).is_err() {
+            if reader.bits(4).is_err() {
                 break;
             }
             if reader.bit().unwrap_or(false) {
@@ -1125,6 +1167,14 @@ pub fn apply_world_frame_payload(
             }
             entry.projectile_releases += 1;
             telemetry.projectile_release_count += 1;
+            telemetry
+                .projectile_releases
+                .push(DecodedProjectileRelease {
+                    tick,
+                    entity,
+                    position: [px, py, pz],
+                    explosion_frame,
+                });
         }
 
         if !reader.bit().unwrap_or(false) {
@@ -1590,6 +1640,8 @@ fn decode_components(reader: &mut BitReader<'_>, entry: &mut TrackedEntity) -> O
                         let val = reader.bits(32).ok()? as u32;
                         if index == 44 && field_idx == 0 {
                             entry.possessed_body = Some(val);
+                        } else if index == 72 && field_idx == 0 {
+                            entry.pet_owner = Some(val);
                         }
                     }
                     CompFieldKind::Text => {

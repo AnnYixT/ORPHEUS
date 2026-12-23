@@ -1228,7 +1228,10 @@ fn state_payload(state: &State, codec: &Codec, now_ms: u64) -> Option<StatePaylo
             Value::Integer(i64::from(state.activation & 3)),
         )]),
         (
-            StateKind::SendMessage | StateKind::ProjectedSelfSend | StateKind::PersistentSend(_),
+            StateKind::SendMessage
+            | StateKind::ProjectedSelfSend
+            | StateKind::PersistentSend(_)
+            | StateKind::PersistentMessageSend,
             Some("send"),
         ) => StatePayload::new(),
         (StateKind::ClientPulse { count, fresh_at }, Some("pulser")) => {

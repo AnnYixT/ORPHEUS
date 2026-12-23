@@ -2,7 +2,7 @@
 
 > Generated deterministically from `fixtures/conformance/v2/cases/*.json` and `fixtures/conformance/v2/anchors_practice_range.json`.
 
-- Total V2 cases: **313**
+- Total V2 cases: **315**
 - Covered heroes: **32**
 - Mined terrain anchors: **16**
 
@@ -10,7 +10,7 @@
 
 | Wave | Cases | Description |
 | --- | ---: | --- |
-| `HEROES_32` | 288 | All 32 Overwatch 1.74 heroes x every declared ability slot (positive + counter-proof pairs). |
+| `HEROES_32` | 290 | All 32 Overwatch 1.74 heroes x every declared ability slot (positive + counter-proof pairs). |
 | `W1` | 7 | Core spawn, movement, hero selection inside/outside spawn, health packs, bot HUD names, and leave cleanup. |
 | `W2` | 6 | Terrain interaction, placement collision, steep slopes, low ceilings, corner pillars, cliffs, high/low ground, and jump pads. |
 | `W3` | 4 | Hitbox critical/body metamophic ratio, armor mitigation, and breakable railing ray occlusion. |
@@ -21,12 +21,12 @@
 
 | Oracle | Assertions |
 | --- | ---: |
-| `O1` | 154 |
+| `O1` | 155 |
 | `O2` | 2 |
 | `O3` | 4 |
 | `O4` | 1 |
 | `O5` | 8 |
-| `O6` | 144 |
+| `O6` | 145 |
 
 ## Cases by Mechanism Family
 
@@ -48,7 +48,7 @@
 | `hero_slot_crouch` | 2 |
 | `hero_slot_jump` | 2 |
 | `hero_slot_primary` | 64 |
-| `hero_slot_secondary` | 32 |
+| `hero_slot_secondary` | 34 |
 | `hero_slot_ultimate` | 64 |
 | `hitbox_critical` | 2 |
 | `map_pickup` | 1 |

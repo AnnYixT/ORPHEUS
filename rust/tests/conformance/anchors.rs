@@ -951,6 +951,8 @@ pub fn find_clear_duel_pair(
     let move_scene = prepared.ground_scene();
     let wcat = weapon_terrain_category(combat);
     let agent = NavAgent {
+        stand_radius: 0.75,
+        stand_height: 2.4,
         category: MOVER_CATEGORY,
         ..NavAgent::default()
     };

@@ -755,6 +755,9 @@ impl State {
                         scripts_truncated,
                         workshop,
                         lua_mods,
+                        pets: Vec::new(),
+                        barriers: Vec::new(),
+                        recent_explosions: Vec::new(),
                     },
                     truncated,
                 )))

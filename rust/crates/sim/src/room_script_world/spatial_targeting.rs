@@ -322,10 +322,7 @@ impl RoomScriptWorld<'_> {
         filter: &Json,
     ) -> Option<Vec<TrackedTarget>> {
         if self.owner_input().is_some() {
-            if visible && sight_origin.is_some() {
-                return None;
-            }
-            return self.owner_cone_targets_directed(
+            let candidates = self.owner_cone_targets_directed(
                 site,
                 origin,
                 offset,
@@ -334,8 +331,27 @@ impl RoomScriptWorld<'_> {
                 cylinder_radius,
                 yaw_deg,
                 pitch_deg,
-                visible,
+                visible && sight_origin.is_none(),
                 filter,
+            )?;
+            let Some(sight) = sight_origin.filter(|_| visible) else {
+                return Some(candidates);
+            };
+            let frame = self.spatial_frame()?;
+            return Some(
+                candidates
+                    .into_iter()
+                    .filter(|sample| {
+                        frame
+                            .actor_pose(sample.entity)
+                            .is_some_and(|(position, _)| {
+                                frame.aim_point_visible(
+                                    sight,
+                                    frame.actor_target_pose(sample.entity, position),
+                                )
+                            })
+                    })
+                    .collect(),
             );
         }
         if self.subject_comp().is_none() {
@@ -473,12 +489,67 @@ impl RoomScriptWorld<'_> {
             }
             return self.placed_radius_targets(site, origin, start_offset, radius, visible);
         }
-        Some(
-            self.ecs_tracked_targets(site, origin, start_offset, radius, filter)?
-                .into_iter()
-                .map(TrackedTarget::from)
-                .collect(),
-        )
+        let sub = self.subject_comp()?;
+        if site.entity != sub.entity || !radius.is_finite() || radius < 0.0 {
+            return None;
+        }
+        let Some(frame) = self.spatial_frame() else {
+            return (radius > 0.0 && sub.owner == 0).then(Vec::new);
+        };
+        if sub.owner == 0 && self.owner_input().is_none() && self.ai_control().is_some() {
+            return (radius > 0.0).then(Vec::new);
+        }
+        let pose = self.pose()?;
+        let base = if origin == 0 {
+            [0.0; 3]
+        } else if origin == sub.entity {
+            pose.position
+        } else {
+            frame
+                .actor_pose(origin)
+                .map(|(p, _)| p)
+                .unwrap_or(pose.position)
+        };
+        let center = [
+            base[0] + start_offset[0],
+            base[1] + start_offset[1],
+            base[2] + start_offset[2],
+        ];
+        let team_mode = filter.get("m_66747E7D").and_then(Json::as_u64).unwrap_or(0);
+        let hostile_flag = filter.get("m_89831602").and_then(Json::as_u64).unwrap_or(0);
+        let relation = match (team_mode, hostile_flag) {
+            (1, 0) => 1u64,
+            (2, _) | (_, 1) => 2u64,
+            _ => 0u64,
+        };
+        let mut hits = Vec::new();
+        for candidate in frame.candidates() {
+            let team_ok = match relation {
+                1 => candidate.team == sub.team,
+                2 => candidate.team != sub.team,
+                _ => true,
+            };
+            if !team_ok {
+                continue;
+            }
+            let target_pose = frame
+                .measured_actor_pose(candidate.entity)
+                .unwrap_or_else(|| frame.actor_target_pose(candidate.entity, candidate.position));
+            let dist = target_pose.surface_distance(center, None);
+            if dist <= radius && (!visible || frame.aim_point_visible(center, target_pose)) {
+                hits.push(TrackedTarget {
+                    entity: candidate.entity,
+                    surface_distance: Some(dist),
+                });
+            }
+        }
+        hits.sort_by(|a, b| {
+            a.surface_distance
+                .unwrap_or(f64::INFINITY)
+                .total_cmp(&b.surface_distance.unwrap_or(f64::INFINITY))
+                .then_with(|| a.entity.cmp(&b.entity))
+        });
+        Some(hits)
     }
 
     fn placed_radius_targets(

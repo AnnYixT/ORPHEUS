@@ -37,6 +37,10 @@ pub fn has_termination_script(graphs: &GraphStore, definition: u64) -> bool {
         })
 }
 
+/// Generic owner-cleanup message present on non-sticky projectiles (e.g.
+/// `0x0400...0045`, `0x0400...2578`) that must not freeze flights on impact.
+const OWNER_CLEANUP_MESSAGE: u64 = 0x0240_0000_0000_05d4;
+
 fn has_remote_activation_script(graphs: &GraphStore, definition: u64) -> bool {
     graphs
         .persistent_projectile(definition)
@@ -50,7 +54,11 @@ fn has_remote_activation_script(graphs: &GraphStore, definition: u64) -> bool {
                             && node
                                 .field("m_gameMessage.m_gameMessage")
                                 .and_then(asset_guid)
-                                .is_some_and(|msg| msg != 0 && msg != PROJECTILE_TERMINATED)
+                                .is_some_and(|msg| {
+                                    msg != 0
+                                        && msg != PROJECTILE_TERMINATED
+                                        && msg != OWNER_CLEANUP_MESSAGE
+                                })
                     })
                 })
         })
@@ -341,9 +349,18 @@ impl RoomSimulation {
         else {
             return;
         };
-        if let Some(mut dep) = self.deployable_mut(wire) {
+        let ecs_entity = self.deployable_mut(wire).map(|mut dep| {
             dep.position = point;
             dep.projectile_velocity = velocity;
+            dep.ecs_entity
+        });
+        if let Some(ecs) = ecs_entity {
+            if let Some(mut pose) =
+                self.world
+                    .get_mut::<crate::room_script_world::components::ScriptPoseComponent>(ecs)
+            {
+                pose.position = point;
+            }
         }
     }
 
@@ -385,20 +402,21 @@ impl RoomSimulation {
                 .as_ref()
                 .is_some_and(|(graphs, _)| has_remote_activation_script(graphs, dep.definition))
         });
+        let mut ecs_to_sync = None;
+        let mut retain_sticky = false;
         if let Some(mut dep) = self.deployable_mut(wire) {
             if dep.projectile_controller_stopped {
                 return true;
             }
             dep.position = point;
             dep.projectile_velocity = if impact { [0.0; 3] } else { velocity };
+            dep.projectile_controller_stopped = true;
+            ecs_to_sync = Some(dep.ecs_entity);
             if impact && !expired && is_remote_sticky && has_remote_activation && dep.pull.is_none()
             {
-                // Persistent remote-detonated sticky mines (e.g. Concussion Mine)
-                // stick in place without stopping their controller or firing 0x59D.
-                return false;
-            }
-            dep.projectile_controller_stopped = true;
-            if has_termination {
+                dep.retain_while_remote_active = true;
+                retain_sticky = true;
+            } else if has_termination {
                 let owner = dep.owner;
                 if let Some(component) = dep.component.as_mut() {
                     termination_queued = component
@@ -428,6 +446,20 @@ impl RoomSimulation {
                     queued = true;
                 }
             }
+        }
+        if let Some(ecs) = ecs_to_sync {
+            if let Some(mut pose) =
+                self.world
+                    .get_mut::<crate::room_script_world::components::ScriptPoseComponent>(ecs)
+            {
+                pose.position = point;
+            }
+        }
+        if retain_sticky {
+            // Persistent remote-detonated sticky mines (e.g. Concussion Mine):
+            // freeze controller in place without firing 0x59D so flight stays
+            // retained and emits settled motion until remote detonation retires it.
+            return false;
         }
         if !queued && !pull_retained {
             self.retire_projectile_controller(wire);

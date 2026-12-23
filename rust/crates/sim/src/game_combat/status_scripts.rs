@@ -347,6 +347,18 @@ impl RoomSimulation {
                 None => return None,
             };
             let outcome = {
+                let spatial_tick = self.spatial().spatial_frame.as_ref().map(|(f, _)| *f);
+                if let Some(mut env) = self
+                    .world
+                    .get_resource_mut::<crate::room_script_world::components::ScriptEnvResource>(
+                ) {
+                    if let Some(frame) = &admission_frame {
+                        env.spatial_frame = Some(std::sync::Arc::clone(frame));
+                    }
+                    if let Some(frame) = spatial_tick {
+                        env.frame = frame;
+                    }
+                }
                 let mut host =
                     crate::room_script_world::RoomScriptWorld::new(&mut self.world, pet_entity);
                 op.run(&mut component, &mut host)
@@ -383,6 +395,18 @@ impl RoomSimulation {
                 .and_then(|mut dep| dep.component.take());
             let mut component = component_opt?;
             let outcome = {
+                let spatial_tick = self.spatial().spatial_frame.as_ref().map(|(f, _)| *f);
+                if let Some(mut env) = self
+                    .world
+                    .get_resource_mut::<crate::room_script_world::components::ScriptEnvResource>(
+                ) {
+                    if let Some(frame) = &admission_frame {
+                        env.spatial_frame = Some(std::sync::Arc::clone(frame));
+                    }
+                    if let Some(frame) = spatial_tick {
+                        env.frame = frame;
+                    }
+                }
                 let mut host =
                     crate::room_script_world::RoomScriptWorld::new(&mut self.world, dep_entity);
                 op.run(&mut component, &mut host)

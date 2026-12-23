@@ -574,9 +574,10 @@ impl RoomScriptWorld<'_> {
             return Some(self.graphs().mode_variables(self.mode()).is_some());
         }
         if crate::script_expr::valid_entity(entity)
-            && self
-                .spatial_frame()
-                .is_some_and(|frame| frame.candidates().iter().any(|c| c.entity == entity))
+            && self.spatial_frame().is_some_and(|frame| {
+                frame.has_script_target(entity)
+                    || frame.candidates().iter().any(|c| c.entity == entity)
+            })
         {
             return Some(true);
         }

@@ -467,11 +467,18 @@ impl WorldDelivery {
                 let open = self.body.is_none()
                     || self.assembly_confirmed
                     || scene.holds_assembly_spawn(viewer.team)
-                    || if scene.map().map_guid == crate::game_content::PRACTICE_RANGE_MAP {
+                    || if scene.hero_select_zoned() {
                         in_spawn_room && wanted.unwrap_or(!self.select_open)
                     } else {
                         wanted.unwrap_or(!self.select_open)
                     };
+                if self.select_lock_wanted(scene)
+                    && !open
+                    && !self.select_open
+                    && self.controller_select_locked
+                {
+                    return Ok(());
+                }
                 self.queue_controller(scene, tick, open, self.assembly_controller_hero())?;
             }
             Some(HeroSelectAction::OpenTargetHero) if self.near_practice_console(scene) => {
@@ -1018,14 +1025,16 @@ impl WorldDelivery {
                     travelled,
                     impact,
                     point,
+                    authoritative_explosion,
                 } => {
                     let travelled = (travelled / TICK_PERIOD.as_secs_f64()).ceil() as u32;
-                    projectiles.flight_ended_at(
+                    projectiles.flight_ended_at_with_explosion(
                         token,
                         travelled,
                         tick,
                         impact,
                         point.map(|point| point.map(|axis| axis as f32)),
+                        authoritative_explosion,
                     );
                 }
                 FlightOutcome::Failed(token) => projectiles.cancel(token, &mut deliveries),

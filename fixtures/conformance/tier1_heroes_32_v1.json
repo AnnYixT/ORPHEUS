@@ -289,6 +289,7 @@
       "expect_anim_script_chunks": true,
       "ability_probes": [
         {"slot": "primary", "label": "Frag Launcher", "kind": "projectile"},
+        {"slot": "secondary", "label": "Concussion Mine Detonate", "kind": "remote_detonate"},
         {"slot": "ability1", "label": "Concussion Mine", "kind": "mine_detonate_kb"},
         {"slot": "ability2", "label": "Steel Trap", "kind": "root_trap"},
         {"slot": "ultimate", "label": "RIP-Tire", "kind": "spawn_tire"}

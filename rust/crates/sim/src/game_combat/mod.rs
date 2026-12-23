@@ -372,6 +372,7 @@ pub enum FlightOutcome {
         travelled: f64,
         impact: bool,
         point: Option<Vec3>,
+        authoritative_explosion: bool,
     },
     Failed(ProjectileToken),
     /// World-contact deployment and the actor that replaces this flight.
@@ -417,6 +418,8 @@ pub const DAMAGEABLE_BODY_MASK: u64 = 1 << 6;
 
 mod clearance;
 mod combat_settlement;
+#[cfg(any(test, feature = "inspector", feature = "test-support"))]
+mod debug_snapshot;
 mod ecs_actors;
 mod message_state;
 mod player_projectiles;

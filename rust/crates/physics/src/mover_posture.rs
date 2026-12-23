@@ -179,11 +179,15 @@ impl Posture {
         if flags & IN_AIR != 0 {
             let [x, y, z] = *velocity;
             let limit = step.mods.intent(LAND_LIMIT, LAND_SPEED);
-            let landing = limit <= 10.0
-                && step.probe.ground.is_some_and(|ground| {
-                    let [nx, ny, nz] = ground.normal;
-                    (x * nx + y * ny) + z * nz < limit
-                });
+            let landing = step.probe.ground.is_some_and(|ground| {
+                let [nx, ny, nz] = ground.normal;
+                let normal_speed = (x * nx + y * ny) + z * nz;
+                if limit > 10.0 && y > LAND_SPEED {
+                    false
+                } else {
+                    normal_speed < limit
+                }
+            });
             if landing {
                 if flags & (JUMPED | FELL) != 0 {
                     flags &= !(JUMPED | FELL);

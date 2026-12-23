@@ -204,6 +204,24 @@ impl WorldDelivery {
             movements = non_priority;
             movements.extend(priority);
         }
+        if let (Some(sim), Some(control)) = (
+            simulation.as_deref(),
+            self.temporary_control.as_ref().filter(|c| {
+                c.active && c.possession_acked && self.created.contains(&c.lease.target)
+            }),
+        ) {
+            if let Some(mut pose) = sim.temporary_control_movement(control.lease.target) {
+                if pose.frame.is_some_and(|f| f > tick) {
+                    pose.frame = Some(tick);
+                }
+                movements.push(EntityUpdate {
+                    entity: control.lease.target,
+                    movement: Some(pose),
+                    ..EntityUpdate::default()
+                });
+                detached_priority += 1;
+            }
+        }
         let owner_index = correction.map(|correction| {
             let index = movements.len();
             movements.push(EntityUpdate {

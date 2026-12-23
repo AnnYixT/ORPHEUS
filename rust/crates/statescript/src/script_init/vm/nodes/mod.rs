@@ -343,10 +343,10 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                     || self.world.admits_velocity_ops(self.site(id, node)) =>
             {
                 let site = self.site(id, node);
-                // `m_C285CBB2` is the impulse recipient (target); `m_0F99C09F` is the instigator.
-                let recipient_field = field(&node.fields, "m_C285CBB2");
+                // `m_0F99C09F` is the impulse recipient (target); `m_C285CBB2` is the instigator.
+                let recipient_field = field(&node.fields, "m_0F99C09F");
                 let target_field = if recipient_field.is_null() {
-                    field(&node.fields, "m_0F99C09F")
+                    field(&node.fields, "m_C285CBB2")
                 } else {
                     recipient_field
                 };

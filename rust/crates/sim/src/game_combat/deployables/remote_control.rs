@@ -39,6 +39,7 @@ impl RoomSimulation {
         .then_some((pet.definition, pet.position, pet.yaw, pet.team))
     }
 
+    #[allow(dead_code)]
     pub(crate) fn temporary_control_camera_orbit(
         &self,
         target: u32,
@@ -51,34 +52,54 @@ impl RoomSimulation {
             .active_camera_orbit()
     }
 
-    pub(crate) fn temporary_control_spawn_position(&self, target: u32, mut position: Vec3) -> Vec3 {
-        if let Some(orbit) = self.temporary_control_camera_orbit(target) {
-            if orbit.ground_collision_lift || orbit.vertical_clearance > 0.0 {
-                let probe = [position[0], position[1] + 1.0, position[2]];
-                let site = crate::script_init::Site {
-                    entity: target,
-                    instance: 0,
-                    graph: 0,
-                    node: None,
-                };
-                if let Some(hit) = self
-                    .spatial()
-                    .spatial_frame
-                    .as_ref()
-                    .and_then(|(_, frame)| {
-                        frame
-                            .ray_cast(site, 0, probe, [0.0, -1.0, 0.0], 2.5)
-                            .flatten()
-                    })
-                {
-                    let floor_y = probe[1] - hit.distance;
-                    if position[1] < floor_y {
-                        position[1] = floor_y;
-                    }
-                }
+    pub(crate) fn temporary_control_spawn_position(
+        &self,
+        target: u32,
+        mut position: Vec3,
+        rays: Option<&TriangleIndex>,
+    ) -> Vec3 {
+        let probe = [position[0], position[1] + 1.0, position[2]];
+        let site = crate::script_init::Site {
+            entity: target,
+            instance: 0,
+            graph: 0,
+            node: None,
+        };
+        let hit_distance = self
+            .spatial()
+            .spatial_frame
+            .as_ref()
+            .and_then(|(_, frame)| {
+                frame
+                    .ray_cast(site, 0, probe, [0.0, -1.0, 0.0], 3.0)
+                    .flatten()
+                    .map(|hit| hit.distance)
+            })
+            .or_else(|| {
+                rays.and_then(|index| {
+                    index
+                        .cast_ray(probe, [0.0, -1.0, 0.0], 3.0, 256)
+                        .ok()
+                        .flatten()
+                        .map(|hit| hit.distance)
+                })
+            });
+        if let Some(distance) = hit_distance {
+            let floor_y = probe[1] - distance;
+            if position[1] < floor_y {
+                position[1] = floor_y;
             }
         }
         position
+    }
+
+    pub(crate) fn temporary_control_movement(&self, target: u32) -> Option<Movement> {
+        let &ecs_entity = self.actors_index().pet_entities.get(&target)?;
+        let pet = self.world.get::<RoomPet>(ecs_entity)?;
+        if pet.hidden_by_script {
+            return None;
+        }
+        pet.control_mover.as_ref().map(Mover::pose)
     }
 
     pub(crate) fn start_temporary_control(
@@ -93,11 +114,38 @@ impl RoomSimulation {
         let Some(&ecs_entity) = self.actors_index().pet_entities.get(&target) else {
             return false;
         };
-        let Some(mut pet) = self.world.get_mut::<RoomPet>(ecs_entity) else {
-            return false;
-        };
-        pet.published_movement = true;
-        pet.control_mover = Some(mover);
+        let pose = mover.pose();
+        {
+            let Some(mut pet) = self.world.get_mut::<RoomPet>(ecs_entity) else {
+                return false;
+            };
+            pet.position = pose.position;
+            pet.published_movement = true;
+            pet.control_frame_offset = None;
+            pet.control_mover = Some(mover);
+        }
+        if let Some(mut sub) =
+            self.world
+                .get_mut::<crate::room_script_world::components::ScriptSubjectComponent>(ecs_entity)
+        {
+            sub.admits_velocity_ops = true;
+            sub.admits_local_command_query = true;
+        }
+        if let Some(mut p) = self.world.get_mut::<ScriptPoseComponent>(ecs_entity) {
+            p.position = pose.position;
+            p.velocity = pose.velocity;
+            p.movement = pose;
+            p.forward = crate::game_hitscan::direction_for_angles(pose.yaw, pose.pitch);
+        }
+        if self
+            .world
+            .get::<crate::room_script_world::components::ScriptMotionOutboxComponent>(ecs_entity)
+            .is_none()
+        {
+            self.world.entity_mut(ecs_entity).insert(
+                crate::room_script_world::components::ScriptMotionOutboxComponent::default(),
+            );
+        }
         true
     }
 
@@ -111,7 +159,15 @@ impl RoomSimulation {
             .filter(|p| p.owner == source.entity)
         {
             pet.control_mover = None;
+            pet.control_frame_offset = None;
             pet.velocity = [0.0; 3];
+        }
+        if let Some(mut sub) =
+            self.world
+                .get_mut::<crate::room_script_world::components::ScriptSubjectComponent>(ecs_entity)
+        {
+            sub.admits_velocity_ops = false;
+            sub.admits_local_command_query = false;
         }
     }
 
@@ -137,7 +193,7 @@ impl RoomSimulation {
             .spatial_frame
             .as_ref()
             .map(|(_, f)| Arc::clone(f));
-        let (mut mover, mut component, pet_vitals) = {
+        let (mut mover, mut component, mut frame_offset, pet_vitals) = {
             let Some(mut pet) = self.world.get_mut::<RoomPet>(ecs_entity) else {
                 return Ok(false);
             };
@@ -148,7 +204,12 @@ impl RoomSimulation {
                 pet.control_mover = Some(mover);
                 return Ok(false);
             };
-            (mover, component, pet.vitals.clone())
+            (
+                mover,
+                component,
+                pet.control_frame_offset,
+                pet.vitals.clone(),
+            )
         };
         if let Some(mut env) = self.world.get_resource_mut::<ScriptEnvResource>() {
             env.spatial_frame = frame;
@@ -196,29 +257,75 @@ impl RoomSimulation {
                 if let Some(mut p) = self.world.get_mut::<ScriptPoseComponent>(ecs_entity) {
                     p.position = pose.position;
                     p.velocity = pose.velocity;
+                    p.movement = pose;
+                    p.forward = crate::game_hitscan::direction_for_angles(pose.yaw, pose.pitch);
+                    p.throttles = [command.right, command.forward];
+                    p.collision_category = mover.collision_category();
                 }
                 if fault.is_none() {
                     let min_frame =
                         u32::try_from(component.now_ms().div_ceil(crate::script_runtime::FRAME_MS))
                             .unwrap_or(u32::MAX);
-                    let vm_command = if command.frame < min_frame {
-                        Command {
-                            frame: min_frame,
-                            ..command
+                    let offset = *frame_offset.get_or_insert_with(|| {
+                        if command.frame <= min_frame {
+                            i64::from(min_frame.saturating_add(1)) - i64::from(command.frame)
+                        } else {
+                            0
                         }
-                    } else {
-                        command
+                    });
+                    let vm_frame = i64::from(command.frame)
+                        .saturating_add(offset)
+                        .clamp(i64::from(min_frame), i64::from(u32::MAX))
+                        as u32;
+                    let vm_command = Command {
+                        frame: vm_frame,
+                        ..command
                     };
+                    if let Some(mut env) = self.world.get_resource_mut::<ScriptEnvResource>() {
+                        env.frame = vm_frame;
+                    }
                     let mut world = RoomScriptWorld::new(&mut self.world, ecs_entity);
                     fault = component.advance_command(vm_command, &mut world).err();
+                    if fault.is_none() {
+                        if let Some(shots) = component.take_reported_shots() {
+                            if !shots.is_empty() {
+                                super::queue_deployable_volley_hits(
+                                    &component,
+                                    &mut world,
+                                    &shots,
+                                    vm_frame,
+                                );
+                            }
+                        }
+                    }
+                    if let Some(mut outbox) = self
+                        .world
+                        .get_mut::<crate::room_script_world::components::ScriptMotionOutboxComponent>(
+                        ecs_entity,
+                    ) {
+                        for (_, change, _) in outbox.velocity_changes.drain(..) {
+                            mover.queue_velocity_change(command.frame.saturating_add(1), change);
+                        }
+                    }
                 }
             },
         );
+        let hidden_now = self.deployable_graphs().and_then(|(graphs, _)| {
+            let mut host = RoomScriptWorld::new(&mut self.world, ecs_entity);
+            super::pet_model_attachment::evaluate_pet_script_controls(
+                &component, &graphs, &mut host,
+            )
+            .map(|(hidden, ..)| hidden)
+        });
         let pose = mover.pose();
         if let Some(mut pet) = self.world.get_mut::<RoomPet>(ecs_entity) {
             pet.position = pose.position;
             pet.yaw = pose.yaw;
             pet.velocity = pose.velocity;
+            pet.control_frame_offset = frame_offset;
+            if let Some(hidden) = hidden_now {
+                pet.observe_script_hidden(hidden);
+            }
             pet.control_mover = Some(mover);
             pet.component = Some(component);
         }

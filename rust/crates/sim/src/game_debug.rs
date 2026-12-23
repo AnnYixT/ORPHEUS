@@ -20,6 +20,12 @@ use crate::{
 #[cfg(any(test, feature = "inspector", feature = "test-support"))]
 pub const MAX_DEBUG_RAYS: usize = 64;
 #[cfg(any(test, feature = "inspector", feature = "test-support"))]
+pub const MAX_DEBUG_PETS: usize = 64;
+#[cfg(any(test, feature = "inspector", feature = "test-support"))]
+pub const MAX_DEBUG_BARRIERS: usize = 32;
+#[cfg(any(test, feature = "inspector", feature = "test-support"))]
+pub const MAX_DEBUG_EXPLOSIONS: usize = 64;
+#[cfg(any(test, feature = "inspector", feature = "test-support"))]
 pub const MAX_DEBUG_CONTACT_NORMALS: usize = 64;
 #[cfg(any(test, feature = "inspector", feature = "test-support"))]
 pub const MAX_DEBUG_GROUND_PROBES: usize = 64;
@@ -105,6 +111,77 @@ pub struct Room {
     pub workshop: Option<orpheus_workshop::WorkshopStatus>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub lua_mods: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pets: Vec<DebugPet>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub barriers: Vec<DebugBarrier>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub recent_explosions: Vec<DebugExplosion>,
+}
+
+#[cfg(any(test, feature = "inspector", feature = "test-support"))]
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct DebugPet {
+    pub entity: u32,
+    pub definition: u64,
+    pub owner: u32,
+    pub position: [f64; 3],
+    pub velocity: [f64; 3],
+    pub yaw: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attached_to: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub possessed_by: Option<u32>,
+}
+
+#[cfg(any(test, feature = "inspector", feature = "test-support"))]
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct DebugBarrier {
+    pub entity: u32,
+    pub owner: u32,
+    pub center: [f64; 3],
+    pub yaw: i32,
+    pub pitch: i32,
+    pub health: f64,
+    pub max_health: f64,
+}
+
+#[cfg(any(test, feature = "inspector", feature = "test-support"))]
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct DebugExplosion {
+    pub tick: u32,
+    pub owner: u32,
+    pub position: [f64; 3],
+    pub radius: f64,
+}
+
+#[cfg(any(test, feature = "inspector", feature = "test-support"))]
+#[derive(Debug, Default)]
+pub struct DebugExplosionHistory {
+    state: Mutex<VecDeque<DebugExplosion>>,
+}
+
+#[cfg(any(test, feature = "inspector", feature = "test-support"))]
+impl DebugExplosionHistory {
+    pub fn push(&self, explosion: DebugExplosion) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if state.len() == MAX_DEBUG_EXPLOSIONS {
+            state.pop_front();
+        }
+        state.push_back(explosion);
+    }
+
+    pub fn snapshot(&self) -> Vec<DebugExplosion> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .iter()
+            .copied()
+            .collect()
+    }
 }
 
 #[cfg(any(test, feature = "inspector", feature = "test-support"))]
@@ -659,5 +736,6 @@ fn state_kind_summary(kind: StateKind) -> (&'static str, Option<u8>) {
         StateKind::AiTactic => ("AiTactic", None),
         StateKind::FieldDrivenState => ("FieldDrivenState", None),
         StateKind::RailDrive => ("RailDrive", None),
+        StateKind::YawSteer(_) => ("YawSteer", None),
     }
 }

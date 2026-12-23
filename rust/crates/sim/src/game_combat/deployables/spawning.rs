@@ -306,6 +306,7 @@ impl RoomSimulation {
                     .deployable_graphs()
                     .and_then(|(g, _)| receivers::ReceiverShape::from_definition(&g, definition)),
                 control_mover: None,
+                control_frame_offset: None,
                 companion: None,
                 relative_model_pose: None,
                 spawn_model_pose: native_pose,
@@ -451,6 +452,7 @@ impl RoomSimulation {
                     .deployable_graphs()
                     .and_then(|(g, _)| receivers::ReceiverShape::from_definition(&g, definition)),
                 control_mover: None,
+                control_frame_offset: None,
                 companion: None,
                 relative_model_pose: None,
                 spawn_model_pose: None,
@@ -654,6 +656,7 @@ impl RoomSimulation {
                 }),
                 native_projectile_token: None,
                 projectile_controller_stopped: false,
+                retain_while_remote_active: false,
                 projectile_velocity: [0.0; 3],
                 pull: None,
                 fuse,
@@ -760,6 +763,8 @@ impl RoomSimulation {
             }
         }
         let radius = 5.0_f64;
+        #[cfg(any(test, feature = "inspector", feature = "test-support"))]
+        self.record_debug_explosion(tick, shooter, center, radius);
         let targets: Vec<(u32, f64)> = self
             .spatial()
             .spatial_frame
@@ -904,14 +909,14 @@ impl RoomSimulation {
                 .map(|(&w, &e)| (w, e))
                 .collect();
             for (id, entity) in pet_pairs {
-                let (mut component_opt, pet_pos, pet_vitals) = {
+                let (mut component_opt, pet_pos, pet_yaw, pet_vitals) = {
                     let Some(mut pet) = self.world.get_mut::<RoomPet>(entity) else {
                         continue;
                     };
                     if pet.control_mover.is_some() {
                         // Temporarily possessed pets are stepped exclusively by
                         // `advance_temporary_control` (command-driven mover + VM).
-                        (None, pet.position, None)
+                        (None, pet.position, pet.yaw, None)
                     } else {
                         let speed = pet.velocity[0].hypot(pet.velocity[2]);
                         if speed > 0.1 {
@@ -952,7 +957,12 @@ impl RoomSimulation {
                                 pet.published_movement = true;
                             }
                         }
-                        (pet.component.take(), pet.position, pet.vitals.clone())
+                        (
+                            pet.component.take(),
+                            pet.position,
+                            pet.yaw,
+                            pet.vitals.clone(),
+                        )
                     }
                 };
                 if let Some(mut component) = component_opt.take() {
@@ -971,6 +981,7 @@ impl RoomSimulation {
                             )
                     {
                         pose.position = pet_pos;
+                        pose.movement.yaw = pet_yaw;
                     }
                     if let Some(vitals) = pet_vitals.as_ref().filter(|v| v.maximum() > 0.0) {
                         if let Some(mut sv) = self
@@ -984,7 +995,8 @@ impl RoomSimulation {
                     }
                     let mut host =
                         crate::room_script_world::RoomScriptWorld::new(&mut self.world, entity);
-                    if component.advance_unposed(tick, false, &mut host).is_ok() {
+                    let adv = component.advance_unposed(tick, false, &mut host);
+                    if adv.is_ok() {
                         let pose_update = graphs.as_deref().and_then(|graphs| {
                             pet_model_attachment::evaluate_pet_script_controls(
                                 &component, graphs, &mut host,
@@ -1119,10 +1131,12 @@ impl RoomSimulation {
             .map(|(&w, &e)| (w, e))
             .collect();
         for (id, entity) in dep_pairs {
-            let (mut component_opt, dep_vitals) = self
+            let (mut component_opt, dep_pos, dep_yaw, dep_vitals) = self
                 .world
                 .get_mut::<RoomDeployable>(entity)
-                .map_or((None, None), |mut d| (d.component.take(), d.vitals.clone()));
+                .map_or((None, [0.0; 3], 0, None), |mut d| {
+                    (d.component.take(), d.position, d.yaw, d.vitals.clone())
+                });
             if let Some(mut component) = component_opt.take() {
                 if let Some(mut env) = self
                     .world
@@ -1130,6 +1144,14 @@ impl RoomSimulation {
                 ) {
                     env.frame = tick;
                     env.spatial_frame = frame.clone();
+                }
+                if let Some(mut pose) = self
+                    .world
+                    .get_mut::<crate::room_script_world::components::ScriptPoseComponent>(
+                    entity,
+                ) {
+                    pose.position = dep_pos;
+                    pose.movement.yaw = dep_yaw;
                 }
                 if let Some(vitals) = dep_vitals.as_ref().filter(|v| v.maximum() > 0.0) {
                     if let Some(mut sv) =
@@ -1143,7 +1165,8 @@ impl RoomSimulation {
                 }
                 let mut host =
                     crate::room_script_world::RoomScriptWorld::new(&mut self.world, entity);
-                if component.advance_unposed(tick, false, &mut host).is_ok() {
+                let adv = component.advance_unposed(tick, false, &mut host);
+                if adv.is_ok() {
                     if let Some(shots) = component.take_reported_shots() {
                         if !shots.is_empty() {
                             queue_deployable_volley_hits(&component, &mut host, &shots, tick);

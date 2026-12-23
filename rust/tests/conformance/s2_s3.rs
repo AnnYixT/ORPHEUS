@@ -162,17 +162,38 @@ fn decode_value(reader: &mut BitReader<'_>, depth: usize) -> Result<Value, Strin
 }
 
 /// Generic S2 wire decoder for entity StateScript chunks (owner and observer views).
+pub const OPEN_SELECT_VAR: u32 = 2438;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DecodedVarBinding {
+    pub source_instance: u16,
+    pub source_graph: u32,
+    pub state: u16,
+    pub slot: u32,
+    pub priority: Option<(i32, bool)>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct StateScriptWireDecoder {
     pub graphs: BTreeMap<u16, u32>,
     pub values: BTreeMap<u32, Value>,
     pub history: Vec<(u32, u32, Value)>,
+    pub bindings: BTreeMap<u32, Vec<DecodedVarBinding>>,
+    pub binding_history: Vec<(u32, u32, Vec<DecodedVarBinding>)>,
     pub last_seq: u32,
     pub chunks_applied: usize,
     pub command_frame: Option<u32>,
 }
 
 impl StateScriptWireDecoder {
+    pub fn var_bindings(&self, var_id: u32) -> &[DecodedVarBinding] {
+        self.bindings.get(&var_id).map_or(&[], Vec::as_slice)
+    }
+
+    pub fn has_binding(&self, var_id: u32) -> bool {
+        self.bindings.get(&var_id).is_some_and(|v| !v.is_empty())
+    }
+
     pub fn apply_chunk(
         &mut self,
         chunk: &RawScriptChunk,
@@ -189,14 +210,17 @@ impl StateScriptWireDecoder {
             return Err("unexpected header bit0=true in entity script chunk".to_owned());
         }
         let owner = reader.bit().map_err(|e| format!("owner bit: {e}"))?;
-        if owner && !baseline {
+        if owner {
             let _initial = reader.bit().map_err(|e| format!("owner initial: {e}"))?;
             let frame = reader.w_var().map_err(|e| format!("owner frame: {e}"))?;
             self.command_frame = Some(frame);
-            let _width = reader.w_var().map_err(|e| format!("owner width: {e}"))?;
+            if !baseline {
+                let _width = reader.w_var().map_err(|e| format!("owner width: {e}"))?;
+            }
         }
         if baseline {
             self.graphs.clear();
+            self.bindings.clear();
         }
         let mut id = 0u16;
         loop {
@@ -237,6 +261,7 @@ impl StateScriptWireDecoder {
                     break;
                 }
                 let val = decode_value(&mut reader, 0)?;
+                let mut var_bindings = Vec::new();
                 if owner {
                     let count = if !reader.bit().map_err(|e| format!("b0: {e}"))? {
                         0
@@ -260,20 +285,40 @@ impl StateScriptWireDecoder {
                         let source = reader.w_u16().map_err(|e| format!("src inst: {e}"))?;
                         let graph_idx = self.graphs.get(&source).copied().unwrap_or(0);
                         let state_bits = state_width(graph_idx).unwrap_or(6);
-                        let _state = reader
+                        let state = reader
                             .bits(usize::from(state_bits))
-                            .map_err(|e| format!("bind state: {e}"))?;
-                        if reader.bit().map_err(|e| format!("has slot: {e}"))? {
-                            let _ = reader.w_var().map_err(|e| format!("slot: {e}"))?;
-                        }
-                        if reader.bit().map_err(|e| format!("has prio: {e}"))? {
+                            .map_err(|e| format!("bind state: {e}"))?
+                            as u16;
+                        let slot = if reader.bit().map_err(|e| format!("has slot: {e}"))? {
+                            reader.w_var().map_err(|e| format!("slot: {e}"))?
+                        } else {
+                            0
+                        };
+                        let priority = if reader.bit().map_err(|e| format!("has prio: {e}"))? {
                             let _ = reader.bit().map_err(|e| format!("prio flag: {e}"))?;
-                            let _ = reader.bit().map_err(|e| format!("prio sign: {e}"))?;
-                            let _ = reader.w_var().map_err(|e| format!("prio mag: {e}"))?;
-                            let _ = reader.bit().map_err(|e| format!("prio above: {e}"))?;
-                        }
+                            let neg = reader.bit().map_err(|e| format!("prio sign: {e}"))?;
+                            let mag = reader.w_var().map_err(|e| format!("prio mag: {e}"))? as i32;
+                            let above = reader.bit().map_err(|e| format!("prio above: {e}"))?;
+                            Some((if neg { -mag } else { mag }, above))
+                        } else {
+                            None
+                        };
                         let _ = reader.bit().map_err(|e| format!("per frame: {e}"))?;
+                        var_bindings.push(DecodedVarBinding {
+                            source_instance: source,
+                            source_graph: graph_idx,
+                            state,
+                            slot,
+                            priority,
+                        });
                     }
+                    if var_bindings.is_empty() {
+                        self.bindings.remove(&var_id);
+                    } else {
+                        self.bindings.insert(var_id, var_bindings.clone());
+                    }
+                    self.binding_history
+                        .push((chunk.tick, var_id, var_bindings));
                 } else {
                     let _resolved = reader.bit().map_err(|e| format!("obs resolved: {e}"))?;
                 }

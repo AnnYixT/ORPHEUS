@@ -5,6 +5,8 @@
 mod adapters;
 #[path = "conformance/anchors.rs"]
 mod anchors;
+#[path = "conformance/batch1_runner.rs"]
+mod batch1_runner;
 #[path = "conformance/control.rs"]
 mod control;
 #[path = "conformance/h32_wire_runner.rs"]
@@ -1503,7 +1505,14 @@ fn h32_slot_button_mapping_covers_all_v2_slots() {
         .iter()
         .find(|f| f.wave == "HEROES_32")
         .expect("HEROES_32 wave");
-    assert_eq!(h32.cases.len(), 288);
+    let corpora = schema::load_all_corpora().expect("load corpora");
+    let expected: usize = corpora
+        .tier1
+        .heroes
+        .iter()
+        .map(|h| h.ability_probes.len() * 2)
+        .sum();
+    assert_eq!(h32.cases.len(), expected);
     for case in &h32.cases {
         let slot = case.slot.as_deref().expect("hero slot");
         assert!(
@@ -1527,4 +1536,35 @@ fn live_p5_full_32_heroes_prediction_scan() {
     let path = p5_full32_runner::run_live_p5_full_32_heroes_prediction_scan()
         .expect("live P5 full 32-hero prediction scan failed");
     eprintln!("[P5-32] Unified report written to {}", path.display());
+}
+
+#[test]
+fn batch0_decoded_projectile_release_detects_hidden_vs_world_position() {
+    let hidden = wire_client::DecodedProjectileRelease {
+        tick: 10,
+        entity: 1,
+        position: [0.0, -1000.0, 0.0],
+        explosion_frame: 4106,
+    };
+    assert!(hidden.is_hidden_position());
+    let world = wire_client::DecodedProjectileRelease {
+        tick: 10,
+        entity: 2,
+        position: [4.0, 1.5, -3.0],
+        explosion_frame: 4106,
+    };
+    assert!(!world.is_hidden_position());
+}
+
+#[test]
+fn batch0_s2_s3_open_select_var_constant_matches_controller() {
+    assert_eq!(s2_s3::OPEN_SELECT_VAR, 2438);
+}
+
+#[test]
+#[ignore = "requires fresh playtest orpheus.exe and 104319 runtime (Current Rust only, hidden window)"]
+fn live_batch1_p0_closed_loop() {
+    let path = batch1_runner::run_live_batch1_p0_closed_loop()
+        .expect("live Batch 1 closed-loop suite failed");
+    eprintln!("[Batch1] Report written to {}", path.display());
 }

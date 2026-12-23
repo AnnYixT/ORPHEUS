@@ -136,6 +136,7 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             StateKind::KinematicsControl { mode } => {
                 self.begin_kinematics_control(key, node, mode)?
             }
+            StateKind::YawSteer(_) => self.begin_yaw_steer(key, node)?,
             StateKind::CameraOrbit(_) => self.begin_camera_orbit(key, node)?,
             StateKind::PlacementCast { .. } => {
                 self.refresh_placement_cast(key, node)?;

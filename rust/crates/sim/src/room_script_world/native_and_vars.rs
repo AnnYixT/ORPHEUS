@@ -217,6 +217,40 @@ impl RoomScriptWorld<'_> {
         false
     }
 
+    pub(super) fn ecs_entity_ruleset(&self, entity: u32, id: u32) -> Option<Value> {
+        if entity == GAME_MODE_ENTITY {
+            return self
+                .world
+                .get::<super::components::RoomPublicationRules>(self.subject)
+                .and_then(|rules| rules.0.get(&id).cloned())
+                .or_else(|| {
+                    match self
+                        .world
+                        .get_resource::<super::components::AreaModeRules>()
+                    {
+                        Some(rules) => rules.0.get(&id).cloned(),
+                        None => self.graphs().mode_ruleset_value(self.mode(), 0, id),
+                    }
+                });
+        }
+        let hero = self
+            .spatial_frame()
+            .and_then(|frame| frame.actor_hero(entity))
+            .or_else(|| {
+                self.subject_comp()
+                    .filter(|sub| sub.entity == entity)
+                    .map(|sub| sub.hero)
+            })
+            .filter(|&hero| hero != 0)?;
+        crate::body_ruleset::get(
+            self.graphs(),
+            self.mode(),
+            hero,
+            crate::body_ruleset::ActorKind::Player,
+            id,
+        )
+    }
+
     pub(super) fn ecs_ruleset(&self, id: u32) -> Option<Value> {
         if let Some(value) = self
             .world
@@ -386,7 +420,13 @@ impl RoomScriptWorld<'_> {
         }
         if sub.owner != 0 {
             return match relation {
-                EntityRelation::CreatorBody if entity == sub.entity => Some(sub.owner),
+                EntityRelation::CreatorBody
+                | EntityRelation::ScriptReferenceEntity
+                | EntityRelation::ScriptOriginalSourceEntity
+                    if entity == sub.entity =>
+                {
+                    Some(sub.owner)
+                }
                 EntityRelation::OwningController if entity == sub.entity => Some(
                     self.world
                         .get::<super::components::AuthoredPetOwner>(self.subject)
@@ -397,6 +437,7 @@ impl RoomScriptWorld<'_> {
                 {
                     Some(sub.controller)
                 }
+                EntityRelation::AiControlEntity if entity == sub.owner => Some(sub.controller),
                 EntityRelation::PossessedBody | EntityRelation::ControllerBodyField
                     if entity == 0 =>
                 {
@@ -830,7 +871,7 @@ impl RoomScriptWorld<'_> {
             return self.npc_entity_component92(site, entity);
         }
         let subject = self.subject_comp()?;
-        if self.is_owner_site(site)
+        if (self.is_owner_site(site) || (subject.owner != 0 && site.entity == subject.entity))
             && entity == subject.controller
             && entity != subject.entity
             && crate::script_expr::valid_entity(entity)

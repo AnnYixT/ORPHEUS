@@ -675,14 +675,61 @@ impl RoomScriptWorld<'_> {
         if site.entity != sub.entity {
             return false;
         }
+        let frame = self.env().spatial_frame.clone();
+        if targets.is_empty() {
+            let removed = self
+                .tags_mods_mut()
+                .and_then(|t| t.active_auras.remove(&site));
+            if let (Some(frame), Some(outbox)) = (frame.as_deref(), self.requests_mut()) {
+                if let Some((prev, prev_effect, _)) = removed {
+                    for prev_target in prev {
+                        if crate::script_expr::valid_entity(prev_target) {
+                            let _ = outbox.script_requests.queue_detach_aura_status(
+                                frame,
+                                prev_target,
+                                site,
+                                prev_effect,
+                            );
+                        }
+                    }
+                }
+            }
+            return true;
+        }
+        let previously_latched = self
+            .tags_mods()
+            .and_then(|t| t.active_auras.get(&site))
+            .map(|(prev, _, _)| prev.clone())
+            .unwrap_or_default();
         let Some(tags) = self.tags_mods_mut() else {
             return false;
         };
-        if targets.is_empty() {
-            tags.active_auras.remove(&site);
-        } else {
-            tags.active_auras
-                .insert(site, (targets.to_vec(), effect, param));
+        tags.active_auras
+            .insert(site, (targets.to_vec(), effect, param));
+        if let (Some(frame), Some(outbox)) = (frame.as_deref(), self.requests_mut()) {
+            for &prev_target in &previously_latched {
+                if crate::script_expr::valid_entity(prev_target) && !targets.contains(&prev_target)
+                {
+                    let _ = outbox.script_requests.queue_detach_aura_status(
+                        frame,
+                        prev_target,
+                        site,
+                        effect,
+                    );
+                }
+            }
+            for &target in targets {
+                if crate::script_expr::valid_entity(target) && !previously_latched.contains(&target)
+                {
+                    let _ = outbox.script_requests.queue_attach_aura_status(
+                        frame,
+                        target,
+                        site,
+                        effect,
+                        parameters.clone(),
+                    );
+                }
+            }
         }
         true
     }
@@ -834,6 +881,9 @@ impl RoomScriptWorld<'_> {
             return Some(sub.filter_flags());
         }
         let frame: &RoomSpatialFrame = self.spatial_frame()?;
+        if let Some(flags) = frame.actor_filter_flags(entity) {
+            return Some(flags);
+        }
         let team = frame
             .candidates()
             .iter()

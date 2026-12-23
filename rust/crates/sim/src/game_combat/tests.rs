@@ -4023,6 +4023,7 @@ fn projectile_flights_keep_peer_generation_and_report_terminal_outcomes() {
             travelled,
             impact: false,
             point: None,
+            authoritative_explosion: false,
         }]
             if *observed == token && (*travelled - 0.04).abs() < 1e-12
     ));
@@ -6629,6 +6630,7 @@ fn pet_and_deployable_spatial_targets_expose_absent_instead_of_unavailable_scrip
             charge_ticks: 0,
             receiver: None,
             control_mover: None,
+            control_frame_offset: None,
             companion: None,
             relative_model_pose: None,
             spawn_model_pose: None,

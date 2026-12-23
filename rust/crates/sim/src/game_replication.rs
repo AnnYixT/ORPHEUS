@@ -278,6 +278,10 @@ pub trait OwnerBodyRuntime: Send + Sync {
         None
     }
 
+    fn yaw_steer(&self) -> Option<crate::script_init::YawSteerConfig> {
+        None
+    }
+
     fn pitch_lock(&self) -> Option<i32> {
         None
     }

@@ -1058,3 +1058,33 @@ fn tether_slow_speed_and_effect_pool_consumption() {
     assert!(flight.consume_effect_pool(35.0));
     assert!(flight.ended);
 }
+
+#[test]
+fn remote_sticky_mine_allows_zero_direct_and_parks_cleanly() {
+    let mut ballistics = helix();
+    ballistics.blast = None;
+    ballistics.direct = Some(HitDefinition {
+        amount: 0.0,
+        ..ballistics.direct.unwrap()
+    });
+    let mut flight =
+        ProjectileFlight::new(ballistics, [0.0, 2.0, 0.0], [0.0, 0.0, 1.0], Some(0)).unwrap();
+    assert!(flight.is_remote_sticky_mine());
+    assert!(!flight.is_parked());
+
+    let anchor = [1.5, 0.25, -3.0];
+    flight.park_at(anchor);
+    assert!(flight.is_parked());
+    assert_eq!(flight.position, anchor);
+    assert_eq!(flight.velocity, [0.0; 3]);
+
+    let mut damaging = helix();
+    damaging.blast = None;
+    damaging.direct = Some(HitDefinition {
+        amount: 25.0,
+        ..damaging.direct.unwrap()
+    });
+    let non_mine =
+        ProjectileFlight::new(damaging, [0.0, 2.0, 0.0], [0.0, 0.0, 1.0], Some(0)).unwrap();
+    assert!(!non_mine.is_remote_sticky_mine());
+}

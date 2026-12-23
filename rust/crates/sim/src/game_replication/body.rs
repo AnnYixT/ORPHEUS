@@ -229,6 +229,7 @@ impl BodyScript {
             }
         }
         mover.set_cinematic_aim(runtime.cinematic_aim());
+        mover.set_yaw_steer(runtime.yaw_steer());
         mover.set_pitch_lock(runtime.pitch_lock());
         mover.set_surface_target_mode(runtime.surface_target_mode());
         mover.set_authored_facing(runtime.authored_facing());

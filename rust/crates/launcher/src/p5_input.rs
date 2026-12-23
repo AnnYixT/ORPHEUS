@@ -13,6 +13,7 @@ pub const SC_SPACE: u16 = 0x39;
 pub const SC_LSHIFT: u16 = 0x2A;
 pub const SC_E: u16 = 0x12;
 pub const SC_Q: u16 = 0x10;
+pub const SC_H: u16 = 0x23;
 pub const SC_LCTRL: u16 = 0x1D;
 
 pub const VK_W: u16 = 0x57;
@@ -23,6 +24,7 @@ pub const VK_SPACE: u16 = 0x20;
 pub const VK_SHIFT: u16 = 0x10;
 pub const VK_E: u16 = 0x45;
 pub const VK_Q: u16 = 0x51;
+pub const VK_H: u16 = 0x48;
 pub const VK_CONTROL: u16 = 0x11;
 
 #[derive(Clone, Debug)]

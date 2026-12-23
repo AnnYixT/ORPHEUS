@@ -110,6 +110,16 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         node: &Node,
     ) -> Result<(), InitFault> {
         let id = key.instance;
+        // `STU_550D0C5C` exposes an event-driven per-target plug (`m_C41A9BE2: STU_E2DB5B06`);
+        // merely having a valid entity in `m_targets` must not immediately fire the plug.
+        if node.class == "STU_550D0C5C"
+            && field(&node.fields, "m_C41A9BE2")
+                .get("$")
+                .and_then(Json::as_str)
+                == Some("STU_E2DB5B06")
+        {
+            return Ok(());
+        }
         let targets_val = self
             .evaluate(id, node, field(&node.fields, "m_targets"), Some(key))
             .unwrap_or(Value::Null);
@@ -244,12 +254,18 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         // its children can outlive that entity, as a burn outlives its projectile.
         let source = field(&node.fields, "m_source");
         if node.class == "STU_85124386"
-            && script_expr::native_shape(source, "STU_111DA905", Some("m_81A364DE"))
+            && (script_expr::native_shape(source, "STU_111DA905", Some("m_81A364DE"))
+                || script_expr::native_shape(source, "STU_5718C1F7", Some("m_56B8547E")))
         {
+            let entity_field = if source.get("$").and_then(Json::as_str) == Some("STU_5718C1F7") {
+                "m_56B8547E"
+            } else {
+                "m_81A364DE"
+            };
             if let Some(Value::Entity(entity)) = self.creation_scalar(
                 id,
                 node,
-                field(source, "m_81A364DE"),
+                field(source, entity_field),
                 Value::Entity(site.entity),
             )? {
                 if let Some(output) = script_expr::lvalue(field(&node.fields, "m_B049E822"))
@@ -409,6 +425,32 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
     }
 
     #[inline(never)]
+    pub(in crate::script_init) fn begin_yaw_steer(
+        &mut self,
+        key: StateKey,
+        node: &Node,
+    ) -> Result<(), InitFault> {
+        let id = key.instance;
+        let read = |name: &str, host: &mut Self| {
+            host.evaluate(id, node, field(&node.fields, name), None)
+                .and_then(pool_number)
+                .filter(|v| v.is_finite() && *v >= 0.0)
+                .unwrap_or(0.0)
+        };
+        let cfg = crate::script_init::YawSteerConfig {
+            max_rate_deg: read("m_6716919E", self),
+            accel_deg: read("m_34A1CCB7", self),
+            decel_deg: read("m_717EAFE7", self),
+        };
+        if let Some(state) = self.state_mut(key) {
+            state.kind = StateKind::YawSteer(cfg);
+        }
+        if let Ok(Some(out_var)) = script_expr::lvalue(field(&node.fields, "m_9F17FE89")) {
+            let _ = self.write(source_key(id, out_var), Value::Float(0.0));
+        }
+        Ok(())
+    }
+
     pub(in crate::script_init) fn begin_kinematics_control(
         &mut self,
         key: StateKey,
@@ -464,12 +506,6 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             4 => {
                 // `STU_4773DA56`: Client-replicated pose/camera registration state during Charge /
                 // Rocket Punch dash. Its lifetime is owned by the graph's state group (`m_0B1AA8CA`).
-            }
-            5 => {
-                // `STU_C168636D`: Pinned target carry monitor (Charge / Rocket Punch)
-                let _ = self.evaluate(id, node, field(&node.fields, "m_6716919E"), None);
-                let _ = self.evaluate(id, node, field(&node.fields, "m_9F17FE89"), None);
-                self.register_tick(key, self.machine.now_ms);
             }
             6 => {
                 // `STU_54A1A6B6`: Wall-vault / double-jump impulse (Hanzo / Genji)
@@ -711,45 +747,6 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             }
             4 => {
                 // `STU_4773DA56`: Client-replicated dash camera/pose registration state.
-            }
-            5 => {
-                // Pinned target carry: pull pinned actor along in front of charging caster.
-                let pinned = ["m_target", "m_6716919E", "m_9F17FE89"]
-                    .into_iter()
-                    .find_map(|fname| {
-                        match self.evaluate(id, node, field(&node.fields, fname), None) {
-                            Some(Value::Entity(e))
-                                if script_expr::valid_entity(e) && e != site.entity =>
-                            {
-                                Some(e)
-                            }
-                            _ => None,
-                        }
-                    });
-                if let (Some(target), Some(caster_pos), Some(fwd)) = (
-                    pinned,
-                    self.world.position(site.entity),
-                    self.world
-                        .forward(site.entity)
-                        .or_else(|| self.world.authored_forward(site.entity)),
-                ) {
-                    if let Some(target_pos) = self.world.position(target) {
-                        let hlen = fwd[0].hypot(fwd[2]).max(1e-4);
-                        let pin_spot = [
-                            caster_pos[0] + fwd[0] / hlen * 1.35,
-                            caster_pos[1],
-                            caster_pos[2] + fwd[2] / hlen * 1.35,
-                        ];
-                        let pull = [
-                            (pin_spot[0] - target_pos[0]).clamp(-22.0, 22.0) * 8.0,
-                            (pin_spot[1] - target_pos[1]).clamp(-8.0, 8.0) * 4.0,
-                            (pin_spot[2] - target_pos[2]).clamp(-22.0, 22.0) * 8.0,
-                        ];
-                        let _ = self
-                            .world
-                            .queue_modify_health(site, target, 0.0, Some(pull));
-                    }
-                }
             }
             7 => {
                 // Sustained directional dash

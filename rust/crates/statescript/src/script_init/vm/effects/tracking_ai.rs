@@ -86,24 +86,26 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             };
             return self.publish_tracked_targets(key, node, targets);
         }
-        let candidates = if visible {
+        let candidates: Option<Vec<crate::script_init::TrackedTarget>> = if visible {
             self.world
                 .swept_tracked_targets(site, origin, offset, None, false, radius, true, filter)
-                .map(|samples| samples.into_iter().map(|s| s.entity).collect())
                 .or_else(|| {
                     self.world
                         .tracked_targets(site, origin, offset, radius, filter)
+                        .map(|ids| ids.into_iter().map(Into::into).collect())
                 })
         } else {
             self.world
                 .tracked_targets(site, origin, offset, radius, filter)
+                .map(|ids| ids.into_iter().map(Into::into).collect())
         };
         let Some(candidates) = candidates else {
             self.report(site, Issue::UnsupportedField("tracked target service"));
             return Ok(());
         };
         let mut targets = Vec::new();
-        for candidate in candidates {
+        for sample in candidates {
+            let candidate = sample.entity;
             self.spend("tracked target condition")?;
             if !script_expr::valid_entity(candidate) {
                 self.report(site, Issue::UnsupportedField("tracked target identity"));
@@ -124,10 +126,10 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                 truthy(&value)
             };
             if accepted {
-                targets.push(candidate);
+                targets.push(sample);
             }
         }
-        self.publish_tracked_targets(key, node, targets)
+        self.publish_tracked_samples(key, node, targets)
     }
 
     pub(in crate::script_init) fn publish_tracked_targets(

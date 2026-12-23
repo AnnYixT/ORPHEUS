@@ -3177,6 +3177,7 @@ fn room_flight_outcomes_release_only_the_current_owner_alias() {
                 travelled: 34.25 * TICK_PERIOD.as_secs_f64(),
                 impact: true,
                 point: None,
+                authoritative_explosion: false,
             }
         } else {
             FlightOutcome::Failed(token)

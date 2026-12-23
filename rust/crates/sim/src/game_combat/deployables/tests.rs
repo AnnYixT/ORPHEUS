@@ -2060,6 +2060,7 @@ fn deployable_heal_restores_vitals_and_emits_health_update() {
             receiver: None,
             native_projectile_token: None,
             projectile_controller_stopped: false,
+            retain_while_remote_active: false,
             projectile_velocity: [0.0; 3],
             pull: None,
             fuse: None,
@@ -2614,4 +2615,216 @@ fn temporary_control_lagging_command_frame_does_not_fail_with_frame_order() {
         )
         .expect("lagging command.frame must not evict peer");
     assert!(stepped);
+}
+
+#[test]
+fn temporary_control_advances_monotonic_clock_and_clamps_spawn_floor() {
+    let mut room = RoomSimulation::new(Vec::new()).unwrap();
+    let owner_id = crate::game_replication::BodyId {
+        entity: 0xa000_0202,
+        generation: 1,
+    };
+    let pet_wire = next_pet_wire_id();
+    let bundle = serde_json::json!({
+        "version": 1,
+        "missing": [],
+        "bodies": {},
+        "entities": {
+            "0x040000000000039C": {
+                "name": "RIP-Tire",
+                "weapons": [],
+                "components": ["STUHealthComponent", "STUPetComponent", "STUStatescriptComponent"],
+                "graphs": [{ "m_75408640": 1 }]
+            }
+        },
+        "graphs": [{
+            "index": 1,
+            "items": 1,
+            "states": [0],
+            "entries": [],
+            "remote": [],
+            "sync_vars": [],
+            "containers": {},
+            "unknown_nodes": [],
+            "fields": {},
+            "header": {
+                "m_nodesBitCount": 1,
+                "m_statesBitCount": 1,
+                "m_remoteSyncNodesBitCount": 0,
+                "m_syncVarsBitCount": 0
+            },
+            "nodes": [{
+                "pos": 0, "uid": 1, "rid": 1, "remote": -1,
+                "class": "STUStatescriptState", "state": 0,
+                "server_only": false, "client_only": false,
+                "fields": { "m_2BBEEAB8": 1, "m_beginPlug": { "$": "STUStatescriptInputPlug", "links": [] } }
+            }]
+        }]
+    });
+    let graphs = std::sync::Arc::new(
+        crate::script_graph::GraphStore::from_json(&serde_json::to_vec(&bundle).unwrap()).unwrap(),
+    );
+    let codecs = std::sync::Arc::new(
+        crate::script_codecs::CodecTable::from_json(r#"{"classes":{}}"#).unwrap(),
+    );
+    room.enable_stock_bot_scripts(graphs, codecs, 1);
+    room.spawn_room_pet(
+        owner_id.entity,
+        0,
+        pet_wire,
+        0x0400_0000_0000_039C,
+        None,
+        [0.0, -0.4, 0.0],
+        0,
+        Some(100.0),
+        None,
+        50,
+    );
+    room.advance_deployables(50);
+    let floor_rays = crate::collision_index::TriangleIndex::new([
+        crate::collision_index::SceneTriangle {
+            vertices: [[-10.0, 0.0, -10.0], [-10.0, 0.0, 10.0], [10.0, 0.0, -10.0]],
+            mask: 256,
+            surface: 0,
+        },
+        crate::collision_index::SceneTriangle {
+            vertices: [[-10.0, 0.0, 10.0], [10.0, 0.0, 10.0], [10.0, 0.0, -10.0]],
+            mask: 256,
+            surface: 0,
+        },
+    ])
+    .unwrap();
+    let clamped =
+        room.temporary_control_spawn_position(pet_wire, [0.0, -0.4, 0.0], Some(&floor_rays));
+    assert!(
+        clamped[1] >= 0.0,
+        "unconditional floor clamp must raise pet spawn to floor y=0.0, got {clamped:?}"
+    );
+    let owner_mover = crate::mover::Mover::new(
+        crate::mover_settings::MoverSettings::default(),
+        std::sync::Arc::new(crate::contact_world::ContactWorld::new(Vec::new()).unwrap()),
+        [0.0, 0.0, 0.0],
+        0,
+        0x18,
+    )
+    .unwrap();
+    let _owner_handle = room
+        .spawn_player_body(crate::game_combat::PlayerBodyState::new(
+            owner_id,
+            owner_id.entity,
+            0,
+            0,
+            1,
+            owner_mover,
+            None,
+            100,
+            None,
+        ))
+        .unwrap();
+    let mover = crate::mover::Mover::new(
+        crate::mover_settings::MoverSettings::default(),
+        std::sync::Arc::new(crate::contact_world::ContactWorld::new(Vec::new()).unwrap()),
+        clamped,
+        0,
+        0x18,
+    )
+    .unwrap();
+    assert!(room.start_temporary_control(owner_id, pet_wire, mover));
+    let before_ms = room
+        .world
+        .get::<RoomPet>(room.actors_index().pet_entities[&pet_wire])
+        .unwrap()
+        .component
+        .as_ref()
+        .unwrap()
+        .now_ms();
+    for frame in 10..15u32 {
+        let stepped = room
+            .advance_temporary_control(
+                owner_id,
+                pet_wire,
+                crate::commands::Command {
+                    frame,
+                    ..Default::default()
+                },
+                &floor_rays,
+                0.016,
+                16,
+                &[],
+            )
+            .unwrap();
+        assert!(stepped);
+    }
+    let after_ms = room
+        .world
+        .get::<RoomPet>(room.actors_index().pet_entities[&pet_wire])
+        .unwrap()
+        .component
+        .as_ref()
+        .unwrap()
+        .now_ms();
+    assert!(
+        after_ms >= before_ms + 64,
+        "monotonic control_frame_offset must advance VM clock: before={before_ms}, after={after_ms}"
+    );
+}
+
+#[test]
+fn retain_while_remote_active_keeps_stopped_deployable_until_death_or_ttl() {
+    let mut room = RoomSimulation::new(Vec::new()).unwrap();
+    let ecs_entity = room.world.spawn_empty().id();
+    let mut dep = RoomDeployable {
+        owner: 0xa000_0101,
+        ecs_entity,
+        team: 0,
+        definition: 0x0400_0000_0000_0f9b,
+        position: [0.0; 3],
+        yaw: 0,
+        vitals: Some(crate::vitals::Vitals::new(50.0, 0.0, 0.0)),
+        create_components: (true, true),
+        pet_owner: None,
+        with_create_movement: false,
+        proximity: None,
+        spawned_tick: 10,
+        max_ticks: 100,
+        armed_effects: None,
+        observer_baseline: None,
+        receiver: None,
+        native_projectile_token: None,
+        projectile_controller_stopped: true,
+        retain_while_remote_active: false,
+        projectile_velocity: [0.0; 3],
+        pull: None,
+        fuse: None,
+        script_motion: motion::ScriptMotion::default(),
+        component: None,
+        retirement_requested: false,
+    };
+    assert!(
+        !dep.is_expired(20),
+        "deployable without component stays alive until max_ticks or death"
+    );
+    dep.retain_while_remote_active = true;
+    assert!(
+        !dep.is_expired(20),
+        "retained remote-active mine must survive while idle and alive"
+    );
+    assert!(
+        dep.is_expired(110),
+        "retained remote-active mine must still expire past max_ticks"
+    );
+    let mut vitals = dep.vitals.take().unwrap();
+    let _ = vitals.damage(
+        100.0,
+        crate::vitals::Death {
+            time: 0.0,
+            frame: 21,
+            killer: 0xa000_0202,
+        },
+    );
+    dep.vitals = Some(vitals);
+    assert!(
+        dep.is_expired(21),
+        "retained remote-active mine must expire once vitals report death"
+    );
 }

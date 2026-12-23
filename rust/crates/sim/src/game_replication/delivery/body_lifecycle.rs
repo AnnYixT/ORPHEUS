@@ -904,6 +904,16 @@ impl WorldDelivery {
                     active_temp_target != Some(update.entity)
                         && self.tracks_current_bot(update.entity)
                         && self.created.contains(&update.entity)
+                })
+                .map(|mut update| {
+                    if let Some(movement) = update.movement.as_mut() {
+                        if let Some(frame) = movement.frame {
+                            if frame > tick {
+                                movement.frame = Some(tick);
+                            }
+                        }
+                    }
+                    update
                 }),
         );
         Ok(updates)

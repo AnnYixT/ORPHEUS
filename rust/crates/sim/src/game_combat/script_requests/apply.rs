@@ -571,12 +571,17 @@ impl RoomSimulation {
                 effect,
                 parameters,
             } => {
+                let emitter = if crate::script_expr::valid_entity(site.entity) {
+                    site.entity
+                } else {
+                    source.wire
+                };
                 let immediate = self.attach_aura_status_with_parameters(
                     source.wire,
                     site,
                     request.wire,
                     effect,
-                    source.wire,
+                    emitter,
                     &parameters,
                 );
                 for follow_up in immediate {

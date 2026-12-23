@@ -99,9 +99,8 @@ impl WorldDelivery {
             else {
                 return Ok(());
             };
-            let position = scene
-                .simulation()
-                .temporary_control_spawn_position(lease.target, position);
+            let (sim, rays) = scene.simulation_and_rays();
+            let position = sim.temporary_control_spawn_position(lease.target, position, Some(rays));
             let mover = scene.player_spawn_mover_at(definition, team, position, yaw)?;
             if scene
                 .simulation_mut()

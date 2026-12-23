@@ -260,6 +260,7 @@ pub enum StateKind {
     KinematicsControl {
         mode: u8,
     },
+    YawSteer(YawSteerConfig),
     CameraOrbit(CameraOrbitSettings),
     PlacementCast {
         valid: bool,
@@ -290,6 +291,13 @@ pub(super) struct BufferedPress {
     pub(super) time_ms: u64,
     pub(super) activation: u16,
     pub(super) button: u8,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct YawSteerConfig {
+    pub max_rate_deg: f64,
+    pub accel_deg: f64,
+    pub decel_deg: f64,
 }
 
 /// A fixed world anchor and the cable length owned by the active graph state.
@@ -434,6 +442,16 @@ impl State {
 
     pub fn tether(&self) -> Option<TetherConstraint> {
         self.grapple.as_deref().copied().filter(|_| self.active)
+    }
+
+    pub fn yaw_steer(&self) -> Option<YawSteerConfig> {
+        if !self.active {
+            return None;
+        }
+        match self.kind {
+            StateKind::YawSteer(cfg) => Some(cfg),
+            _ => None,
+        }
     }
 
     pub fn move_request(&self) -> Option<([f64; 3], f64)> {

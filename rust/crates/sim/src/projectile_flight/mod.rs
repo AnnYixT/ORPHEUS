@@ -399,6 +399,7 @@ pub struct ProjectileFlight {
     post_bounce_fuse: Option<f64>,
     sticky_delay: Option<f64>,
     stuck: Option<StuckState>,
+    parked: bool,
     direct_effect: Option<u64>,
     blast_effect: Option<u64>,
     piercing: bool,
@@ -519,9 +520,19 @@ impl ProjectileFlight {
     }
 
     pub(crate) fn is_remote_sticky_mine(&self) -> bool {
-        self.ballistics.blast.is_none()
-            && self.sticky_delay.is_none()
-            && self.ballistics.direct.is_none()
+        self.sticky_delay.is_none()
+            && self.ballistics.blast.is_none()
+            && !self.ballistics.direct.is_some_and(|hit| hit.amount > 0.0)
+    }
+
+    pub(crate) fn is_parked(&self) -> bool {
+        self.parked
+    }
+
+    pub(crate) fn park_at(&mut self, point: Vec3) {
+        self.position = point;
+        self.velocity = [0.0; 3];
+        self.parked = true;
     }
 
     pub(crate) fn barrier_impact_damage(&self) -> f64 {
@@ -697,6 +708,7 @@ impl ProjectileFlight {
             post_bounce_fuse: None,
             sticky_delay: None,
             stuck: None,
+            parked: false,
             direct_effect: None,
             blast_effect: None,
             piercing: false,

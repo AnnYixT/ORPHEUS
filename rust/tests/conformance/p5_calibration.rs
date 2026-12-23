@@ -829,6 +829,60 @@ pub(crate) fn read_first_player_actor_full(
     None
 }
 
+pub(crate) fn read_room_pets(debug_addr: SocketAddrV4) -> Vec<serde_json::Value> {
+    LockstepClient::get_rust_state(debug_addr)
+        .ok()
+        .and_then(|s| s["rooms"].as_array().cloned())
+        .into_iter()
+        .flatten()
+        .flat_map(|r| r["pets"].as_array().cloned().unwrap_or_default())
+        .collect()
+}
+
+pub(crate) fn read_room_barriers(debug_addr: SocketAddrV4) -> Vec<serde_json::Value> {
+    LockstepClient::get_rust_state(debug_addr)
+        .ok()
+        .and_then(|s| s["rooms"].as_array().cloned())
+        .into_iter()
+        .flatten()
+        .flat_map(|r| r["barriers"].as_array().cloned().unwrap_or_default())
+        .collect()
+}
+
+pub(crate) fn read_room_explosions(debug_addr: SocketAddrV4) -> Vec<serde_json::Value> {
+    LockstepClient::get_rust_state(debug_addr)
+        .ok()
+        .and_then(|s| s["rooms"].as_array().cloned())
+        .into_iter()
+        .flatten()
+        .flat_map(|r| {
+            r["recent_explosions"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+        })
+        .collect()
+}
+
+pub(crate) fn scan_entity_position_candidates(
+    sampler: &ReadOnlyProcessSampler,
+    pos: [f32; 3],
+    tol: f32,
+) -> Result<Vec<u64>, String> {
+    sampler
+        .scan_vec3_candidates(pos, tol, 16384)
+        .map_err(|e| format!("scan_entity_position_candidates: {e}"))
+}
+
+pub(crate) fn filter_entity_candidates(
+    sampler: &ReadOnlyProcessSampler,
+    cands: &[u64],
+    expected_pos: [f32; 3],
+    tol: f32,
+) -> Vec<u64> {
+    sampler.filter_vec3_candidates(cands, expected_pos, tol)
+}
+
 pub(crate) fn dist_xz(a: [f32; 3], b: [f32; 3]) -> f32 {
     (a[0] - b[0]).hypot(a[2] - b[2])
 }

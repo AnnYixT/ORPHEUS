@@ -611,11 +611,13 @@ pub fn run_live_h32_three_way_all_slots() -> Result<PathBuf, String> {
 fn render_h32_report(suite: &H32ThreeWaySuite, heroes: &[HeroSpec]) -> String {
     let mut md = format!(
         "# ORPHEUS 104319 Conformance V2 - Full 32-Hero x All-Slots 3-Way Wire Report\n\n\
-         - Total `HEROES_32` V2 Cases: `{}` (144 Positive + 144 Counter-Proof)\n\n\
+         - Total `HEROES_32` V2 Cases: `{}` ({} Positive + {} Counter-Proof)\n\n\
          ## 1. Per-Server Summary\n\n\
          | Server | Startup | HP Match | Zero-Voice Heroes | Dead Slots (`chunks=0`) | Bot Vantage Hits (>0) |\n\
          | --- | --- | --- | --- | --- | --- |\n",
-        suite.total_v2_cases
+        suite.total_v2_cases,
+        suite.total_v2_cases / 2,
+        suite.total_v2_cases / 2
     );
     for s in &suite.servers {
         let hp_ok = s.heroes.iter().filter(|h| h.hp_ok).count();

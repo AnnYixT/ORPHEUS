@@ -4804,6 +4804,81 @@
       ]
     },
     {
+      "id": "H32-JUNKRAT-SECONDARY-POS",
+      "family": "hero_slot_secondary",
+      "hero": "0x02E0000000000065",
+      "hero_name": "Junkrat / 狂鼠",
+      "slot": "secondary",
+      "polarity": "positive",
+      "layer": "L3_COMBAT_STATE",
+      "depends_on": [
+        "W1-SPAWN-PR-01"
+      ],
+      "setup": [
+        "1P_SOLO",
+        "2P_DUAL"
+      ],
+      "terrain": null,
+      "tape": {
+        "hero_guid": "0x02E0000000000065",
+        "kind": "remote_detonate",
+        "label": "Concussion Mine Detonate",
+        "mode": "positive_valid_target",
+        "slot": "secondary"
+      },
+      "observes": [
+        "cap.move_pose",
+        "cap.hit_25001",
+        "cap.damage_25000",
+        "cap.script_chunk_count"
+      ],
+      "assertions": [
+        {
+          "id": "A-H32-JUNKRAT-SECONDARY-POS",
+          "oracle": "O1",
+          "basis": "104319 StateScript slot 'secondary' (Concussion Mine Detonate) for Junkrat / 狂鼠 (0x02E0000000000065) + 3-way parity",
+          "check": "valid cast of Concussion Mine Detonate (secondary) emits expected StateScript chunk and wire effect without crash"
+        }
+      ]
+    },
+    {
+      "id": "H32-JUNKRAT-SECONDARY-NEG",
+      "family": "hero_slot_secondary",
+      "hero": "0x02E0000000000065",
+      "hero_name": "Junkrat / 狂鼠",
+      "slot": "secondary",
+      "polarity": "counter_proof",
+      "layer": "L3_COMBAT_STATE",
+      "depends_on": [
+        "H32-JUNKRAT-SECONDARY-POS"
+      ],
+      "setup": [
+        "1P_SOLO"
+      ],
+      "terrain": null,
+      "tape": {
+        "hero_guid": "0x02E0000000000065",
+        "kind": "remote_detonate",
+        "label": "Concussion Mine Detonate",
+        "mode": "counter_proof_cooldown_or_miss",
+        "slot": "secondary"
+      },
+      "observes": [
+        "cap.move_pose",
+        "cap.hit_25001",
+        "cap.damage_25000",
+        "cap.script_chunk_count"
+      ],
+      "assertions": [
+        {
+          "id": "A-H32-JUNKRAT-SECONDARY-NEG",
+          "oracle": "O6",
+          "basis": "Negative counter-proof boundary for Junkrat / 狂鼠 (0x02E0000000000065) slot 'secondary': cooldown/miss/invalid target must not trigger positive effect",
+          "check": "recasting Concussion Mine Detonate during cooldown or aiming off-target produces zero false positive hit/heal/spawn"
+        }
+      ]
+    },
+    {
       "id": "H32-JUNKRAT-ABILITY1-POS",
       "family": "hero_slot_ability1",
       "hero": "0x02E0000000000065",

@@ -432,6 +432,15 @@ pub fn owner_full(
     instances: &[Instance],
     variables: &Variables,
 ) -> Result<BitWriter, WireError> {
+    bound_owner_full(command_frame, instances, variables, &Bindings::new())
+}
+
+pub fn bound_owner_full(
+    command_frame: u32,
+    instances: &[Instance],
+    variables: &Variables,
+    bindings: &Bindings,
+) -> Result<BitWriter, WireError> {
     if command_frame == 0 {
         return Err(WireError::ZeroCommandFrame);
     }
@@ -439,16 +448,29 @@ pub fn owner_full(
         Some(command_frame),
         instances,
         variables,
+        bindings,
         ValueEncoding::Explicit,
     )
 }
 
 pub fn remote_full(instances: &[Instance], variables: &Variables) -> Result<BitWriter, WireError> {
-    full_frame(None, instances, variables, ValueEncoding::Compact)
+    full_frame(
+        None,
+        instances,
+        variables,
+        &Bindings::new(),
+        ValueEncoding::Compact,
+    )
 }
 
 pub fn variables_frame(variables: &Variables) -> Result<BitWriter, WireError> {
-    full_frame(None, &[], variables, ValueEncoding::Explicit)
+    full_frame(
+        None,
+        &[],
+        variables,
+        &Bindings::new(),
+        ValueEncoding::Explicit,
+    )
 }
 
 pub struct InstanceVariableDelta<'a> {
@@ -463,6 +485,15 @@ pub struct InstanceVariableDelta<'a> {
 pub fn owner_variable_delta(
     command_frame: u32,
     entity: &Variables,
+    instance: Option<InstanceVariableDelta<'_>>,
+) -> Result<BitWriter, WireError> {
+    owner_variable_delta_with_bindings(command_frame, entity, &Bindings::new(), instance)
+}
+
+pub fn owner_variable_delta_with_bindings(
+    command_frame: u32,
+    entity: &Variables,
+    bindings: &Bindings,
     instance: Option<InstanceVariableDelta<'_>>,
 ) -> Result<BitWriter, WireError> {
     if command_frame == 0 {
@@ -481,7 +512,7 @@ pub fn owner_variable_delta(
         body.bits(0, 2)?; // Existing instance with no descriptor.
     }
     body.w_u16(0);
-    variable_list(&mut body, entity, ValueEncoding::Compact)?;
+    bound_variable_list(&mut body, entity, ValueEncoding::Compact, 0, bindings)?;
     if let Some(instance) = instance {
         let selected = instance.sync.map(|(slot, _)| slot);
         if instance.sync_slots > 8 {
@@ -533,6 +564,26 @@ pub fn owner_state_delta(
     state_slots: usize,
     states: &BTreeMap<usize, Option<BitWriter>>,
 ) -> Result<BitWriter, WireError> {
+    owner_state_delta_with_variables(
+        command_frame,
+        id,
+        sync_slots,
+        state_slots,
+        &Variables::new(),
+        &Bindings::new(),
+        states,
+    )
+}
+
+pub fn owner_state_delta_with_variables(
+    command_frame: u32,
+    id: u16,
+    sync_slots: usize,
+    state_slots: usize,
+    entity: &Variables,
+    bindings: &Bindings,
+    states: &BTreeMap<usize, Option<BitWriter>>,
+) -> Result<BitWriter, WireError> {
     if command_frame == 0 {
         return Err(WireError::ZeroCommandFrame);
     }
@@ -547,7 +598,7 @@ pub fn owner_state_delta(
     body.w_u16(id);
     body.bits(0, 2)?; // Existing instance with no descriptor.
     body.w_u16(0);
-    variable_list(&mut body, &Variables::new(), ValueEncoding::Compact)?;
+    bound_variable_list(&mut body, entity, ValueEncoding::Compact, 0, bindings)?;
     // No synchronized variable changes.
     if sync_slots > 8 {
         for _ in 0..sync_slots.div_ceil(8) {
@@ -602,6 +653,7 @@ fn full_frame(
     command_frame: Option<u32>,
     instances: &[Instance],
     variables: &Variables,
+    bindings: &Bindings,
     encoding: ValueEncoding,
 ) -> Result<BitWriter, WireError> {
     let owner = command_frame.is_some();
@@ -624,7 +676,11 @@ fn full_frame(
         write_descriptor(&mut out, instance.layout.graph, instance.parent)?;
     }
     out.w_u16(0);
-    variable_list(&mut out, variables, encoding)?;
+    if owner {
+        bound_variable_list(&mut out, variables, encoding, 0, bindings)?;
+    } else {
+        variable_list(&mut out, variables, encoding)?;
+    }
     for instance in ordered {
         let states = if owner {
             instance.layout.owner_slots

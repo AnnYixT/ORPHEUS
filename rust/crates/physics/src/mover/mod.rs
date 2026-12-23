@@ -54,6 +54,9 @@ pub struct Mover {
     landing_recovery: Option<GroundHit>,
     modifiers: ModifierTimeline,
     cinematic_aim: Option<[i32; 2]>,
+    yaw_steer: Option<orpheus_statescript::script_init::YawSteerConfig>,
+    yaw_steer_rate_deg: f64,
+    cinematic_yaw_offset_deg: f64,
     pitch_lock: Option<i32>,
     pub(super) yaw_lock: Option<i32>,
     surface_target_mode: Option<orpheus_statescript::script_init::SurfaceTargetMode>,
@@ -115,6 +118,9 @@ impl Mover {
             landing_recovery: None,
             modifiers: ModifierTimeline::default(),
             cinematic_aim: None,
+            yaw_steer: None,
+            yaw_steer_rate_deg: 0.0,
+            cinematic_yaw_offset_deg: 0.0,
             pitch_lock: None,
             yaw_lock: None,
             surface_target_mode: None,
@@ -335,7 +341,21 @@ impl Mover {
     }
 
     pub fn set_cinematic_aim(&mut self, aim: Option<[i32; 2]>) {
+        if aim.is_none() {
+            self.cinematic_yaw_offset_deg = 0.0;
+            self.yaw_steer_rate_deg = 0.0;
+        }
         self.cinematic_aim = aim;
+    }
+
+    pub fn set_yaw_steer(
+        &mut self,
+        steer: Option<orpheus_statescript::script_init::YawSteerConfig>,
+    ) {
+        if steer.is_none() {
+            self.yaw_steer_rate_deg = 0.0;
+        }
+        self.yaw_steer = steer;
     }
 
     pub fn set_pitch_lock(&mut self, pitch: Option<i32>) {
@@ -648,6 +668,11 @@ impl Mover {
         let mut stepped = 0;
         let mut last_stepped = None;
         for mut command in pending.by_ref().take(limit) {
+            let raw_right = if self.player_dead || self.player_stunned {
+                0.0
+            } else {
+                f64::from(command.right.max(-127)) / 127.0
+            };
             let corrected_input = self.player_stunned
                 && (command.right != 0
                     || command.forward != 0
@@ -663,7 +688,27 @@ impl Mover {
                 };
             }
             last_stepped = Some(command);
-            if let Some(aim) = self.cinematic_aim.or(self.authored_facing) {
+            if let Some(aim) = self.cinematic_aim {
+                if let Some(steer) = self.yaw_steer {
+                    let target_rate = -raw_right * steer.max_rate_deg.max(0.0);
+                    let max_step = if target_rate.abs() < 1e-4 {
+                        steer.decel_deg.max(0.0) * dt
+                    } else if target_rate.signum() != self.yaw_steer_rate_deg.signum()
+                        && self.yaw_steer_rate_deg.abs() > 1e-4
+                    {
+                        steer.decel_deg.max(steer.accel_deg).max(0.0) * dt
+                    } else {
+                        steer.accel_deg.max(0.0) * dt
+                    };
+                    let delta = (target_rate - self.yaw_steer_rate_deg).clamp(-max_step, max_step);
+                    self.yaw_steer_rate_deg += delta;
+                    self.cinematic_yaw_offset_deg += self.yaw_steer_rate_deg * dt;
+                }
+                let offset_units =
+                    (self.cinematic_yaw_offset_deg * (65_536.0 / 360.0)).round() as i32;
+                command.yaw = aim[0].wrapping_add(offset_units) as i16 as i32;
+                command.pitch = aim[1];
+            } else if let Some(aim) = self.authored_facing {
                 [command.yaw, command.pitch] = aim;
             } else {
                 if let Some(pitch) = self.pitch_lock {

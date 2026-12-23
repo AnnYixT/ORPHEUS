@@ -1023,7 +1023,11 @@ fn classify_generic_player_state(node: &Node) -> Option<StateKind> {
         "STU_C1BA7545" => StateKind::KinematicsControl { mode: 1 },
         "STU_FBFF5DE7" => StateKind::KinematicsControl { mode: 3 },
         "STU_4773DA56" => StateKind::KinematicsControl { mode: 4 },
-        "STU_C168636D" => StateKind::KinematicsControl { mode: 5 },
+        "STU_C168636D" => StateKind::YawSteer(crate::script_init::YawSteerConfig {
+            max_rate_deg: 0.0,
+            accel_deg: 0.0,
+            decel_deg: 0.0,
+        }),
         // native 104319 910050/803BD0 updates a model pose record without a physical impulse.
         "STU_54A1A6B6" => StateKind::Plain,
         "STU_EF4C12FB" => StateKind::KinematicsControl { mode: 7 },

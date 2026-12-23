@@ -99,6 +99,7 @@ impl RoomSimulation {
                         travelled,
                         impact: false,
                         point: None,
+                        authoritative_explosion: false,
                     });
                     self.complete_observed_projectile(entity, context.tick, false, None);
                     if let Some(server_wire) = self
@@ -116,7 +117,11 @@ impl RoomSimulation {
                 if self.deployable(wire).is_some_and(|dep| {
                     dep.projectile_controller_stopped
                         || dep.pull.as_ref().is_some_and(|pull| pull.requested)
-                }) {
+                }) || self
+                    .world
+                    .get::<AdmittedFlight>(entity)
+                    .is_some_and(|active| active.flight.is_parked())
+                {
                     // Keep the native alias alive while its stopped controller runs
                     // the authored post-flight effects and cleanup.
                     continue;
@@ -397,6 +402,7 @@ impl RoomSimulation {
                         travelled: end.travelled,
                         impact: false,
                         point: None,
+                        authoritative_explosion: false,
                     });
                     continue;
                 }
@@ -545,6 +551,7 @@ impl RoomSimulation {
                             travelled: end.travelled,
                             impact: false,
                             point: None,
+                            authoritative_explosion: false,
                         });
                         self.complete_observed_projectile(
                             entity,
@@ -609,6 +616,25 @@ impl RoomSimulation {
                         end.expired,
                         context.tick,
                     );
+                    // Persistent remote-detonated sticky mines (e.g. Concussion Mine)
+                    // freeze on world impact without firing 0x59D; keep the flight
+                    // retained without applying landing blast/explosion/impacts until
+                    // remote detonation retires it.
+                    if !authored_continuation
+                        && end.impact
+                        && !end.expired
+                        && self
+                            .world
+                            .get::<AdmittedFlight>(entity)
+                            .and_then(|active| active.flight.script_entity)
+                            .and_then(|wire| self.deployable(wire))
+                            .is_some_and(|dep| dep.retain_while_remote_active)
+                    {
+                        if let Some(mut active) = self.world.get_mut::<AdmittedFlight>(entity) {
+                            active.flight.park_at(end.point);
+                        }
+                        continue;
+                    }
                     if let Some((definition, flight_token, profile)) =
                         self.world.get::<AdmittedFlight>(entity).and_then(|active| {
                             let d = active.flight.definition()?;
@@ -701,6 +727,13 @@ impl RoomSimulation {
                         }
                         if end.impact && blast_radius > 0.0 {
                             queries.break_in_sphere(end.point, blast_radius);
+                            #[cfg(any(test, feature = "inspector", feature = "test-support"))]
+                            self.record_debug_explosion(
+                                context.tick,
+                                owner.entity,
+                                end.point,
+                                blast_radius,
+                            );
                         }
                         if end.impact {
                             self.services_mut().interactive_props.hit_props_in_sphere(
@@ -990,11 +1023,16 @@ impl RoomSimulation {
                     {
                         continue;
                     }
+                    let has_rebounded = self
+                        .world
+                        .get::<AdmittedFlight>(entity)
+                        .is_some_and(|active| active.flight.has_rebounded());
                     outcomes.push(FlightOutcome::Ended {
                         token,
                         travelled: end.travelled,
                         impact: end.impact,
                         point: end.impact.then_some(end.point),
+                        authoritative_explosion: end.impact && (end.expired || has_rebounded),
                     });
                 }
                 // A query exceeding the bounded ray budget cancels only this

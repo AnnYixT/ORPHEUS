@@ -129,6 +129,10 @@ impl RoomSpatialFrame {
         .then(Vec::new)
     }
 
+    pub(crate) fn has_script_target(&self, entity: u32) -> bool {
+        self.script_targets.contains_key(&entity)
+    }
+
     pub(crate) fn actor_pose(&self, entity: u32) -> Option<(Vec3, [i32; 2])> {
         let target = self.script_targets.get(&entity)?;
         Some((target.position, target.angles))

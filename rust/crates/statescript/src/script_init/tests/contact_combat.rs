@@ -975,3 +975,72 @@ fn discrete_one_shot_modify_health_and_continuous_track_targets_finish_cleanly()
         "unscoped discrete ModifyHealth must finish cleanly after applying damage"
     );
 }
+
+#[test]
+fn stu_550d0c5c_event_plug_does_not_fire_on_valid_targets() {
+    let g = graph(
+        0x5504,
+        vec![
+            node(
+                0,
+                "STU_550D0C5C",
+                Some(0),
+                json!({
+                    "m_targets": [TARGET],
+                    "m_C41A9BE2": {
+                        "$": "STU_E2DB5B06",
+                        "links": [[1, "m_inPlug"]],
+                    }
+                }),
+            ),
+            node(
+                1,
+                "STUStatescriptActionSetVar",
+                None,
+                json!({
+                    "m_out_Var": var(59, false),
+                    "m_value": 1,
+                }),
+            ),
+        ],
+        json!([0]),
+        json!([]),
+    );
+    struct EmptyWorld;
+    impl World for EmptyWorld {
+        fn entity_variable(&mut self, _entity: u32, _id: u32) -> Option<Value> {
+            None
+        }
+        fn position(&mut self, _entity: u32) -> Option<[f64; 3]> {
+            None
+        }
+    }
+    let mut world = EmptyWorld;
+    let mut component = Component::start(
+        Arc::new(store(vec![g])),
+        OWNER,
+        Variables::new(),
+        vec![Root::listener(1, 0x5504, None)],
+        1,
+        &mut world,
+        MAX_INIT_WORK,
+    )
+    .unwrap();
+    component
+        .run(&mut world, |vm| {
+            vm.begin(
+                StateKey {
+                    instance: 1,
+                    raw: 0,
+                },
+                0,
+            )
+        })
+        .unwrap();
+    component.advance_frame(2, &mut world).unwrap();
+    let snap = component.snapshot().unwrap();
+    assert!(
+        !snap.instances[&1].variables.contains_key(&59),
+        "STU_550D0C5C with m_C41A9BE2: STU_E2DB5B06 must not fire solely on valid m_targets"
+    );
+}

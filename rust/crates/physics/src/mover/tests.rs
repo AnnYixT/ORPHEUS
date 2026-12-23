@@ -3691,3 +3691,221 @@ fn g1_soft_actor_near_92_degree_wall_bot_corner_yields_for_r07_capsule() {
         mover.pose().position
     );
 }
+
+#[test]
+fn yaw_steer_applies_ad_steering_under_cinematic_aim_and_preserves_offset() {
+    use crate::{
+        collision_cache::{Mesh, Triangle},
+        collision_index::SceneTriangle,
+        contact_mesh::ContactMesh,
+        contact_world::{StaticGeometry, StaticShape},
+    };
+    let category = 0x18;
+    let tris = [
+        [[-20.0, 0.0, -20.0], [-20.0, 0.0, 20.0], [20.0, 0.0, -20.0]],
+        [[-20.0, 0.0, 20.0], [20.0, 0.0, 20.0], [20.0, 0.0, -20.0]],
+    ];
+    let rays = TriangleIndex::new(tris.map(|vertices| SceneTriangle {
+        vertices,
+        mask: category,
+        surface: 0,
+    }))
+    .unwrap();
+    let mesh = ContactMesh::new(
+        Mesh {
+            vertices: tris.iter().flatten().map(|p| p.map(|a| a as f32)).collect(),
+            triangles: vec![
+                Triangle {
+                    corners: [0, 1, 2],
+                    wings: [-1; 3],
+                    mask: category,
+                    surface: 0,
+                },
+                Triangle {
+                    corners: [3, 4, 5],
+                    wings: [-1; 3],
+                    mask: category,
+                    surface: 0,
+                },
+            ],
+        },
+        [1.0; 3],
+        category,
+    )
+    .unwrap();
+    let world = Arc::new(
+        ContactWorld::new(vec![
+            StaticShape::new(StaticGeometry::Mesh(Arc::new(mesh)), None).unwrap(),
+        ])
+        .unwrap(),
+    );
+    let mut mover = Mover::new(
+        MoverSettings::default(),
+        world,
+        [0.0, 0.0, 0.0],
+        0,
+        category,
+    )
+    .unwrap();
+    mover.set_cinematic_aim(Some([16_384, 0]));
+    mover.set_yaw_steer(Some(orpheus_statescript::script_init::YawSteerConfig {
+        max_rate_deg: 30.0,
+        accel_deg: 240.0,
+        decel_deg: 240.0,
+    }));
+    let base_yaw = mover.pose().yaw;
+    // Hold A (right = -127) -> yaw increases (turn left)
+    for frame in 1..=20u32 {
+        mover
+            .step(
+                &rays,
+                Command {
+                    frame,
+                    right: -127,
+                    ..Command::default()
+                },
+                0.016,
+                |_, _| {},
+            )
+            .unwrap();
+    }
+    let after_a = mover.pose().yaw;
+    assert!(
+        after_a > base_yaw,
+        "holding A under YawSteer must increase yaw: base={base_yaw}, after_a={after_a}"
+    );
+    // Re-applying identical cinematic aim must preserve accumulated yaw offset
+    mover.set_cinematic_aim(Some([16_384, 0]));
+    assert!(
+        mover.pose().yaw > base_yaw,
+        "cinematic aim update must preserve yaw_steer offset"
+    );
+    // Hold D (right = 127) -> yaw decreases back down
+    for frame in 21..=60u32 {
+        mover
+            .step(
+                &rays,
+                Command {
+                    frame,
+                    right: 127,
+                    ..Command::default()
+                },
+                0.016,
+                |_, _| {},
+            )
+            .unwrap();
+    }
+    assert!(
+        mover.pose().yaw < after_a,
+        "holding D under YawSteer must decrease yaw: after_a={after_a}, after_d={}",
+        mover.pose().yaw
+    );
+}
+
+#[test]
+fn high_land_limit_stays_airborne_on_ascent_and_lands_on_descent() {
+    use crate::{
+        collision_cache::{Mesh, Triangle},
+        collision_index::SceneTriangle,
+        contact_mesh::ContactMesh,
+        contact_world::{StaticGeometry, StaticShape},
+    };
+    let category = 0x18;
+    let tris = [
+        [[-20.0, 0.0, -20.0], [-20.0, 0.0, 20.0], [20.0, 0.0, -20.0]],
+        [[-20.0, 0.0, 20.0], [20.0, 0.0, 20.0], [20.0, 0.0, -20.0]],
+    ];
+    let rays = TriangleIndex::new(tris.map(|vertices| SceneTriangle {
+        vertices,
+        mask: category,
+        surface: 0,
+    }))
+    .unwrap();
+    let mesh = ContactMesh::new(
+        Mesh {
+            vertices: tris.iter().flatten().map(|p| p.map(|a| a as f32)).collect(),
+            triangles: vec![
+                Triangle {
+                    corners: [0, 1, 2],
+                    wings: [-1; 3],
+                    mask: category,
+                    surface: 0,
+                },
+                Triangle {
+                    corners: [3, 4, 5],
+                    wings: [-1; 3],
+                    mask: category,
+                    surface: 0,
+                },
+            ],
+        },
+        [1.0; 3],
+        category,
+    )
+    .unwrap();
+    let world = Arc::new(
+        ContactWorld::new(vec![
+            StaticShape::new(StaticGeometry::Mesh(Arc::new(mesh)), None).unwrap(),
+        ])
+        .unwrap(),
+    );
+    let mut mover = Mover::new(
+        MoverSettings::default(),
+        world,
+        [0.0, 0.5, 0.0],
+        0,
+        category,
+    )
+    .unwrap();
+    let mut active = BTreeMap::new();
+    active.insert(
+        ModifierKey {
+            instance: 1,
+            state: 1,
+            slot: 0,
+        },
+        Modifier {
+            index: 36,
+            operation: Operation::Set,
+            value: 99_999.0,
+            priority: 10.0,
+        },
+    );
+    mover.track_modifiers(1, &active);
+    mover.queue_velocity_change(1, VelocityChange::SetVelocity([0.0, 5.0, 0.0]));
+    mover
+        .step(
+            &rays,
+            Command {
+                frame: 1,
+                ..Command::default()
+            },
+            0.016,
+            |_, _| {},
+        )
+        .unwrap();
+    assert!(
+        mover.posture.ground() != Ground::Standing,
+        "slot 36=99999 must stay airborne while ascending (vy > LAND_SPEED)"
+    );
+    // Drop back down onto floor while slot 36=99999 is still active
+    for frame in 2..=80u32 {
+        mover.track_modifiers(frame, &active);
+        mover
+            .step(
+                &rays,
+                Command {
+                    frame,
+                    ..Command::default()
+                },
+                0.016,
+                |_, _| {},
+            )
+            .unwrap();
+    }
+    assert!(
+        mover.posture.ground() == Ground::Standing,
+        "slot 36=99999 must land cleanly on descent instead of getting stuck in terrain, y={}",
+        mover.pose().position[1]
+    );
+}

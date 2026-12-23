@@ -169,6 +169,7 @@ pub(super) struct RoomPet {
     pub(super) charge_ticks: u16,
     pub(super) receiver: Option<Arc<receivers::ReceiverShape>>,
     pub(super) control_mover: Option<crate::mover::Mover>,
+    pub(super) control_frame_offset: Option<i64>,
     pub(super) companion: Option<companion::Companion>,
     pub(super) relative_model_pose: Option<Movement>,
     pub(super) spawn_model_pose: Option<Movement>,
@@ -328,12 +329,23 @@ impl RoomSimulation {
                 })
                 .unwrap_or(0);
         }
-        if let Some(extra) = extra_graph.and_then(graph_asset_index) {
-            if graphs.graph(extra).is_some() && !graph_ids.contains(&extra) {
+        let extra_idx = extra_graph
+            .and_then(graph_asset_index)
+            .filter(|&gid| graphs.graph(gid).is_some());
+        let extra_is_play_entry = extra_idx.is_some_and(|gid| {
+            graphs.graph(gid).is_some_and(|g| {
+                g.entries.iter().flatten().any(|&pos| {
+                    g.node(pos)
+                        .is_some_and(|n| n.runs_on_server() && n.class == "STU_BB4AC733")
+                })
+            })
+        });
+        if let Some(extra) = extra_idx.filter(|_| !extra_is_play_entry) {
+            if !graph_ids.contains(&extra) {
                 graph_ids.push(extra);
             }
         }
-        if graph_ids.is_empty() && !has_script_comp && !allow_empty {
+        if graph_ids.is_empty() && !has_script_comp && !allow_empty && !extra_is_play_entry {
             return None;
         }
         let roots: Vec<Root> = graph_ids
@@ -430,7 +442,7 @@ impl RoomSimulation {
             );
         }
         let mut host = crate::room_script_world::RoomScriptWorld::new(&mut self.world, ecs_entity);
-        Component::start_with_public_schema(
+        let mut comp = Component::start_with_public_schema(
             graphs,
             entity,
             startup_vars,
@@ -439,7 +451,11 @@ impl RoomSimulation {
             &mut host,
             MAX_INIT_WORK,
         )
-        .ok()
+        .ok()?;
+        if let Some(extra) = extra_idx.filter(|_| extra_is_play_entry) {
+            let _ = comp.attach_target_subscript(extra, owner, &[], &mut host);
+        }
+        Some(comp)
     }
 
     /// A summoned pet whose body declares no authored script roots keeps no VM
@@ -862,6 +878,7 @@ pub(super) struct RoomDeployable {
     pub(super) receiver: Option<Arc<receivers::ReceiverShape>>,
     pub(super) native_projectile_token: Option<crate::game_projectiles::ProjectileToken>,
     pub(super) projectile_controller_stopped: bool,
+    pub(super) retain_while_remote_active: bool,
     pub(super) projectile_velocity: Vec3,
     pub(super) pull: Option<super::projectile_controllers::FlightPull>,
     fuse: Option<fuse::Fuse>,
@@ -882,7 +899,9 @@ impl RoomDeployable {
         if tick.saturating_sub(self.spawned_tick) >= self.max_ticks {
             return true;
         }
-        if self.pull.is_some() {
+        if self.pull.is_some()
+            || (self.retain_while_remote_active && self.projectile_controller_stopped)
+        {
             return false;
         }
         if let Some(component) = &self.component {
@@ -951,13 +970,38 @@ impl RoomSimulation {
     ) -> Option<u32> {
         let wire = next_deployable_wire_id();
         let ecs_entity = self.world.spawn_empty().id();
+        let spatial_frame = self
+            .spatial()
+            .spatial_frame
+            .as_ref()
+            .map(|(_, f)| Arc::clone(f));
+        let (vitals, pet_owner) = if let Some((graphs, _)) = self.deployable_graphs() {
+            let (v, _) = resolve_entity_vitals(Some(&graphs), definition, None);
+            let has_pet = graphs
+                .entity_body(definition)
+                .is_some_and(|b| b.components.contains("STUPetComponent"))
+                || graphs
+                    .persistent_projectile(definition)
+                    .is_some_and(|p| p.components.contains("STUPetComponent"))
+                || resolve_entity_create_components(Some(&graphs), definition).has_pet;
+            let po = has_pet
+                .then(|| {
+                    spatial_frame
+                        .as_deref()
+                        .and_then(|f| f.primary_possessor(owner))
+                })
+                .flatten();
+            (v, po)
+        } else {
+            (None, None)
+        };
+        if let Some(po) = pet_owner {
+            self.world
+                .entity_mut(ecs_entity)
+                .insert(crate::room_script_world::components::AuthoredPetOwner(po));
+        }
         let component = if let Some((graphs, mode)) = self.deployable_graphs() {
             if definition_has_root_graphs(&graphs, definition) {
-                let spatial_frame = self
-                    .spatial()
-                    .spatial_frame
-                    .as_ref()
-                    .map(|(_, f)| Arc::clone(f));
                 self.start_entity_vm_ecs(
                     ecs_entity,
                     graphs,
@@ -971,7 +1015,7 @@ impl RoomSimulation {
                     spatial_frame,
                     None,
                     false,
-                    None,
+                    vitals.as_ref(),
                 )
             } else {
                 None
@@ -979,6 +1023,12 @@ impl RoomSimulation {
         } else {
             None
         };
+        let vitals = vitals.or_else(|| {
+            self.world
+                .get::<crate::room_script_world::components::ScriptVitalsComponent>(ecs_entity)
+                .filter(|sv| sv.vitals.maximum() > 0.0)
+                .map(|sv| sv.vitals.clone())
+        });
         let max_ticks = if component.is_some() {
             SCRIPTED_DEPLOYABLE_MAX_TICKS
         } else {
@@ -993,9 +1043,9 @@ impl RoomSimulation {
                 definition,
                 position,
                 yaw,
-                vitals: None,
+                vitals,
                 create_components: (false, false),
-                pet_owner: None,
+                pet_owner,
                 with_create_movement: false,
                 proximity: None,
                 spawned_tick: tick,
@@ -1005,6 +1055,7 @@ impl RoomSimulation {
                 receiver: None,
                 native_projectile_token: Some(token),
                 projectile_controller_stopped: false,
+                retain_while_remote_active: false,
                 projectile_velocity: velocity,
                 pull,
                 fuse: None,

@@ -314,7 +314,7 @@ pub use types::{
     RandomCheckpoint, ReportedShot, ShotEvent, ShotOwnerPresentation, Snapshot, SpawnSearch,
     SpawnSearchKey, StackBinding, State, StateKind, UnknownsPolicy,
 };
-pub use types::{SprayAttachment, SprayPlacement, TetherConstraint};
+pub use types::{SprayAttachment, SprayPlacement, TetherConstraint, YawSteerConfig};
 pub use world::{
     AiBehaviorRequest, AiControlOverride, AiFacing, AiWeaponOverride, BeamContact,
     CapsulePlacement, CombatModEntry, ContactTarget, ContactVolume, CreationKind, DeflectState,
@@ -919,6 +919,17 @@ impl Component {
     pub fn direction_modifiers(&self) -> Option<&BTreeMap<ModifierKey, DirectionModifier>> {
         (!self.halted && self.machine.snapshot.initialization_complete())
             .then_some(&self.machine.direction_modifiers)
+    }
+
+    /// Read the active yaw-steering state (`STU_C168636D`, e.g. Reinhardt Charge A/D steer).
+    pub fn yaw_steer(&self) -> Option<YawSteerConfig> {
+        let snapshot = self.snapshot()?;
+        snapshot
+            .instances
+            .values()
+            .flat_map(|inst| inst.states.values())
+            .filter_map(State::yaw_steer)
+            .next_back()
     }
 
     /// Read the tether belonging to a live ticking state of this body.
