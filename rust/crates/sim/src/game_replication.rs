@@ -351,6 +351,16 @@ pub trait OwnerBodyRuntime: Send + Sync {
         (1.0, 1.0, 1.0, 1.0, false)
     }
 
+    fn is_recalling(&self) -> bool {
+        false
+    }
+
+    fn is_hacked(&self) -> bool {
+        false
+    }
+
+    fn set_control_blocked(&mut self, _blocked: bool) {}
+
     #[cfg_attr(not(feature = "lua-mods"), allow(dead_code))]
     fn set_ult_charge_scale(&mut self, _scale: f64) {}
 

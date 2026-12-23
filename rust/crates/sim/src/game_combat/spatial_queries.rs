@@ -866,8 +866,9 @@ impl RoomSimulation {
             let instant_heal = if is_over_time_dart {
                 let rem = impact.damage * 0.75;
                 if let Some(mut entry) = self.actor_status_mut(impact.entity) {
+                    let existing = f64::from(entry.hot_ticks) * entry.hot_per_tick;
                     entry.hot_ticks = 37;
-                    entry.hot_per_tick = rem / 37.0;
+                    entry.hot_per_tick = (existing + rem) / 37.0;
                     entry.hot_source = shot.source;
                 }
                 impact.damage * 0.25
@@ -897,8 +898,9 @@ impl RoomSimulation {
             dot_impact.damage = impact.damage * 0.25;
             let rem = impact.damage * 0.75;
             if let Some(mut entry) = self.actor_status_mut(impact.entity) {
+                let existing = f64::from(entry.dot_ticks) * entry.dot_per_tick;
                 entry.dot_ticks = 37;
-                entry.dot_per_tick = rem / 37.0;
+                entry.dot_per_tick = (existing + rem) / 37.0;
                 entry.dot_source = shot.source;
             }
             if self

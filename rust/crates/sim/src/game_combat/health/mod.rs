@@ -583,17 +583,30 @@ impl RoomSimulation {
         let Some(&entity) = self.actors_index().players_by_wire.get(&wire) else {
             return false;
         };
-        if self
+        if let Some(runtime) = self
             .world
             .get::<PlayerBodyState>(entity)
             .and_then(|state| state.runtime.as_ref())
-            .is_some_and(|runtime| runtime.target_tags().presence(INVULNERABLE_TAG) == Some(true))
+        {
+            if runtime.target_tags().presence(INVULNERABLE_TAG) == Some(true)
+                || runtime.is_recalling()
+                || runtime.combat_modifiers().1 <= 0.001
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    pub(in crate::game_combat) fn actor_is_anti_healed(&self, wire: u32, tick: u32) -> bool {
+        if self
+            .actor_status(wire)
+            .and_then(|s| s.anti_heal_until)
+            .is_some_and(|until| tick < until)
         {
             return true;
         }
-        self.world
-            .get::<crate::room_script_world::components::ScriptPoseComponent>(entity)
-            .is_some_and(|pose| pose.recall_rewind.is_some())
+        self.actor_combat_modifiers(wire).3 <= 0.01
     }
 
     pub(super) fn actor_is_cc_immune(&self, wire: u32, tick: u32) -> bool {
@@ -615,12 +628,26 @@ impl RoomSimulation {
             }
         });
         if let Some(remaining_stun) = was_sleeping {
+            let target_team = self.actor_team(wire);
+            let hostile_sources: Vec<(u32, Option<u8>)> = self
+                .world
+                .query::<&super::status_scripts::ActiveAuraStatusComponent>()
+                .iter(&self.world)
+                .filter(|a| a.key.2 == wire)
+                .map(|a| (a.key.0, self.actor_team(a.key.0)))
+                .collect();
             let mut auras = self
                 .world
                 .query::<&mut super::status_scripts::ActiveAuraStatusComponent>();
             for mut aura in auras.iter_mut(&mut self.world) {
                 if aura.key.2 == wire && aura.expires_at.is_some() {
-                    aura.expires_at = Some(tick);
+                    let is_hostile = hostile_sources
+                        .iter()
+                        .find(|(s, _)| *s == aura.key.0)
+                        .is_some_and(|(_, st)| *st != target_team);
+                    if is_hostile {
+                        aura.expires_at = Some(tick);
+                    }
                 }
             }
             if let Some(state) = self.state_mut(wire)? {
@@ -632,6 +659,9 @@ impl RoomSimulation {
                 if let Some(player) = self.player_body_mut(id) {
                     if remaining_stun == 0 {
                         player.mover.clear_stun();
+                        if let Some(rt) = player.runtime.as_mut() {
+                            rt.set_control_blocked(false);
+                        }
                     }
                 }
             }
@@ -657,6 +687,25 @@ impl RoomSimulation {
         } else if let Some(id) = self.player_handle_for_wire(wire) {
             if let Some(player) = self.player_body_mut(id) {
                 player.mover.clear_stun();
+                if let Some(rt) = player.runtime.as_mut() {
+                    rt.set_control_blocked(false);
+                }
+            }
+        }
+        // Detach stuck projectiles (e.g. Pulse Bomb / Sticky Bombs) on cleanse.
+        let mut flights = self.world.query::<&mut super::AdmittedFlight>();
+        for mut flight in flights.iter_mut(&mut self.world) {
+            if flight.flight.stuck_anchor() == Some(wire) {
+                flight.flight.detach_stuck_barrier();
+            }
+        }
+        // Remove cleansed actor from active tether/pull volumes (e.g. Graviton Surge).
+        let mut deps = self
+            .world
+            .query::<&mut super::deployables::RoomDeployable>();
+        for mut dep in deps.iter_mut(&mut self.world) {
+            if let Some(pull) = dep.pull.as_mut() {
+                pull.targets.retain(|&t| t != wire);
             }
         }
         let target_team = self.actor_team(wire);
@@ -707,6 +756,9 @@ impl RoomSimulation {
             if let Some(player) = self.player_body_mut(id).filter(|p| p.alive()) {
                 let frame = player.mover.pose().frame.unwrap_or(player.frame);
                 player.mover.stun(frame.saturating_add(1));
+                if let Some(rt) = player.runtime.as_mut() {
+                    rt.set_control_blocked(true);
+                }
             } else {
                 return false;
             }
@@ -1159,6 +1211,9 @@ impl RoomSimulation {
             if let Some(id) = self.player_handle_for_wire(wire) {
                 if let Some(player) = self.player_body_mut(id) {
                     player.mover.clear_stun();
+                    if let Some(rt) = player.runtime.as_mut() {
+                        rt.set_control_blocked(false);
+                    }
                 }
             }
         }

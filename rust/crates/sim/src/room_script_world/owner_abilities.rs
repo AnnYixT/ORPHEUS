@@ -175,18 +175,8 @@ impl RoomScriptWorld<'_> {
             pose.position[1] + 1.5,
             pose.position[2],
         ]);
-        let raw_dir = direction_for_angles(pose.movement.yaw, pose.movement.pitch);
-        let dir = if raw_dir[1] > -0.08 {
-            let hlen = raw_dir[0].hypot(raw_dir[2]).max(1e-4);
-            [raw_dir[0] / hlen * 0.995, -0.095, raw_dir[2] / hlen * 0.995]
-        } else {
-            raw_dir
-        };
-        let reach = if pose.movement.air_ticks == 0 {
-            8.5
-        } else {
-            22.0
-        };
+        let dir = direction_for_angles(pose.movement.yaw, pose.movement.pitch);
+        let reach = 35.0;
         let vm_frame = pose.movement.frame.unwrap_or(0);
         let probe = match frame.ray_cast(site, vm_frame, origin, dir, reach).flatten() {
             Some(hit) => [
@@ -752,6 +742,14 @@ impl RoomScriptWorld<'_> {
         }
         match relation {
             EntityRelation::OwningController => self.spatial_frame()?.actor_owner(entity),
+            EntityRelation::CurrentPossessor => {
+                let frame = self.spatial_frame()?;
+                if !valid_entity(entity) {
+                    Some(0)
+                } else {
+                    frame.actor_owner(entity).or(Some(0))
+                }
+            }
             EntityRelation::CreatorBody => self.spatial_frame()?.actor_creator(entity),
             EntityRelation::PossessedBody if !valid_entity(entity) => Some(0),
             EntityRelation::ControllerBodyField if entity == sub.controller => Some(sub.entity),

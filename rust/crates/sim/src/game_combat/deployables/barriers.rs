@@ -379,6 +379,20 @@ impl RoomSimulation {
                 let health_update = (outcome.dealt > 0.0 || outcome.killed)
                     .then(|| take_entity_health(wire, vitals, wire_vitals))
                     .flatten();
+                if outcome.dealt > 0.0 {
+                    if let Some(component) = dep.component.as_mut() {
+                        let mut params = crate::script_wire::Variables::new();
+                        params.insert(0x13, crate::script_wire::Value::Float(outcome.dealt));
+                        params.insert(0x12, crate::script_wire::Value::Entity(source));
+                        let _ = component.queue_room_message_from(
+                            source,
+                            crate::script_init::RoomMessage {
+                                id: 0x0240_0000_0000_0011,
+                                parameters: params,
+                            },
+                        );
+                    }
+                }
                 Some((
                     outcome,
                     max_hp,

@@ -18,6 +18,10 @@ const STU_HERO_SETTINGS: u32 = 0x6021_C7EC;
 const STU_HERO_SETTING_BOOL: u32 = 0xEADA_21EC;
 const STU_HERO_SETTING_FLOAT: u32 = 0x76B1_DB1F;
 const STU_SKIN_BASE: u32 = 0x2B95_B15A;
+const STU_TUNING_SCALAR: u32 = 0xA0E5_F3ED;
+const FIELD_TUNING_SCALAR: u32 = 0x3E53_60A1;
+const STU_TUNING_FLOAT: u32 = 0xAA80_2F91;
+const FIELD_VALUE: u32 = 0x07DD_813E;
 
 pub(super) type HeroSettingsMap = BTreeMap<String, (BTreeMap<String, bool>, BTreeMap<String, f64>)>;
 
@@ -300,4 +304,57 @@ fn as_f64(v: &Value) -> Option<f64> {
         Value::UInt(u) => Some(*u as f64),
         _ => None,
     }
+}
+
+fn collect_tuning_float_guids(value: &Json, out: &mut BTreeSet<u64>) {
+    match value {
+        Json::Object(map) => {
+            if map.get("$").and_then(Json::as_str) == Some("STU_D9BDAA46") {
+                if let Some(hex) = map.get("m_DBF61E9A").and_then(Json::as_str) {
+                    if let Some(raw) = hex.strip_prefix("0x").or_else(|| hex.strip_prefix("0X")) {
+                        if let Ok(guid) = u64::from_str_radix(raw, 16) {
+                            if guid != 0 {
+                                out.insert(guid);
+                            }
+                        }
+                    }
+                }
+            }
+            for child in map.values() {
+                collect_tuning_float_guids(child, out);
+            }
+        }
+        Json::Array(items) => {
+            for item in items {
+                collect_tuning_float_guids(item, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+pub(super) fn derive_tuning_floats(install: &Install, bundle: &Json) -> BTreeMap<String, f64> {
+    let mut guids = BTreeSet::new();
+    if let Some(graphs) = bundle.get("graphs") {
+        collect_tuning_float_guids(graphs, &mut guids);
+    }
+    let mut out = BTreeMap::new();
+    for guid in guids {
+        let Ok(asset) = install.stu(guid) else {
+            continue;
+        };
+        let val = asset
+            .instance(STU_TUNING_SCALAR)
+            .and_then(|o| o.stored(FIELD_TUNING_SCALAR))
+            .or_else(|| {
+                asset
+                    .instance(STU_TUNING_FLOAT)
+                    .and_then(|o| o.stored(FIELD_VALUE))
+            })
+            .and_then(as_f64);
+        if let Some(val) = val.filter(|v| v.is_finite()) {
+            out.insert(guid_hex(guid), val);
+        }
+    }
+    out
 }

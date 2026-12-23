@@ -229,8 +229,13 @@ impl PlayerBodyRuntime {
                 let blast_policy = node
                     .field("m_D2D11CE9")
                     .map(crate::game_hitscan::HitTargetPolicy::from_authored);
+                let has_direct_status = node
+                    .field("m_6396149F.m_277A4ECA")
+                    .is_some_and(|v| !v.is_null());
                 let target_policy = match (
-                    direct_policy.filter(|_| ballistics.direct.is_some_and(|h| h.amount > 0.0)),
+                    direct_policy.filter(|_| {
+                        ballistics.direct.is_some_and(|h| h.amount > 0.0) || has_direct_status
+                    }),
                     blast_policy.filter(|_| {
                         ballistics
                             .blast
@@ -258,12 +263,27 @@ impl PlayerBodyRuntime {
                     .and_then(|v| evaluate(v).ok())
                     .map(|v| to_float(&v))
                     .filter(|v| v.is_finite() && *v > 0.0);
-                let sticky_delay = node
+                let sticky_delay = if node
                     .field("m_55E8761C.m_12654E6E")
                     .filter(|v| !v.is_null())
                     .and_then(|v| evaluate(v).ok())
                     .is_some_and(|v| crate::script_expr::truthy(&v))
-                    .then_some(1.0);
+                {
+                    Some(1.0)
+                } else if node
+                    .field("m_55E8761C.m_1A15C84F")
+                    .filter(|v| !v.is_null())
+                    .and_then(|v| evaluate(v).ok())
+                    .is_some_and(|v| crate::script_expr::truthy(&v))
+                {
+                    node.field("m_D2D11CE9.m_2FE97560")
+                        .filter(|v| !v.is_null())
+                        .and_then(|v| evaluate(v).ok())
+                        .map(|v| to_float(&v))
+                        .filter(|v| v.is_finite() && *v > 0.0)
+                } else {
+                    None
+                };
                 let persist_entity = node
                     .field("m_55E8761C.m_147777B3")
                     .filter(|v| !v.is_null())
@@ -290,7 +310,7 @@ impl PlayerBodyRuntime {
                 // Dynamite, Translocator, Sentry Turret, Pulse Bomb), promote its authored
                 // entity definition and primary graph from the retail entity catalog.
                 let impact_spawn = impact_spawn.or_else(|| {
-                    if !persist_entity {
+                    if !persist_entity || sticky_delay.is_some() {
                         return None;
                     }
                     let definition = ballistics.definition?;

@@ -451,7 +451,9 @@ impl RoomSimulation {
                         .is_some_and(|p| p.vitals().is_some_and(|v| v.death().is_some()))
             });
             let healer_stunned = self.actor_status(ch.healer).is_some_and(|s| {
-                s.stunned_until.is_some_and(|t| t > tick) || s.sleep_until.is_some_and(|t| t > tick)
+                s.stunned_until.is_some_and(|t| t > tick)
+                    || s.sleep_until.is_some_and(|t| t > tick)
+                    || s.hacked_until.is_some_and(|t| t > tick)
             });
             let out_of_range = frame
                 .as_deref()

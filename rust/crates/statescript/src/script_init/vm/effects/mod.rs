@@ -20,7 +20,7 @@ use crate::script_init::{
     machine::{Event, LinkValue, StateKey, VarKey, VariableLink, Volley},
     shapes::{
         array_field, chase_lerp, chase_step, chase_value, configured, field, immediate_self_damage,
-        named_temporary_shield, pool_kind, pool_number, raw_indices, same, shot_delay, source_key,
+        named_temporary_pool, pool_kind, pool_number, raw_indices, same, shot_delay, source_key,
         stored,
     },
     types::{ChasePayload, InitFault, Issue, ReportedShot, ShotEvent, StateKind},

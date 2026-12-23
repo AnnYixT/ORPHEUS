@@ -504,6 +504,10 @@ pub trait Context {
     fn temporary_shield_current(&mut self, _identifier: u64) -> Option<f64> {
         None
     }
+    /// Current amount in an authored named temporary armour pool on this body.
+    fn temporary_armour_current(&mut self, _identifier: u64) -> Option<f64> {
+        None
+    }
 
     fn total_health(&mut self, entity: u32) -> HealthQuery {
         self.body_health(entity, None, false)

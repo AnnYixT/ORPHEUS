@@ -301,7 +301,11 @@ impl RoomSimulation {
                 .as_ref()
                 .and_then(|(graphs, _)| FlightPull::from_definition(graphs, definition))
         };
-        if !has_termination && output.is_none() && pull.is_none() {
+        let has_root_graphs = self.config().script_graphs.as_ref().is_some_and(|(g, _)| {
+            g.persistent_projectile(definition)
+                .is_some_and(|p| !p.graphs.is_empty())
+        });
+        if !has_termination && !has_root_graphs && output.is_none() && pull.is_none() {
             return;
         }
         let Some(wire) = self.spawn_scripted_projectile_actor(

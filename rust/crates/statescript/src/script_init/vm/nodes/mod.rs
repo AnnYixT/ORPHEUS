@@ -23,7 +23,7 @@ use crate::script_init::{
         is_networked_for_code_synced, is_owner_movement_sampler, is_parent_owned_timed_graph,
         is_projected_self_message, is_self_shield_recharge, is_self_stat_timer, is_self_target,
         is_stat_action, is_static_map_explosion, is_unlinked_plug, is_vertical_velocity_impulse,
-        is_wave_health_pool, living_body_array_shape, named_temporary_shield,
+        is_wave_health_pool, living_body_array_shape, named_temporary_pool,
         parent_owned_graph_duration, participant_filter, persistent_message,
         placement_collection_tag, pool_number, raw_indices, registered_state,
         required_target_operands, sampled_room_publication, scene_placement_collection, source_key,

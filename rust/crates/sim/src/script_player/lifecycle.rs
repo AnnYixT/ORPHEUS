@@ -759,6 +759,36 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
         )
     }
 
+    fn is_recalling(&self) -> bool {
+        self.pose().recall_rewind.is_some()
+    }
+
+    fn is_hacked(&self) -> bool {
+        self.component.snapshot().is_some_and(|s| {
+            let has_hack_binding = s
+                .bindings
+                .get(&(0, 888))
+                .is_some_and(|list| !list.is_empty())
+                || s.bindings
+                    .get(&(0, 7605))
+                    .is_some_and(|list| list.iter().any(|b| b.priority.level >= 20));
+            if has_hack_binding {
+                return true;
+            }
+            s.effective_entity_variables().get(&888).is_some_and(|v| {
+                matches!(
+                    v,
+                    crate::script_wire::Value::Bool(true) | crate::script_wire::Value::Integer(1..)
+                )
+            })
+        })
+    }
+
+    fn set_control_blocked(&mut self, blocked: bool) {
+        let mut world = crate::room_script_world::RoomScriptWorld::new(&mut self.ecs, self.subject);
+        let _ = self.component.set_control_blocked(blocked, &mut world);
+    }
+
     fn active_critical_profile(&self) -> Option<u64> {
         self.tags_mods()
             .combat_mods
@@ -1149,6 +1179,9 @@ impl OwnerBodyRuntime for PlayerBodyRuntime {
         });
         self.pose_mut().position = pose.position;
         self.pose_mut().eye_position = script_eye_position(self.subject_comp().hero, mover);
+        // Keep ScriptEnvResource::frame in sync with the command frame so time-windowed
+        // buffers (e.g. Tracer Recall's 3s ring buffer) evict expired samples accurately.
+        self.env_mut().frame = command.frame;
         // Command gaps and timer advances retain the last movement record.
         if step == BodyStep::Posed {
             self.pose_mut().movement = pose;

@@ -1153,26 +1153,14 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         let site = self.site(id, node);
         let stat = asset_guid(field(&node.fields, "m_60703B1E")).unwrap_or(0);
         let multiplicative = field(&node.fields, "m_41B10FF2").as_u64() == Some(1);
-        let mut value = self
+        let value = self
             .evaluate(id, node, field(&node.fields, "m_50530EAB"), None)
             .and_then(pool_number)
             .filter(|v| v.is_finite())
             .unwrap_or(if multiplicative { 1.0 } else { 0.0 });
-        if multiplicative
-            && value == 0.0
-            && field(&node.fields, "m_50530EAB")
-                .get("$")
-                .and_then(Json::as_str)
-                == Some("STUConfigVarExpression")
-        {
-            // Custom-game damage/healing multipliers evaluate `var * ruleset[...]`.
-            // Unset ruleset scalars default to 1.0 rather than zeroing all combat
-            // damage and healing.
-            value = 1.0;
-        }
-        let cc_immune = self
-            .evaluate(id, node, field(&node.fields, "m_941C56C2"), None)
-            .is_some_and(|v| truthy(&v));
+        // `m_941C56C2` marks 50%-capped DR filters (Nano Boost, Take a Breather, Ironclad,
+        // Fortify), not CC immunity. True CC immunity comes from `STU_C5D842D8`.
+        let cc_immune = false;
         if self.world.set_combat_mod(
             site,
             Some(crate::script_init::CombatModEntry {

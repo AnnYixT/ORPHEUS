@@ -145,7 +145,8 @@ impl RoomScriptWorld<'_> {
         let yaw = f64::from(yaw_raw) * std::f64::consts::TAU / 65_536.0;
         let (sin, cos) = yaw.sin_cos();
         let forward = [sin, 0.0, cos];
-        let right = [cos, 0.0, -sin];
+        // Match physics/src/mover_kinematics.rs:184-185 right-strafe sign.
+        let right = [-cos, 0.0, sin];
         let [t_right, t_forward] = throttles.map(f64::from);
         let dir = if t_right != 0.0 || t_forward != 0.0 {
             let raw = [
@@ -626,6 +627,8 @@ impl RoomScriptWorld<'_> {
         let own_team = crate::match_scene::team_from_spawn_filter(sub.body_filter);
         let team_mode = filter.get("m_66747E7D").and_then(Json::as_u64).unwrap_or(0);
         let hostile_flag = filter.get("m_89831602").and_then(Json::as_u64).unwrap_or(0);
+        let has_tag_filter = !filter.get("m_8B2A4DF3").is_none_or(Json::is_null);
+        let excludes_self = filter.get("m_27CF71D5").and_then(Json::as_u64) == Some(1);
         let relation = match (team_mode, hostile_flag) {
             (1, 0) => 1u64,
             (2, _) | (_, 1) => 2u64,
@@ -641,7 +644,8 @@ impl RoomScriptWorld<'_> {
                     candidate.entity != sub.entity
                         && (own_team.is_none() || candidate.team != own_team)
                 }
-                _ => candidate.entity != sub.entity,
+                _ if has_tag_filter => own_team.is_some() && candidate.team == own_team,
+                _ => !excludes_self || candidate.entity != sub.entity,
             })
         {
             let target = frame.actor_target_pose(candidate.entity, candidate.position);

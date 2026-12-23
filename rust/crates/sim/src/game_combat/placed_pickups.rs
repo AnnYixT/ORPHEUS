@@ -273,10 +273,7 @@ impl RoomSimulation {
                     && pickup
                         .hacked_by
                         .is_none_or(|(_, team, _)| team == player.team)
-                    && self
-                        .actor_status(wire)
-                        .and_then(|status| status.anti_heal_until)
-                        .is_none_or(|until| tick >= until))
+                    && !self.actor_is_anti_healed(wire, tick))
                 .then_some(wire)
             })
             .collect();

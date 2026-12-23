@@ -1158,16 +1158,20 @@ impl Evaluator {
             {
                 let unsupported = || EvalError::UnsupportedConfig(class.into());
                 let selector = child(config, "m_7E8B666C");
+                let kind = child(selector, "m_7E8B666C").as_u64();
                 if !native_shape(selector, "STU_297E1A30", Some("m_7E8B666C"))
-                    || child(selector, "m_7E8B666C").as_u64() != Some(2)
+                    || !matches!(kind, Some(1 | 2))
                 {
                     return Err(unsupported());
                 }
                 let identifier =
                     named_shield_identifier(child(config, "m_7BE02F89")).ok_or_else(unsupported)?;
-                let amount = context
-                    .temporary_shield_current(identifier)
-                    .ok_or_else(unsupported)?;
+                let amount = if kind == Some(1) {
+                    context.temporary_armour_current(identifier)
+                } else {
+                    context.temporary_shield_current(identifier)
+                }
+                .ok_or_else(unsupported)?;
                 Value::Float(rounded(amount))
             }
             "STU_783B4CF0" | "STU_68883EAC" => {

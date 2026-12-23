@@ -806,21 +806,28 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         if generic_player && (!maximum.is_finite() || maximum <= 0.0) {
             return Ok(());
         }
-        if let Some(identifier) = named_temporary_shield(node, key.raw) {
+        if let Some((kind, identifier)) = named_temporary_pool(node, key.raw) {
             let instance = &self.machine.snapshot.instances[&id];
             let stacked = instance.parent.is_none() && instance.retire_after_frame.is_some();
             if maximum == 0.0 {
                 self.post(id, Event::Finish(key.raw))?;
                 return Ok(());
             }
-            let Some(pool) = self
-                .world
-                .add_temporary_shield(site, identifier, maximum, stacked)
-            else {
+            let pool_opt = if kind == PoolKind::Armour {
+                self.world.add_temporary_armour(site, identifier, maximum)
+            } else {
+                self.world
+                    .add_temporary_shield(site, identifier, maximum, stacked)
+            };
+            let Some(pool) = pool_opt else {
                 if !generic_player {
                     self.report(
                         site,
-                        Issue::UnsupportedField("temporary shield registration"),
+                        Issue::UnsupportedField(if kind == PoolKind::Armour {
+                            "temporary armour registration"
+                        } else {
+                            "temporary shield registration"
+                        }),
                     );
                 }
                 return Ok(());

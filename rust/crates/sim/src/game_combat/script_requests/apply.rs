@@ -283,7 +283,67 @@ impl RoomSimulation {
                     killer: scene_source.unwrap_or(source.wire),
                     ..death
                 };
+                if let HealthEffect::Damage(damage) = effect {
+                    if self.pet(request.wire).is_some() || self.deployable(request.wire).is_some() {
+                        let is_pet = self.pet(request.wire).is_some();
+                        self.damage_barrier_or_deployable(
+                            request.wire,
+                            is_pet,
+                            damage,
+                            death.killer,
+                            tick,
+                            now,
+                        );
+                        return Ok(());
+                    }
+                    if tags.restricts_damage_to_shields() {
+                        let attacker_team = self.actor_team(death.killer);
+                        let targets: Vec<(u32, bool)> = self
+                            .iter_pets()
+                            .filter(|(_, p)| {
+                                (p.receiver.is_some() || p.solid_wall)
+                                    && attacker_team != Some(p.team)
+                                    && (p.owner == request.wire
+                                        || p.attach == Some(request.wire)
+                                        || p.relative_model_pose.as_ref().is_some_and(|m| {
+                                            m.parent.map(|(e, _)| e) == Some(request.wire)
+                                        }))
+                            })
+                            .map(|(w, _)| (w, true))
+                            .chain(
+                                self.iter_deployables()
+                                    .filter(|(_, d)| {
+                                        d.receiver.is_some()
+                                            && attacker_team != Some(d.team)
+                                            && d.owner == request.wire
+                                    })
+                                    .map(|(w, _)| (w, false)),
+                            )
+                            .collect();
+                        for (b_wire, b_is_pet) in targets {
+                            self.damage_barrier_or_deployable(
+                                b_wire,
+                                b_is_pet,
+                                10_000.0,
+                                death.killer,
+                                tick,
+                                now,
+                            );
+                        }
+                    }
+                }
                 let is_heal = matches!(effect, HealthEffect::Heal(_));
+                if is_heal
+                    && !tags.as_slice().is_empty()
+                    && request.wire != death.killer
+                    && !self.config().free_for_all
+                    && matches!(
+                        (self.actor_team(death.killer), self.actor_team(request.wire)),
+                        (Some(a), Some(b)) if a != b
+                    )
+                {
+                    return Ok(());
+                }
                 let impact = match effect {
                     HealthEffect::Damage(damage) | HealthEffect::Heal(damage)
                         if !tags.as_slice().is_empty() || !boost_sources.as_slice().is_empty() =>
@@ -471,6 +531,25 @@ impl RoomSimulation {
                 if caller.entity == source.wire
                     && self.room_body_generation_current(played.source, instigator)
                 {
+                    let sets_hack_var =
+                        self.config().script_graphs.as_ref().is_some_and(|(g, _)| {
+                            g.graph(played.graph).is_some_and(|gr| {
+                                gr.nodes.iter().any(|n| {
+                                    n.class == "STUStatescriptStateStack"
+                                        && n.fields
+                                            .pointer("/m_out_Var/m_identifier")
+                                            .and_then(serde_json::Value::as_u64)
+                                            == Some(888)
+                                })
+                            })
+                        });
+                    if sets_hack_var {
+                        let until = tick.saturating_add(312);
+                        if let Some(mut status) = self.actor_status_mut(request.wire) {
+                            status.hacked_until =
+                                Some(status.hacked_until.map_or(until, |p| p.max(until)));
+                        }
+                    }
                     self.run_status_script(
                         request.wire,
                         super::super::status_scripts::StatusScriptOp::Play {
@@ -491,6 +570,11 @@ impl RoomSimulation {
                         topic,
                         0x0240_0000_0000_0785 | 0x0240_0000_0000_1bbe | 0x0240_0000_0000_0959
                     )
+                    && self
+                        .world
+                        .query::<&super::super::ecs_components::ResurrectChannelComponent>()
+                        .iter(&self.world)
+                        .any(|ch| ch.healer == source.wire)
                 {
                     if let (Some(team), Some(pos)) =
                         (self.actor_team(source.wire), source.position(&self.world))

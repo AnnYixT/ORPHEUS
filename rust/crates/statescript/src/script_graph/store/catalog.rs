@@ -363,6 +363,7 @@ impl GraphStore {
             .values()
             .any(|graph| graph.entry_handlers.contains_key(&health_topic));
         let critical_profiles = keyed_by_guid(bundle.critical_profiles)?;
+        let tuning_floats = keyed_by_guid(bundle.tuning_floats)?;
         let bodies = keyed_by_guid(bundle.bodies)?;
         let mut entities = keyed_by_guid(bundle.entities)?;
         let references_multikill_exclusion_tag = graphs.values().any(|graph| {
@@ -463,6 +464,7 @@ impl GraphStore {
             asset_categories,
             asset_textures,
             critical_profiles,
+            tuning_floats,
             view_sight_profiles,
             projected_message_topics,
             room_spatial_needs: room_spatial_requirements.needs,

@@ -339,8 +339,12 @@ pub fn derive_with_progress(
     projectile_fields::attach_projectile_fields(&mut bundle_val);
     crate::model::attach_entity_models(install, &mut bundle_val);
     let critical_profiles = entity_profiles::attach_entity_profiles(install, &mut bundle_val)?;
+    let tuning_floats = entity_profiles::derive_tuning_floats(install, &bundle_val);
     if let Some(obj) = bundle_val.as_object_mut() {
         obj.insert("critical_profiles".into(), Json::Object(critical_profiles));
+        if !tuning_floats.is_empty() {
+            obj.insert("tuning_floats".into(), json!(tuning_floats));
+        }
     }
 
     let text = serde_json::to_vec(&bundle_val).expect("JSON values serialize");

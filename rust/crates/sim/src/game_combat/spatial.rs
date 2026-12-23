@@ -1032,10 +1032,26 @@ impl RoomSimulation {
     pub fn debug_actors(&self) -> Result<impl ExactSizeIterator<Item = Actor>, CombatError> {
         let states = self.states().collect::<Result<Vec<_>, _>>()?;
         let players = self.player_debug_actors();
+        let tick = self.spatial().spatial_frame.as_ref().map_or(0, |(t, _)| *t);
+        let active_until = |opt: Option<u32>| opt.is_some_and(|until| tick < until);
         Ok(states
             .into_iter()
             .map(|state| {
                 let bot = &state.bot;
+                let status = self.actors_index().by_wire.get(&bot.entity).and_then(|&e| {
+                    self.world
+                        .get::<super::ecs_components::ActorStatusComponent>(e)
+                });
+                let (_base, armor, shields, temporary_shields, temporary_armor, max_hp) =
+                    state.vitals.pool_breakdown();
+                let anti_heal = status.is_some_and(|s| active_until(s.anti_heal_until));
+                let heal_amp = if anti_heal {
+                    0.0
+                } else if status.is_some_and(|s| active_until(s.heal_boost_until)) {
+                    1.5
+                } else {
+                    1.0
+                };
                 Actor {
                     entity: bot.entity,
                     generation: None,
@@ -1052,21 +1068,23 @@ impl RoomSimulation {
                         bot.spawn.health
                     }),
                     max_health: Some(if self.config().combat_active {
-                        state.vitals.maximum()
+                        max_hp
                     } else {
                         bot.spawn.health
                     }),
-                    armor: 0.0,
-                    shields: 0.0,
-                    temporary_shields: 0.0,
+                    armor,
+                    shields,
+                    temporary_shields,
+                    temporary_armor,
                     incoming_damage_mult: 1.0,
-                    stunned: false,
-                    sleeping: false,
-                    hacked: false,
-                    invulnerable: false,
-                    cc_immune: false,
-                    rooted: false,
-                    anti_heal: false,
+                    heal_amp,
+                    stunned: status.is_some_and(|s| active_until(s.stunned_until)),
+                    sleeping: status.is_some_and(|s| active_until(s.sleep_until)),
+                    hacked: status.is_some_and(|s| active_until(s.hacked_until)),
+                    invulnerable: status.is_some_and(|s| active_until(s.invulnerable_until)),
+                    cc_immune: status.is_some_and(|s| active_until(s.cc_immune_until)),
+                    rooted: status.is_some_and(|s| active_until(s.rooted_until)),
+                    anti_heal,
                     deflect: None,
                     damage_blocked: 0.0,
                     script_active: bot.patrol_active(),

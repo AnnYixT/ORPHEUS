@@ -134,17 +134,68 @@ impl Vm<'_, '_, '_> {
                         origin[1] + direction[1] * h.distance,
                         origin[2] + direction[2] * h.distance,
                     ];
-                    (true, p, h.normal)
+                    if h.normal[1] >= 0.5 {
+                        (true, p, h.normal)
+                    } else {
+                        let down_origin = [
+                            p[0] + h.normal[0] * 0.4,
+                            p[1] + 1.5,
+                            p[2] + h.normal[2] * 0.4,
+                        ];
+                        if let Some(floor) = self
+                            .world
+                            .spatial_ray_cast(
+                                site,
+                                self.machine.frame,
+                                down_origin,
+                                [0.0, -1.0, 0.0],
+                                25.0,
+                            )
+                            .flatten()
+                        {
+                            let fp = [
+                                down_origin[0],
+                                down_origin[1] - floor.distance,
+                                down_origin[2],
+                            ];
+                            (floor.normal[1] >= 0.5, fp, floor.normal)
+                        } else {
+                            (false, p, h.normal)
+                        }
+                    }
                 } else {
-                    let fallback_dist = range.min(12.0);
-                    let p = [
-                        origin[0] + direction[0] * fallback_dist,
-                        self.world
-                            .position(site.entity)
-                            .map_or(origin[1], |pos| pos[1]),
-                        origin[2] + direction[2] * fallback_dist,
+                    let down_origin = [
+                        origin[0] + direction[0] * range,
+                        origin[1] + direction[1] * range + 1.5,
+                        origin[2] + direction[2] * range,
                     ];
-                    (true, p, [0.0, 1.0, 0.0])
+                    if let Some(floor) = self
+                        .world
+                        .spatial_ray_cast(
+                            site,
+                            self.machine.frame,
+                            down_origin,
+                            [0.0, -1.0, 0.0],
+                            25.0,
+                        )
+                        .flatten()
+                    {
+                        let fp = [
+                            down_origin[0],
+                            down_origin[1] - floor.distance,
+                            down_origin[2],
+                        ];
+                        (floor.normal[1] >= 0.5, fp, floor.normal)
+                    } else {
+                        let p = [
+                            origin[0] + direction[0] * range,
+                            self.world
+                                .position(site.entity)
+                                .map_or(origin[1], |pos| pos[1]),
+                            origin[2] + direction[2] * range,
+                        ];
+                        (true, p, [0.0, 1.0, 0.0])
+                    }
                 };
                 for (fname, val) in [
                     ("m_B747F285", Value::Vector(pt)),

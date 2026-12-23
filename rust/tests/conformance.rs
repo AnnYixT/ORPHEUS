@@ -9,6 +9,8 @@ mod anchors;
 mod batch1_runner;
 #[path = "conformance/batch2_runner.rs"]
 mod batch2_runner;
+#[path = "conformance/batch3_runner.rs"]
+mod batch3_runner;
 #[path = "conformance/control.rs"]
 mod control;
 #[path = "conformance/h32_wire_runner.rs"]
@@ -1577,4 +1579,12 @@ fn live_batch2_barriers_and_absorbs() {
     let path = batch2_runner::run_live_batch2_barriers_and_absorbs()
         .expect("live Batch 2 barriers and absorbs suite failed");
     eprintln!("[Batch2] Report written to {}", path.display());
+}
+
+#[test]
+#[ignore = "requires fresh playtest orpheus.exe and 104319 runtime (Current Rust only, hidden window)"]
+fn live_batch3_cc_cleanse_and_sustain() {
+    let path = batch3_runner::run_live_batch3_cc_cleanse_and_sustain()
+        .expect("live Batch 3 CC, cleanse, and sustain suite failed");
+    eprintln!("[Batch3] Report written to {}", path.display());
 }

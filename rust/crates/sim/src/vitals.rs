@@ -169,10 +169,12 @@ impl Vitals {
         let mut temp_shields = 0.0;
         let mut temp_armor = 0.0;
         for pool in &self.pools {
-            match pool.kind() {
-                0 => base += pool.current,
-                1 => armor += pool.current,
-                2 => shields += pool.current,
+            match (pool.kind(), pool.temporary) {
+                (0, _) => base += pool.current,
+                (1, false) => armor += pool.current,
+                (1, true) => temp_armor += pool.current,
+                (2, false) => shields += pool.current,
+                (2, true) => temp_shields += pool.current,
                 _ => {}
             }
         }
@@ -1338,5 +1340,17 @@ mod tests {
         );
         assert!(!out.killed);
         assert!((floored.total() - 40.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn pool_breakdown_separates_untagged_temporary_armor() {
+        let mut vitals = Vitals::new(150.0, 50.0, 0.0);
+        vitals.add_temporary_armour(0x0D80_0000_0000_32B3, 100.0);
+        let (base, armor, shields, temp_shields, temp_armor, _) = vitals.pool_breakdown();
+        assert!((base - 150.0).abs() < 1e-6);
+        assert!((armor - 50.0).abs() < 1e-6);
+        assert!((shields - 0.0).abs() < 1e-6);
+        assert!((temp_shields - 0.0).abs() < 1e-6);
+        assert!((temp_armor - 100.0).abs() < 1e-6);
     }
 }

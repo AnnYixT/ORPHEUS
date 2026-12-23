@@ -182,6 +182,18 @@ pub(crate) fn get(
     })
 }
 
+// Retail 104319 `STU_A0E5F3ED` (`m_3E5360A1`) defaults for runtime packs derived before
+// `tuning_floats` extraction was added to `game_graphs_174.json.gz`.
+const TUNING_FLOAT_DEFAULTS: &[(u64, f64)] = &[(0x0F48_0000_0000_015D, 350.0)];
+
+pub(crate) fn tuning_float(graphs: &GraphStore, guid: u64) -> Option<f64> {
+    graphs.tuning_float(guid).or_else(|| {
+        TUNING_FLOAT_DEFAULTS
+            .iter()
+            .find_map(|(k, v)| (*k == guid).then_some(*v))
+    })
+}
+
 pub(crate) fn engine_setting(graphs: &GraphStore, mode: u64, key: u32) -> EngineSetting {
     graphs.mode_engine_setting(mode, key).unwrap_or_else(|| {
         if is_junkenstein_mode(mode) {
@@ -306,5 +318,19 @@ mod tests {
             get(PRACTICE_RANGE_MODE, SOLDIER, Player, 0x254b),
             Some(Value::Float(1.0))
         );
+    }
+
+    #[test]
+    fn tuning_float_prefers_authored_over_compatibility_default() {
+        let empty = GraphStore::from_json(br#"{"version":1,"graphs":[],"bodies":{},"missing":[]}"#)
+            .unwrap();
+        assert_eq!(tuning_float(&empty, 0x0F48_0000_0000_015D), Some(350.0));
+        assert_eq!(tuning_float(&empty, 0x0F48_0000_0000_9999), None);
+
+        let authored = GraphStore::from_json(
+            br#"{"version":1,"graphs":[],"bodies":{},"missing":[],"tuning_floats":{"0x0F4800000000015D":425.0}}"#,
+        )
+        .unwrap();
+        assert_eq!(tuning_float(&authored, 0x0F48_0000_0000_015D), Some(425.0));
     }
 }

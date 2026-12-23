@@ -845,8 +845,8 @@ impl ProjectileFlight {
             if stuck.remaining <= 0.0 {
                 self.stuck = None;
                 let impacts = self.splash(
-                    stuck.splash_origin,
                     self.position,
+                    stuck.splash_origin,
                     targets,
                     shooter,
                     &mut wall,

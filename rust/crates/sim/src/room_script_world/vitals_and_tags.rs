@@ -40,9 +40,25 @@ impl RoomScriptWorld<'_> {
             }
         }
         if target == entity && delta > 0.0 && !dead {
+            let in_heal = self.tags_mods().map_or(1.0, |tm| {
+                let mut mult = 1.0_f64;
+                for entry in tm.combat_mods.values() {
+                    if entry.stat == 0x0d80_0000_0000_031a {
+                        if entry.multiplicative {
+                            mult *= entry.value.max(0.0);
+                        } else {
+                            mult = (mult + entry.value).max(0.0);
+                        }
+                    }
+                }
+                mult.clamp(0.0, 5.0)
+            });
+            if in_heal <= 0.01 {
+                return false;
+            }
             if let Some(vitals) = self.vitals_comp_mut() {
                 if vitals.vitals.death().is_none() {
-                    vitals.vitals.heal(delta);
+                    vitals.vitals.heal(delta * in_heal);
                     return true;
                 }
             }

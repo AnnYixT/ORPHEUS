@@ -582,6 +582,8 @@ pub(super) struct Bundle {
     #[serde(default)]
     critical_profiles: BTreeMap<String, profiles::CriticalProfile>,
     #[serde(default)]
+    tuning_floats: BTreeMap<String, f64>,
+    #[serde(default)]
     static_sight_masks: BTreeMap<String, u16>,
     #[serde(default)]
     ray_receiver_catalog: ray_receivers::RawRayReceiverCatalog,
@@ -815,6 +817,7 @@ pub struct GraphStoreInner {
     pub(super) static_ray_profiles: BTreeMap<u64, u16>,
     pub(super) static_sight_masks: BTreeMap<u64, u16>,
     pub(super) critical_profiles: BTreeMap<u64, profiles::CriticalProfile>,
+    pub(super) tuning_floats: BTreeMap<u64, f64>,
     ray_receiver_catalog: ray_receivers::RayReceiverCatalog,
     pub(super) enemies: EnemyCatalog,
     pub(super) missing: Vec<u32>,

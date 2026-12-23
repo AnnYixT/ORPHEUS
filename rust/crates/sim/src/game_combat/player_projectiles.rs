@@ -263,7 +263,9 @@ impl RoomSimulation {
                                 .into(),
                             ));
                         }
-                    } else if !candidates.iter().any(|(cw, _)| *cw == w) {
+                    } else if !candidates.iter().any(|(cw, _)| *cw == w)
+                        || self.actor_is_invulnerable(w, context.tick)
+                    {
                         detach_missing_barrier = true;
                     }
                 }
@@ -886,8 +888,9 @@ impl RoomSimulation {
                             let instant_heal = if is_over_time_dart {
                                 let rem = impact.damage * 0.75;
                                 if let Some(mut entry) = self.actor_status_mut(impact.entity) {
+                                    let existing = f64::from(entry.hot_ticks) * entry.hot_per_tick;
                                     entry.hot_ticks = 37;
-                                    entry.hot_per_tick = rem / 37.0;
+                                    entry.hot_per_tick = (existing + rem) / 37.0;
                                     entry.hot_source = owner.entity;
                                 }
                                 impact.damage * 0.25
@@ -925,8 +928,9 @@ impl RoomSimulation {
                             dot_impact.damage = impact.damage * 0.25;
                             let rem = impact.damage * 0.75;
                             if let Some(mut entry) = self.actor_status_mut(impact.entity) {
+                                let existing = f64::from(entry.dot_ticks) * entry.dot_per_tick;
                                 entry.dot_ticks = 37;
-                                entry.dot_per_tick = rem / 37.0;
+                                entry.dot_per_tick = (existing + rem) / 37.0;
                                 entry.dot_source = owner.entity;
                             }
                             if self

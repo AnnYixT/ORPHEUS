@@ -50,3 +50,34 @@ where
     }
     Ok(out)
 }
+
+impl super::GraphStore {
+    /// Authored float value for a `STU_AA802F91` (`0x0F48...`) tuning asset referenced by
+    /// `STU_082FA44E` / `STU_D9BDAA46`.
+    pub fn tuning_float(&self, guid: u64) -> Option<f64> {
+        self.0.tuning_floats.get(&guid).copied()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::GraphStore;
+
+    #[test]
+    fn tuning_float_parses_from_bundle_json() {
+        let store = GraphStore::from_json(
+            serde_json::json!({
+                "version": 1,
+                "graphs": [],
+                "bodies": {},
+                "missing": [],
+                "tuning_floats": { "0x0F4800000000015D": 350.0 }
+            })
+            .to_string()
+            .as_bytes(),
+        )
+        .unwrap();
+        assert_eq!(store.tuning_float(0x0F48_0000_0000_015D), Some(350.0));
+        assert_eq!(store.tuning_float(0x0F48_0000_0000_9999), None);
+    }
+}

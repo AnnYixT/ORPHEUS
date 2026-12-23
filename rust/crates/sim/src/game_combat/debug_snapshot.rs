@@ -65,18 +65,21 @@ impl RoomSimulation {
     ) -> Actor {
         let pose = player.mover.pose();
         let vitals = player.vitals();
-        let (armor, shields, temporary_shields, max_health) =
-            vitals.map_or((0.0, 0.0, 0.0, None), |v| {
-                let (_base, a, s, ts, _ta, max) = v.pool_breakdown();
-                (a, s, ts, Some(max))
+        let (armor, shields, temporary_shields, temporary_armor, max_health) =
+            vitals.map_or((0.0, 0.0, 0.0, 0.0, None), |v| {
+                let (_base, a, s, ts, ta, max) = v.pool_breakdown();
+                (a, s, ts, ta, Some(max))
             });
         let tick = self.spatial().spatial_frame.as_ref().map_or(0, |(t, _)| *t);
         let status = self.world.get::<ActorStatusComponent>(ecs_entity);
-        let active_until = |opt: Option<u32>| opt.is_some_and(|until| tick <= until);
-        let (in_dmg_mult, cc_from_mod) = player.runtime.as_ref().map_or((1.0, false), |r| {
-            let (_, in_dmg, _, _, cc) = r.combat_modifiers();
-            (in_dmg, cc)
-        });
+        let active_until = |opt: Option<u32>| opt.is_some_and(|until| tick < until);
+        let (in_dmg_mult, in_heal_mult, cc_from_mod) =
+            player.runtime.as_ref().map_or((1.0, 1.0, false), |r| {
+                let (_, in_dmg, _, in_heal, cc) = r.combat_modifiers();
+                (in_dmg, in_heal, cc)
+            });
+        let recalling = player.runtime.as_ref().is_some_and(|r| r.is_recalling());
+        let hacked_from_vm = player.runtime.as_ref().is_some_and(|r| r.is_hacked());
         let deflect = player.runtime.as_ref().and_then(|r| {
             r.deflect_state().map(|d| DebugDeflectState {
                 reflect: d.reflect,
@@ -108,15 +111,25 @@ impl RoomSimulation {
             armor,
             shields,
             temporary_shields,
+            temporary_armor,
             incoming_damage_mult: in_dmg_mult,
-            stunned: status.is_some_and(|s| active_until(s.stunned_until)),
+            heal_amp: if in_heal_mult <= 0.01 {
+                0.0
+            } else {
+                in_heal_mult
+            },
+            stunned: player.mover.is_stunned()
+                || status.is_some_and(|s| active_until(s.stunned_until)),
             sleeping: status.is_some_and(|s| active_until(s.sleep_until)),
-            hacked: status.is_some_and(|s| active_until(s.hacked_until)),
+            hacked: hacked_from_vm || status.is_some_and(|s| active_until(s.hacked_until)),
             invulnerable: invulnerable_tag
+                || recalling
+                || in_dmg_mult <= 0.001
                 || status.is_some_and(|s| active_until(s.invulnerable_until)),
             cc_immune: cc_from_mod || status.is_some_and(|s| active_until(s.cc_immune_until)),
             rooted: status.is_some_and(|s| active_until(s.rooted_until)),
-            anti_heal: status.is_some_and(|s| active_until(s.anti_heal_until)),
+            anti_heal: in_heal_mult <= 0.01
+                || status.is_some_and(|s| active_until(s.anti_heal_until)),
             deflect,
             damage_blocked,
             script_active: player.runtime.is_some(),

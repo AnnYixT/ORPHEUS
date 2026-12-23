@@ -83,6 +83,16 @@ impl RoomScriptWorld<'_> {
     }
 
     pub(super) fn ecs_native(&self, site: Site, config: &Json) -> Option<Value> {
+        if config.get("$").and_then(Json::as_str) == Some("STU_082FA44E") {
+            let param = config.get("m_DBF61E9A")?;
+            if param.get("$").and_then(Json::as_str) == Some("STU_D9BDAA46") {
+                let hex = param.get("m_DBF61E9A").and_then(Json::as_str)?;
+                let raw = hex.strip_prefix("0x").or_else(|| hex.strip_prefix("0X"))?;
+                let guid = u64::from_str_radix(raw, 16).ok()?;
+                return crate::body_ruleset::tuning_float(self.graphs(), guid).map(Value::Float);
+            }
+            return None;
+        }
         if self.npc_pair().is_some() {
             return self.npc_native(site, config);
         }
@@ -443,6 +453,17 @@ impl RoomScriptWorld<'_> {
                 {
                     Some(0)
                 }
+                EntityRelation::OwningController | EntityRelation::CurrentPossessor => {
+                    let frame = self.spatial_frame()?;
+                    if !crate::script_expr::valid_entity(entity)
+                        || frame.is_retired(entity)
+                        || frame.is_unowned_body(entity)
+                    {
+                        Some(0)
+                    } else {
+                        frame.actor_controller(entity)
+                    }
+                }
                 EntityRelation::PossessedBody => self.spatial_frame()?.controller_body(entity),
                 _ => None,
             };
@@ -464,10 +485,14 @@ impl RoomScriptWorld<'_> {
             {
                 Some(sub.controller)
             }
-            // A damage receiver can query the attacker, not only its own body.
-            EntityRelation::OwningController => {
+            // A damage receiver or status script can query an attacker's owning
+            // controller / current possessor, not only its own body.
+            EntityRelation::OwningController | EntityRelation::CurrentPossessor => {
                 let frame = self.spatial_frame()?;
-                if frame.is_retired(entity) || frame.is_unowned_body(entity) {
+                if !crate::script_expr::valid_entity(entity)
+                    || frame.is_retired(entity)
+                    || frame.is_unowned_body(entity)
+                {
                     Some(0)
                 } else {
                     frame.actor_controller(entity)

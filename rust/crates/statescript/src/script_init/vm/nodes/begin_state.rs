@@ -499,8 +499,7 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             "STUStatescriptStateHealthPool" => {
                 if registration.shape(is_health_capacity_pool(node)) {
                     StateKind::HealthCapacity
-                } else if is_base_health_pool(node)
-                    || named_temporary_shield(node, key.raw).is_some()
+                } else if is_base_health_pool(node) || named_temporary_pool(node, key.raw).is_some()
                 {
                     StateKind::HealthPool { pool: None }
                 } else if is_wave_health_pool(node) {

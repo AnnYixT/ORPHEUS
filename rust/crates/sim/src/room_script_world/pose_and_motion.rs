@@ -193,9 +193,11 @@ impl RoomScriptWorld<'_> {
             return false;
         };
         let forward = direction_for_angles(pose.movement.yaw, 0);
-        let right = [forward[2], 0.0, -forward[0]];
-        let fwd_in = f64::from(pose.throttles[0]);
-        let right_in = f64::from(pose.throttles[1]);
+        // Match physics/src/mover_kinematics.rs:184-185 right-strafe sign and
+        // lifecycle.rs:1168 throttle ordering ([command.right, command.forward]).
+        let right = [-forward[2], 0.0, forward[0]];
+        let right_in = f64::from(pose.throttles[0]);
+        let fwd_in = f64::from(pose.throttles[1]);
         let raw = if fwd_in != 0.0 || right_in != 0.0 {
             [
                 forward[0] * fwd_in + right[0] * right_in,
@@ -290,6 +292,7 @@ impl RoomScriptWorld<'_> {
         if site.entity != sub.entity {
             return None;
         }
+        let entity = sub.entity;
         let pose = self.pose_mut()?;
         let trail: Vec<[f64; 3]> = pose
             .recall_history
@@ -306,6 +309,18 @@ impl RoomScriptWorld<'_> {
             elapsed_ticks: 0,
             total_ticks: 56,
         });
+        if let Some(frame) = self.env().spatial_frame.clone() {
+            if let Some(outbox) = self.requests_mut() {
+                let _ = outbox.script_requests.queue_message(
+                    &frame,
+                    entity,
+                    RoomMessage {
+                        id: 0x0240_0000_0000_0c72,
+                        parameters: crate::script_wire::Variables::new(),
+                    },
+                );
+            }
+        }
         Some(dest)
     }
 

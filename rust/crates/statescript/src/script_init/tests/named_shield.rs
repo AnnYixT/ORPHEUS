@@ -293,3 +293,41 @@ fn named_shield_decay_uses_the_live_rate_and_retires_at_zero() {
     );
     assert_eq!(world.decays, expected_calls);
 }
+
+#[test]
+fn named_temporary_pool_accepts_armour_with_bcfdd2e9_cap() {
+    let raw = node(
+        0,
+        "STU_783B4CF0",
+        Some(0),
+        json!({
+            "m_0E8A5C8E": {"$" : "STUConfigVarBool", "m_value": 1},
+            "m_64839023": {"$" : "STUConfigVarBool", "m_value": 0},
+            "m_7E8B666C": 1,
+            "m_7BE02F89": {
+                "$": "STUConfigVarIdentifier",
+                "m_identifier": "0x0D800000000032B3",
+                "m_resourceKey": null
+            },
+            "m_BCFDD2E9": var(6581, false),
+            "m_FA3ECC43": {"$": "STU_B5A0CAF0"},
+            "m_69A20070": {"$": "STU_FEDD683C", "m_entity": {"$": "STU_B5A0CAF0"}},
+            "m_4895B8B6": null,
+            "m_FF79E783": null,
+            "m_AF1104D0": null,
+            "m_BFA825EA": null,
+        }),
+    );
+    let mut parsed = raw;
+    parsed["remote"] = json!(5);
+    let fixture = graph(SHIELD, vec![parsed], json!([0]), json!([]));
+    let graphs = store(vec![fixture]);
+    let decoded = graphs.graph(SHIELD).unwrap().node(0).unwrap();
+    assert_eq!(
+        crate::script_init::shapes::named_temporary_pool(decoded, 0),
+        Some((
+            crate::script_runtime::PoolKind::Armour,
+            0x0D80_0000_0000_32B3
+        ))
+    );
+}

@@ -322,10 +322,10 @@ impl PlayerBodyState {
     pub fn debug_actor(&self) -> Actor {
         let pose = self.mover.pose();
         let vitals = self.vitals();
-        let (armor, shields, temporary_shields, max_health) =
-            vitals.map_or((0.0, 0.0, 0.0, None), |v| {
-                let (_base, a, s, ts, _ta, max) = v.pool_breakdown();
-                (a, s, ts, Some(max))
+        let (armor, shields, temporary_shields, temporary_armor, max_health) =
+            vitals.map_or((0.0, 0.0, 0.0, 0.0, None), |v| {
+                let (_base, a, s, ts, ta, max) = v.pool_breakdown();
+                (a, s, ts, ta, Some(max))
             });
         Actor {
             entity: self.id.entity,
@@ -342,7 +342,9 @@ impl PlayerBodyState {
             armor,
             shields,
             temporary_shields,
+            temporary_armor,
             incoming_damage_mult: 1.0,
+            heal_amp: 1.0,
             stunned: false,
             sleeping: false,
             hacked: false,
