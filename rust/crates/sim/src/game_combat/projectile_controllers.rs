@@ -37,6 +37,25 @@ pub fn has_termination_script(graphs: &GraphStore, definition: u64) -> bool {
         })
 }
 
+fn has_remote_activation_script(graphs: &GraphStore, definition: u64) -> bool {
+    graphs
+        .persistent_projectile(definition)
+        .is_some_and(|body| {
+            body.graphs
+                .iter()
+                .filter_map(|binding| graphs.graph(binding.graph?))
+                .any(|graph| {
+                    graph.nodes.iter().any(|node| {
+                        node.class == "STUStatescriptEntryGameMessage"
+                            && node
+                                .field("m_gameMessage.m_gameMessage")
+                                .and_then(asset_guid)
+                                .is_some_and(|msg| msg != 0 && msg != PROJECTILE_TERMINATED)
+                    })
+                })
+        })
+}
+
 pub struct FlightPull {
     pub activate: u64,
     pub radius: f64,
@@ -336,10 +355,14 @@ impl RoomSimulation {
         expired: bool,
         tick: u32,
     ) -> bool {
-        let Some((wire, velocity)) = self
-            .world
-            .get::<AdmittedFlight>(flight)
-            .and_then(|active| Some((active.flight.script_entity?, active.flight.velocity())))
+        let Some((wire, velocity, is_remote_sticky)) =
+            self.world.get::<AdmittedFlight>(flight).and_then(|active| {
+                Some((
+                    active.flight.script_entity?,
+                    active.flight.velocity(),
+                    active.flight.is_remote_sticky_mine(),
+                ))
+            })
         else {
             return false;
         };
@@ -356,12 +379,24 @@ impl RoomSimulation {
                 .as_ref()
                 .is_some_and(|(graphs, _)| has_termination_script(graphs, dep.definition))
         });
+        let has_remote_activation = self.deployable(wire).is_some_and(|dep| {
+            self.config()
+                .script_graphs
+                .as_ref()
+                .is_some_and(|(graphs, _)| has_remote_activation_script(graphs, dep.definition))
+        });
         if let Some(mut dep) = self.deployable_mut(wire) {
             if dep.projectile_controller_stopped {
                 return true;
             }
             dep.position = point;
             dep.projectile_velocity = if impact { [0.0; 3] } else { velocity };
+            if impact && !expired && is_remote_sticky && has_remote_activation && dep.pull.is_none()
+            {
+                // Persistent remote-detonated sticky mines (e.g. Concussion Mine)
+                // stick in place without stopping their controller or firing 0x59D.
+                return false;
+            }
             dep.projectile_controller_stopped = true;
             if has_termination {
                 let owner = dep.owner;

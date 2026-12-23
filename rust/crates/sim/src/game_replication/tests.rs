@@ -5455,3 +5455,46 @@ fn ineligible_windows_pause_candidate_and_resume_restarts_history_from_the_curre
         }
     }
 }
+
+#[test]
+fn mandatory_correction_survives_ack_floor_without_future_movement() {
+    let body_id = BodyId {
+        entity: 0x0400_0042,
+        generation: 1,
+    };
+    let mut history = CorrectionHistory::new(body_id.entity, body_id.generation);
+    history.swept_motion(10, 16_000);
+    let pose = crate::world::Movement {
+        frame: Some(10),
+        position: [12.0, 1.0, 34.0],
+        ..crate::world::Movement::default()
+    };
+    assert!(history.record(pose));
+
+    let mut world = WorldDelivery::new(OWNER);
+    world.body = Some(Body {
+        id: body_id,
+        hero: 0x02E0_0000_0000_0042,
+        skin: SkinTheme::default(),
+    });
+    world.created.insert(body_id.entity);
+    world.detached_motion = Some((body_id, history));
+    // Simulate client input_lead far ahead of the server correction tick.
+    world.last_command_ack = Some(25);
+
+    let mut egress = GameEgress::default();
+    let sent = world
+        .send_frame(10, Vec::new(), false, None, &mut egress, |payload| {
+            assert!(
+                !payload.is_empty(),
+                "mandatory owner correction payload must be encoded"
+            );
+            Ok::<_, ()>(1)
+        })
+        .expect("send_frame must not fail with WorldError::FutureMovement");
+    assert_eq!(
+        sent.records,
+        vec![RecordSource::Movement(0)],
+        "mandatory correction at frame<=tick must still be sent when last_command_ack > tick + ACK_LEAD"
+    );
+}

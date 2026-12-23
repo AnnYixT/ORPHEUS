@@ -50,7 +50,15 @@ mod win_input {
     const MOUSEEVENTF_LEFTUP: u32 = 0x0004;
     const MOUSEEVENTF_RIGHTDOWN: u32 = 0x0008;
     const MOUSEEVENTF_RIGHTUP: u32 = 0x0010;
+    const SW_HIDE: i32 = 0;
     const SW_RESTORE: i32 = 9;
+    const SWP_NOZORDER: u32 = 0x0004;
+    const SWP_NOACTIVATE: u32 = 0x0010;
+    const SWP_HIDEWINDOW: u32 = 0x0080;
+    const GWL_EXSTYLE: i32 = -20;
+    const WS_EX_TOOLWINDOW: isize = 0x0000_0080;
+    const WS_EX_APPWINDOW: isize = 0x0004_0000;
+    const WS_EX_NOACTIVATE: isize = 0x0800_0000;
     const ASFW_ANY: u32 = 0xFFFF_FFFF;
     const WM_KEYDOWN: u32 = 0x0100;
     const WM_KEYUP: u32 = 0x0101;
@@ -133,6 +141,17 @@ mod win_input {
         fn SetFocus(hwnd: *mut c_void) -> *mut c_void;
         fn ShowWindow(hwnd: *mut c_void, cmd_show: i32) -> i32;
         fn SetForegroundWindow(hwnd: *mut c_void) -> i32;
+        fn SetWindowPos(
+            hwnd: *mut c_void,
+            hwnd_insert_after: *mut c_void,
+            x: i32,
+            y: i32,
+            cx: i32,
+            cy: i32,
+            flags: u32,
+        ) -> i32;
+        fn GetWindowLongPtrW(hwnd: *mut c_void, index: i32) -> isize;
+        fn SetWindowLongPtrW(hwnd: *mut c_void, index: i32, new_long: isize) -> isize;
         fn SetCursorPos(x: i32, y: i32) -> i32;
         fn SendInput(c_inputs: u32, p_inputs: *const Input, cb_size: i32) -> u32;
         fn PostMessageW(hwnd: *mut c_void, msg: u32, wparam: usize, lparam: isize) -> i32;
@@ -160,27 +179,30 @@ mod win_input {
         let target = unsafe { &mut *(lparam as *mut EnumTarget) };
         let mut win_pid: u32 = 0;
         unsafe { GetWindowThreadProcessId(hwnd, &mut win_pid) };
-        if win_pid == target.pid && unsafe { IsWindowVisible(hwnd) } != 0 {
-            let mut rect = Rect {
-                left: 0,
-                top: 0,
-                right: 0,
-                bottom: 0,
-            };
-            if unsafe { GetWindowRect(hwnd, &mut rect) } != 0 {
-                let w = rect.right - rect.left;
-                let h = rect.bottom - rect.top;
-                if w >= 100 && h >= 100 {
-                    let cls = read_class_name(hwnd);
-                    let is_tank = cls.eq_ignore_ascii_case("TankWindowClass");
-                    let area = i64::from(w) * i64::from(h);
-                    if is_tank || (!target.found_tank && area > target.best_area) {
-                        target.best_hwnd = hwnd;
-                        target.best_area = area;
-                        target.best_class = cls;
-                        if is_tank {
-                            target.found_tank = true;
-                            return 0;
+        if win_pid == target.pid {
+            let cls = read_class_name(hwnd);
+            if cls.eq_ignore_ascii_case("TankWindowClass") {
+                target.best_hwnd = hwnd;
+                target.best_class = cls;
+                target.found_tank = true;
+                return 0;
+            }
+            if !target.found_tank && unsafe { IsWindowVisible(hwnd) } != 0 {
+                let mut rect = Rect {
+                    left: 0,
+                    top: 0,
+                    right: 0,
+                    bottom: 0,
+                };
+                if unsafe { GetWindowRect(hwnd, &mut rect) } != 0 {
+                    let w = rect.right - rect.left;
+                    let h = rect.bottom - rect.top;
+                    if w >= 100 && h >= 100 {
+                        let area = i64::from(w) * i64::from(h);
+                        if area > target.best_area {
+                            target.best_hwnd = hwnd;
+                            target.best_area = area;
+                            target.best_class = cls;
                         }
                     }
                 }
@@ -209,6 +231,29 @@ mod win_input {
             return Err(io::Error::last_os_error());
         }
         Ok(())
+    }
+
+    pub(super) fn hide_process_window(pid: u32) -> io::Result<bool> {
+        let (hwnd, _) = find_target_window(pid);
+        if hwnd.is_null() {
+            return Ok(false);
+        }
+        unsafe {
+            let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            let next_style = (ex_style | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) & !WS_EX_APPWINDOW;
+            let _ = SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next_style);
+            let _ = SetWindowPos(
+                hwnd,
+                ptr::null_mut(),
+                -32000,
+                -32000,
+                320,
+                240,
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_HIDEWINDOW,
+            );
+            let _ = ShowWindow(hwnd, SW_HIDE);
+        }
+        Ok(true)
     }
 
     pub(super) fn focus_process_window(pid: u32) -> io::Result<FocusInfo> {
@@ -402,6 +447,18 @@ mod win_input {
                 },
             },
         })
+    }
+}
+
+pub fn hide_process_window(pid: u32) -> io::Result<bool> {
+    #[cfg(windows)]
+    {
+        win_input::hide_process_window(pid)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = pid;
+        Ok(false)
     }
 }
 

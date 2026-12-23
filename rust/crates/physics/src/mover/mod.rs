@@ -720,11 +720,19 @@ impl Mover {
                 settings.run_strafe = settings.run_strafe.max(roll_speed);
             }
         }
-        self.pose.speed_scale = if base_settings.run_forward > 1.0e-6 {
-            (settings.run_forward / base_settings.run_forward) as f32
-        } else {
-            1.0
-        };
+        #[cfg(feature = "lua-mods")]
+        {
+            self.pose.speed_scale =
+                if self.mod_speed_scale > 0.0 && self.mod_speed_scale.is_finite() {
+                    self.mod_speed_scale as f32
+                } else {
+                    1.0
+                };
+        }
+        #[cfg(not(feature = "lua-mods"))]
+        {
+            self.pose.speed_scale = 1.0;
+        }
         let blockers = if settings.character_collision != 0 {
             blockers
         } else {

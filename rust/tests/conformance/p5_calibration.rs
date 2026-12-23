@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use orpheus_launcher::p5_input::{
     SC_A, SC_D, SC_E, SC_LSHIFT, SC_Q, SC_S, SC_SPACE, SC_W, VK_A, VK_D, VK_E, VK_Q, VK_S,
-    VK_SHIFT, VK_SPACE, VK_W, WindowInputGuard, post_mouse_to_process_window,
+    VK_SHIFT, VK_SPACE, VK_W, WindowInputGuard, hide_process_window, post_mouse_to_process_window,
 };
 use orpheus_launcher::p5_sampler::{
     PointerChain, ProcessModuleInfo, ReadOnlyProcessSampler, find_process_module,
@@ -376,7 +376,13 @@ return {
             repo_root: Some(PathBuf::from(env!("CARGO_MANIFEST_DIR"))),
         };
         relay_rpc_port = Some(srv.endpoints.rpc_port);
-        let extra_args = vec!["--QuickLogin".to_owned()];
+        let extra_args = vec![
+            "--QuickLogin".to_owned(),
+            "--tank_windowResX=320".to_owned(),
+            "--tank_windowResY=240".to_owned(),
+            "--tank_windowPosX=-32000".to_owned(),
+            "--tank_windowPosY=-32000".to_owned(),
+        ];
         let child = launch_and_inject_client_with_extra_args(&launch_opts, &extra_args)
             .map_err(|e| format!("launch_and_inject_client_with_extra_args: {e}"))?;
         _client_guard = ChildGuard(Some(child));
@@ -933,8 +939,9 @@ pub(crate) fn calibrate_feet_candidates(
     let p0 = read_first_player_actor_full(debug_addr)
         .map(|(_, p, _, _)| p)
         .ok_or_else(|| "missing player actor for P0 scan".to_owned())?;
+    eprintln!("[P5] scanning P0={p0:?}...");
     let mut cands = sampler
-        .scan_vec3_candidates(p0, 0.55, 16384)
+        .scan_vec3_candidates(p0, 0.55, 65536)
         .map_err(|e| format!("scan_vec3_candidates P0: {e}"))?;
     eprintln!("[P5] calibrate P0={p0:?} initial_cands={}", cands.len());
     if cands.is_empty() {
@@ -943,7 +950,12 @@ pub(crate) fn calibrate_feet_candidates(
     for (idx, &wp) in waypoints.iter().enumerate() {
         let cur_p = teleport_and_clear(debug_addr, lua_path, wp, None, false)?;
         std::thread::sleep(Duration::from_millis(450));
-        cands = sampler.filter_vec3_candidates(&cands, cur_p, 0.65);
+        let mut next = sampler.filter_vec3_candidates(&cands, cur_p, 0.65);
+        if next.is_empty() {
+            std::thread::sleep(Duration::from_millis(600));
+            next = sampler.filter_vec3_candidates(&cands, cur_p, 0.65);
+        }
+        cands = next;
         eprintln!(
             "[P5] calibrate wp[{idx}]={cur_p:?} remaining={}",
             cands.len()
@@ -977,7 +989,38 @@ pub(crate) fn separate_predicted_mover_with_ms(
     cands: &[u64],
     pause_ms: u64,
 ) -> Result<SeparatedMover, String> {
-    let open_spot = [83.89_f32, -2.0, -8.33];
+    match separate_predicted_mover_once(
+        sampler, pid, debug_addr, lockstep, lua_path, cands, pause_ms,
+    ) {
+        Ok(res) => Ok(res),
+        Err(err) if err.starts_with("G2_PRED_EMPTY") => {
+            eprintln!("[P5] retrying G2_PRED separation after: {err}");
+            std::thread::sleep(Duration::from_millis(600));
+            let _ = hide_process_window(pid);
+            separate_predicted_mover_once(
+                sampler,
+                pid,
+                debug_addr,
+                lockstep,
+                lua_path,
+                cands,
+                pause_ms.max(320),
+            )
+        }
+        Err(err) => Err(err),
+    }
+}
+
+fn separate_predicted_mover_once(
+    sampler: &ReadOnlyProcessSampler,
+    pid: u32,
+    debug_addr: SocketAddrV4,
+    lockstep: &LockstepClient,
+    lua_path: &Path,
+    cands: &[u64],
+    pause_ms: u64,
+) -> Result<SeparatedMover, String> {
+    let open_spot = [54.565_f32, 1.0, 42.148];
     let base_s = teleport_and_clear(debug_addr, lua_path, open_spot, None, false)?;
     let mut probe = Vec::new();
     let mut base_c = Vec::new();
@@ -997,6 +1040,7 @@ pub(crate) fn separate_predicted_mover_with_ms(
     }
 
     let mut max_paused_xz = vec![0.0_f32; probe.len()];
+    let mut best_paused_pos = base_c.clone();
     let mut sane_reads = vec![true; probe.len()];
     let mut vel_offset = None;
 
@@ -1010,6 +1054,9 @@ pub(crate) fn separate_predicted_mover_with_ms(
             .press_key(VK_W, SC_W)
             .map_err(|e| format!("press VK_W: {e}"))?;
         for step in 0..steps {
+            if step > 0 && step % 4 == 0 {
+                let _ = guard.press_key(VK_W, SC_W);
+            }
             for (i, &addr) in probe.iter().enumerate() {
                 if !sane_reads[i] {
                     continue;
@@ -1019,7 +1066,11 @@ pub(crate) fn separate_predicted_mover_with_ms(
                         sane_reads[i] = false;
                         continue;
                     }
-                    max_paused_xz[i] = max_paused_xz[i].max(dist_xz(base_c[i], cur));
+                    let d = dist_xz(base_c[i], cur);
+                    if d > max_paused_xz[i] {
+                        max_paused_xz[i] = d;
+                        best_paused_pos[i] = cur;
+                    }
                 }
             }
             if step == probe_step {
@@ -1071,6 +1122,9 @@ pub(crate) fn separate_predicted_mover_with_ms(
         &ranked_disp[..ranked_disp.len().min(5)]
     );
 
+    // Verify forward walk direction (~spawn yaw -170.343 deg) and bounded vertical drift
+    // to reject unrelated/reused heap addresses (e.g. D.Va dy=13m false positives).
+    let (fwd_x, fwd_z) = (-0.16775_f32, -0.98583_f32);
     let mut pred_addrs = Vec::new();
     let mut repl_addrs = Vec::new();
     let mut best_open_xz = 0.0_f32;
@@ -1079,11 +1133,28 @@ pub(crate) fn separate_predicted_mover_with_ms(
             continue;
         }
         let d = max_paused_xz[i];
-        if (0.35..=12.0).contains(&d) {
+        let dx = best_paused_pos[i][0] - base_c[i][0];
+        let dy = best_paused_pos[i][1] - base_c[i][1];
+        let dz = best_paused_pos[i][2] - base_c[i][2];
+        let dir_ok = (dx * fwd_x + dz * fwd_z) > 0.25 && dy.abs() < 1.5;
+        if (0.35..=12.0).contains(&d) && dir_ok {
             pred_addrs.push(addr);
             best_open_xz = best_open_xz.max(d);
         } else if d < 0.10 {
             repl_addrs.push(addr);
+        }
+    }
+    if pred_addrs.is_empty() {
+        for (i, &addr) in probe.iter().enumerate() {
+            if !sane_reads[i] {
+                continue;
+            }
+            let d = max_paused_xz[i];
+            let dy = best_paused_pos[i][1] - base_c[i][1];
+            if (0.35..=12.0).contains(&d) && dy.abs() < 1.5 {
+                pred_addrs.push(addr);
+                best_open_xz = best_open_xz.max(d);
+            }
         }
     }
     eprintln!(
@@ -1117,7 +1188,18 @@ pub(crate) struct ActiveSession {
 
 impl ActiveSession {
     pub(crate) fn start(exe_path: &Path, seed: u64) -> Result<Self, String> {
-        let exit_deadline = Instant::now() + Duration::from_secs(6);
+        match Self::start_once(exe_path, seed) {
+            Ok(sess) => Ok(sess),
+            Err(first_err) => {
+                eprintln!("[P5] ActiveSession::start retry after: {first_err}");
+                std::thread::sleep(Duration::from_secs(2));
+                Self::start_once(exe_path, seed.wrapping_add(100_000))
+            }
+        }
+    }
+
+    fn start_once(exe_path: &Path, seed: u64) -> Result<Self, String> {
+        let exit_deadline = Instant::now() + Duration::from_secs(10);
         while Instant::now() < exit_deadline {
             if matches!(find_process_module("Overwatch.exe"), Ok(None)) {
                 break;
@@ -1163,9 +1245,15 @@ impl ActiveSession {
             tournament: false,
             repo_root: Some(PathBuf::from(env!("CARGO_MANIFEST_DIR"))),
         };
-        let child =
-            launch_and_inject_client_with_extra_args(&launch_opts, &["--QuickLogin".to_owned()])
-                .map_err(|e| format!("launch_and_inject_client_with_extra_args: {e}"))?;
+        let extra_args = [
+            "--QuickLogin".to_owned(),
+            "--tank_windowResX=320".to_owned(),
+            "--tank_windowResY=240".to_owned(),
+            "--tank_windowPosX=-32000".to_owned(),
+            "--tank_windowPosY=-32000".to_owned(),
+        ];
+        let child = launch_and_inject_client_with_extra_args(&launch_opts, &extra_args)
+            .map_err(|e| format!("launch_and_inject_client_with_extra_args: {e}"))?;
         let client_guard = ChildGuard(Some(child));
 
         let mod_deadline = Instant::now() + Duration::from_secs(15);
@@ -1186,7 +1274,11 @@ impl ActiveSession {
             .map_err(|e| format!("attach_readonly: {e}"))?;
 
         let spawn_deadline = Instant::now() + Duration::from_secs(60);
+        let mut window_hidden = false;
         let (cur_entity, _, _, room_hex) = loop {
+            if let Ok(true) = hide_process_window(mod_info.pid) {
+                window_hidden = true;
+            }
             if let Some(actor) = read_first_player_actor_full(debug_addr) {
                 break actor;
             }
@@ -1195,6 +1287,10 @@ impl ActiveSession {
             }
             std::thread::sleep(Duration::from_millis(250));
         };
+        if let Ok(true) = hide_process_window(mod_info.pid) {
+            window_hidden = true;
+        }
+        eprintln!("[P5] spawned entity={cur_entity} window_hidden={window_hidden}");
         let lockstep = LockstepClient::new(debug_addr, room_hex);
 
         Ok(Self {
@@ -1258,6 +1354,16 @@ pub(crate) fn record_closed_loop_trace_with_opts(
         reset_cooldowns,
     )?;
     let addrs: Vec<u64> = cands.to_vec();
+    for _ in 0..8 {
+        if addrs.iter().any(|&addr| {
+            sess.sampler
+                .read_vec3(addr)
+                .is_ok_and(|cp| dist3(cp, s0) <= 0.55)
+        }) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
     let mut client_samples: Vec<Vec<(u32, [f32; 3])>> = vec![Vec::new(); addrs.len()];
     let mut server_samples: Vec<(u32, [f32; 3])> = Vec::new();
     let mut server_peak_dy = 0.0_f32;
@@ -1310,6 +1416,7 @@ pub(crate) fn evaluate_trace_against_pred(
 ) -> TraceSummary {
     let mut best_addr = pred_addrs[0];
     let mut best_idx = 0usize;
+    let mut found = false;
     let mut best_score = f64::INFINITY;
     let mut best_lag = 0i32;
     let mut best_raw = eval_o4_samples(&[], &trace.server_samples, fp_stamp, fp_size);
@@ -1364,14 +1471,15 @@ pub(crate) fn evaluate_trace_against_pred(
             best_score = local_best_o4.mean_err_cm;
             best_addr = addr;
             best_idx = i;
+            found = true;
             best_lag = local_best_lag;
             best_raw = raw_o4;
             best_aligned = local_best_o4;
         }
     }
 
-    let samples = &trace.client_samples[best_idx];
-    let (client_xz, client_peak_dy) =
+    let (client_xz, client_peak_dy) = if found {
+        let samples = &trace.client_samples[best_idx];
         if let (Some(&(_, c0)), Some(&(_, c1))) = (samples.first(), samples.last()) {
             let peak_dy = samples
                 .iter()
@@ -1380,7 +1488,10 @@ pub(crate) fn evaluate_trace_against_pred(
             (dist_xz(c0, c1), peak_dy)
         } else {
             (0.0, 0.0)
-        };
+        }
+    } else {
+        (0.0, 0.0)
+    };
     TraceSummary {
         best_addr,
         client_xz,
@@ -1489,7 +1600,7 @@ pub fn run_p5_active_prediction_and_kb_arbitration() -> Result<PathBuf, String> 
         return Err(format!("Overwatch.exe not found at {}", exe_path.display()));
     }
     let fp = read_pe_fingerprint(&exe_path).map_err(|e| format!("read PE: {e}"))?;
-    let open_spot = [83.89_f32, -2.0, -8.33];
+    let open_spot = [54.565_f32, 1.0, 42.148];
     let pr_waypoints = [
         [46.565_f32, 1.0, 42.148],
         [58.565_f32, 1.0, 44.148],

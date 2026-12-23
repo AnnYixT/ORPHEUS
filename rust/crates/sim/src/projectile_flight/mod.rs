@@ -191,7 +191,11 @@ impl ProjectileBallistics {
                 } else {
                     0.0
                 },
-                knockback: Knockback::from_authored(&config["m_modifyHealth"], &mut evaluate),
+                knockback: Knockback::from_authored_with_parent(
+                    &config["m_modifyHealth"],
+                    self_knockback_enabled.then_some(config),
+                    &mut evaluate,
+                ),
                 detonate_on_expiry: config
                     .get("m_EEB99E41")
                     .filter(|value| !value.is_null())
@@ -512,6 +516,12 @@ impl ProjectileFlight {
 
     pub(crate) fn is_piercing(&self) -> bool {
         self.piercing
+    }
+
+    pub(crate) fn is_remote_sticky_mine(&self) -> bool {
+        self.ballistics.blast.is_none()
+            && self.sticky_delay.is_none()
+            && self.ballistics.direct.is_none()
     }
 
     pub(crate) fn barrier_impact_damage(&self) -> f64 {

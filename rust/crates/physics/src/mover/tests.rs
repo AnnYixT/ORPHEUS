@@ -3529,3 +3529,165 @@ fn airborne_jump_cancel_release_keeps_the_pose_velocity_once() {
         );
     }
 }
+
+#[test]
+fn g2_speed_scale_stays_one_and_g7_slot27_and_teleport_reset() {
+    let empty = TriangleIndex::new([]).unwrap();
+    let mut mover = Mover::new(
+        MoverSettings::default(),
+        Arc::new(ContactWorld::new(vec![]).unwrap()),
+        [0.0, 0.0, 0.0],
+        0,
+        0x18,
+    )
+    .unwrap();
+    let speed_mod = BTreeMap::from([(
+        ModifierKey {
+            instance: 1,
+            state: 1,
+            slot: usize::from(crate::mover_modifiers::SPEED_SLOT),
+        },
+        Modifier {
+            index: crate::mover_modifiers::SPEED_SLOT,
+            operation: Operation::Set,
+            value: 2.0,
+            priority: 1.0,
+        },
+    )]);
+    mover.track_modifiers(1, &speed_mod);
+    mover
+        .step(
+            &empty,
+            Command {
+                frame: 1,
+                forward: 127,
+                ..Command::default()
+            },
+            0.016,
+            |_, _| {},
+        )
+        .unwrap();
+    assert_eq!(
+        mover.pose().speed_scale,
+        1.0,
+        "G2: STU_316CFEF2 speed modifier must not double-scale wire speed_scale"
+    );
+
+    let input_lock = BTreeMap::from([(
+        ModifierKey {
+            instance: 1,
+            state: 2,
+            slot: usize::from(crate::mover_modifiers::INPUT_ENABLE_SLOT),
+        },
+        Modifier {
+            index: crate::mover_modifiers::INPUT_ENABLE_SLOT,
+            operation: Operation::Set,
+            value: 0.0,
+            priority: 1.0,
+        },
+    )]);
+    mover.track_modifiers(2, &input_lock);
+    let active = mover.modifiers.at(3);
+    assert_eq!(
+        active.throttles(1.0, 1.0),
+        (0.0, 0.0),
+        "G7: Modifier Slot 27 = 0 must zero throttles"
+    );
+
+    mover.reset_motion_for_teleport();
+    assert_eq!(mover.pose().velocity, [0.0; 3]);
+    assert!(mover.owner_move.is_none());
+}
+
+#[test]
+fn g1_soft_actor_near_92_degree_wall_bot_corner_yields_for_r07_capsule() {
+    use crate::{
+        collision_cache::{Mesh, Triangle},
+        collision_index::SceneTriangle,
+        contact_mesh::ContactMesh,
+        contact_world::{StaticGeometry, StaticShape},
+    };
+    let category: u16 = 0x18;
+    let tris = [
+        [[-10.0, 0.0, -10.0], [-10.0, 0.0, 10.0], [10.0, 0.0, -10.0]],
+        [[-10.0, 0.0, 10.0], [10.0, 0.0, 10.0], [10.0, 0.0, -10.0]],
+        [[0.0, 0.0, -4.0], [0.0, 4.0, -4.0], [0.0, 0.0, 4.0]],
+        [[0.0, 4.0, -4.0], [0.0, 4.0, 4.0], [0.0, 0.0, 4.0]],
+    ];
+    let rays = TriangleIndex::new(tris.map(|vertices| SceneTriangle {
+        vertices,
+        mask: category,
+        surface: 0,
+    }))
+    .unwrap();
+    let mesh = ContactMesh::new(
+        Mesh {
+            vertices: tris.iter().flatten().map(|p| p.map(|a| a as f32)).collect(),
+            triangles: vec![
+                Triangle {
+                    corners: [0, 1, 2],
+                    wings: [-1; 3],
+                    mask: category,
+                    surface: 0,
+                },
+                Triangle {
+                    corners: [3, 4, 5],
+                    wings: [-1; 3],
+                    mask: category,
+                    surface: 0,
+                },
+                Triangle {
+                    corners: [6, 7, 8],
+                    wings: [-1; 3],
+                    mask: category,
+                    surface: 0,
+                },
+                Triangle {
+                    corners: [9, 10, 11],
+                    wings: [-1; 3],
+                    mask: category,
+                    surface: 0,
+                },
+            ],
+        },
+        [1.0; 3],
+        category,
+    )
+    .unwrap();
+    let world = Arc::new(
+        ContactWorld::new(vec![
+            StaticShape::new(StaticGeometry::Mesh(Arc::new(mesh)), None).unwrap(),
+        ])
+        .unwrap(),
+    );
+    let large_settings = MoverSettings {
+        stand_radius: 0.7,
+        ..MoverSettings::default()
+    };
+    let bot = crate::mover_ground::standing_capsule(&MoverSettings::default(), [0.75, 0.0, -1.2]);
+    let mut mover = Mover::new(large_settings, world, [0.71, 0.0, 0.0], 0, category).unwrap();
+    for frame in 1..=20u32 {
+        let mut pending = mover.pending_poses(Command {
+            frame,
+            forward: -127,
+            right: -127,
+            ..Command::default()
+        });
+        mover
+            .step_pending_separated(
+                &rays,
+                &mut pending,
+                0.016,
+                usize::MAX,
+                &[],
+                &[bot],
+                |_, _| {},
+            )
+            .unwrap();
+    }
+    assert!(
+        mover.pose().position[2] < -0.5,
+        "G1: r=0.7 capsule near wall-bot corner must slide along -Z, got {:?}",
+        mover.pose().position
+    );
+}

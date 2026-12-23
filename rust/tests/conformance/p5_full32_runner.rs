@@ -20,7 +20,7 @@ const CASSIDY_GUID: &str = "0x02E0000000000042";
 const HANZO_GUID: &str = "0x02E0000000000005";
 const WRECKING_BALL_GUID: &str = "0x02E00000000001CA";
 
-const OPEN_SPOT: [f32; 3] = [83.89, -2.0, -8.33];
+const OPEN_SPOT: [f32; 3] = [54.565, 1.0, 42.148];
 const PR_WAYPOINTS: [[f32; 3]; 3] = [
     [46.565, 1.0, 42.148],
     [58.565, 1.0, 44.148],
@@ -184,6 +184,21 @@ fn probe_single_hero_live(
         fp.size_of_image,
     );
     slots.push(summarize_slot("secondary_rmb", &rmb_sum));
+
+    // H4: Wrecking Ball RMB leaves him in Ball Roll form; exit back to Crab
+    // form via a brief LShift tap before measuring E (Adaptive Shield).
+    if hero.hero_guid.eq_ignore_ascii_case(WRECKING_BALL_GUID) {
+        let mut exit_dn = false;
+        let _ = record_closed_loop_trace(sess, &cands, OPEN_SPOT, 550, |ms, g| {
+            if (60..180).contains(&ms) && !exit_dn {
+                let _ = g.press_key(VK_SHIFT, SC_LSHIFT);
+                exit_dn = true;
+            } else if ms >= 180 && exit_dn {
+                let _ = g.release_key(VK_SHIFT, SC_LSHIFT);
+                exit_dn = false;
+            }
+        });
+    }
 
     // Slot 3: E (Ability 2)
     let mut e_w = false;
@@ -366,15 +381,60 @@ pub fn run_live_p5_full_32_heroes_prediction_scan() -> Result<PathBuf, String> {
         r"C:\Users\dongl\.gemini\antigravity\brain\e45f5f04-724e-40e6-8070-9f3acfb3359b",
     );
     let json_path = out_dir.join("scratch").join("p5_full32_results.json");
-    let mut suite = P5Full32Suite {
-        client_exe: exe_path.display().to_string(),
-        pe_time_date_stamp: fp.time_date_stamp,
-        pe_size_of_image: fp.size_of_image,
-        heroes: Vec::new(),
+    let filter_ids: Option<Vec<String>> = std::env::var("ORPHEUS_P5_HERO_FILTER")
+        .ok()
+        .map(|raw| {
+            raw.split(',')
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty())
+                .collect::<Vec<_>>()
+        })
+        .filter(|v| !v.is_empty());
+    let mut suite = if filter_ids.is_some() {
+        fs::read_to_string(&json_path)
+            .ok()
+            .and_then(|s| serde_json::from_str::<P5Full32Suite>(&s).ok())
+            .unwrap_or_else(|| P5Full32Suite {
+                client_exe: exe_path.display().to_string(),
+                pe_time_date_stamp: fp.time_date_stamp,
+                pe_size_of_image: fp.size_of_image,
+                heroes: Vec::new(),
+            })
+    } else {
+        P5Full32Suite {
+            client_exe: exe_path.display().to_string(),
+            pe_time_date_stamp: fp.time_date_stamp,
+            pe_size_of_image: fp.size_of_image,
+            heroes: Vec::new(),
+        }
     };
+    let upsert_hero = |suite: &mut P5Full32Suite, summary: HeroLiveP5Summary| -> usize {
+        if let Some(pos) = suite
+            .heroes
+            .iter()
+            .position(|h| h.hero_id.eq_ignore_ascii_case(&summary.hero_id))
+        {
+            suite.heroes[pos] = summary;
+            pos
+        } else {
+            let pos = suite.heroes.len();
+            suite.heroes.push(summary);
+            pos
+        }
+    };
+    let selected_heroes: Vec<&HeroSpec> = corpora
+        .tier1
+        .heroes
+        .iter()
+        .filter(|h| {
+            filter_ids
+                .as_ref()
+                .is_none_or(|ids| ids.iter().any(|id| id == &h.id.to_ascii_lowercase()))
+        })
+        .collect();
 
-    let mut failed_indices: Vec<usize> = Vec::new();
-    for (batch_idx, batch) in corpora.tier1.heroes.chunks(3).enumerate() {
+    let mut failed_indices: Vec<(usize, usize)> = Vec::new();
+    for (batch_idx, batch) in selected_heroes.chunks(1).enumerate() {
         eprintln!(
             "[P5-32] Starting batch {} ({} heroes)",
             batch_idx + 1,
@@ -383,7 +443,7 @@ pub fn run_live_p5_full_32_heroes_prediction_scan() -> Result<PathBuf, String> {
         match ActiveSession::start(&exe_path, 5000 + batch_idx as u64) {
             Ok(mut sess) => {
                 for (i, hero) in batch.iter().enumerate() {
-                    let global_idx = suite.heroes.len();
+                    let sel_idx = batch_idx + i;
                     match probe_single_hero_live(&mut sess, hero, i, &fp) {
                         Ok(summary) => {
                             eprintln!(
@@ -392,33 +452,39 @@ pub fn run_live_p5_full_32_heroes_prediction_scan() -> Result<PathBuf, String> {
                                 summary.max_aligned_mean_cm,
                                 summary.max_aligned_max_cm
                             );
-                            suite.heroes.push(summary);
+                            let _ = upsert_hero(&mut suite, summary);
                         }
                         Err(e) => {
                             eprintln!("[P5-32] {} failed in batch: {e}", hero.id);
-                            failed_indices.push(global_idx);
-                            suite.heroes.push(HeroLiveP5Summary {
-                                hero_id: hero.id.clone(),
-                                hero_name: hero.name.clone(),
-                                hero_guid: hero.hero_guid.clone(),
-                                error: Some(e),
-                                ..HeroLiveP5Summary::default()
-                            });
+                            let global_idx = upsert_hero(
+                                &mut suite,
+                                HeroLiveP5Summary {
+                                    hero_id: hero.id.clone(),
+                                    hero_name: hero.name.clone(),
+                                    hero_guid: hero.hero_guid.clone(),
+                                    error: Some(e),
+                                    ..HeroLiveP5Summary::default()
+                                },
+                            );
+                            failed_indices.push((sel_idx, global_idx));
                         }
                     }
                 }
             }
             Err(e) => {
-                for hero in batch {
-                    let global_idx = suite.heroes.len();
-                    failed_indices.push(global_idx);
-                    suite.heroes.push(HeroLiveP5Summary {
-                        hero_id: hero.id.clone(),
-                        hero_name: hero.name.clone(),
-                        hero_guid: hero.hero_guid.clone(),
-                        error: Some(format!("batch session start: {e}")),
-                        ..HeroLiveP5Summary::default()
-                    });
+                for (i, hero) in batch.iter().enumerate() {
+                    let sel_idx = batch_idx + i;
+                    let global_idx = upsert_hero(
+                        &mut suite,
+                        HeroLiveP5Summary {
+                            hero_id: hero.id.clone(),
+                            hero_name: hero.name.clone(),
+                            hero_guid: hero.hero_guid.clone(),
+                            error: Some(format!("batch session start: {e}")),
+                            ..HeroLiveP5Summary::default()
+                        },
+                    );
+                    failed_indices.push((sel_idx, global_idx));
                 }
             }
         }
@@ -426,8 +492,8 @@ pub fn run_live_p5_full_32_heroes_prediction_scan() -> Result<PathBuf, String> {
     }
 
     // Isolated 1-hero fallback retry for any failed heroes
-    for (retry_i, global_idx) in failed_indices.into_iter().enumerate() {
-        let Some(hero) = corpora.tier1.heroes.get(global_idx) else {
+    for (retry_i, (sel_idx, global_idx)) in failed_indices.into_iter().enumerate() {
+        let Some(hero) = selected_heroes.get(sel_idx) else {
             continue;
         };
         eprintln!("[P5-32] Isolated retry for {}", hero.id);
@@ -481,10 +547,14 @@ fn render_p5_full32_report(suite: &P5Full32Suite) -> String {
             h.slots.iter().find(|s| s.slot == name).map_or_else(
                 || "-".to_owned(),
                 |s| {
-                    format!(
-                        "{:.1}/{:.1}cm (c={:.2} s={:.2})",
-                        s.aligned_mean_cm, s.aligned_max_cm, s.client_xz, s.server_xz
-                    )
+                    if s.verdict == "SETUP_FAILED" || s.matched_samples == 0 {
+                        "SETUP_FAILED".to_owned()
+                    } else {
+                        format!(
+                            "{:.1}/{:.1}cm (c={:.2} s={:.2})",
+                            s.aligned_mean_cm, s.aligned_max_cm, s.client_xz, s.server_xz
+                        )
+                    }
                 },
             )
         };

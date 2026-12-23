@@ -1384,6 +1384,27 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         self.follow(id, node, "m_outPlug", caller, depth)?;
         Ok(true)
     }
+
+    pub(in crate::script_init) fn set_move_request(
+        &mut self,
+        key: StateKey,
+        destination: [f64; 3],
+        speed: f64,
+    ) {
+        let max_axis = MAX_MOVEMENT_AXIS;
+        if speed > 0.0
+            && speed <= max_axis
+            && destination
+                .iter()
+                .all(|&axis| (-max_axis..=max_axis).contains(&axis))
+        {
+            if let Some(state) = self.state_mut(key) {
+                state.kind = StateKind::MoveTo {
+                    movement: Some((destination, speed)),
+                };
+            }
+        }
+    }
 }
 
 pub(super) fn adjust_timed_move_destination(position: [f64; 3], destination: &mut [f64; 3]) {
@@ -1399,4 +1420,42 @@ pub(super) fn adjust_timed_move_destination(position: [f64; 3], destination: &mu
         destination[2] -= dz * pull;
     }
     destination[1] -= 1.4;
+}
+
+pub(in crate::script_init) fn apply_move_to_surface_offset(
+    vm: &mut Vm<'_, '_, '_>,
+    key: StateKey,
+    node: &Node,
+    destination: &mut [f64; 3],
+) {
+    let normal_cfg = field(&node.fields, "m_7183E9CE");
+    let offset_cfg = field(&node.fields, "m_86EA271E");
+    if normal_cfg.is_null() || offset_cfg.is_null() {
+        return;
+    }
+    let Some(Value::Vector(normal)) = vm.evaluate(key.instance, node, normal_cfg, None) else {
+        return;
+    };
+    let Some(offset) = vm
+        .evaluate(key.instance, node, offset_cfg, None)
+        .and_then(pool_number)
+        .filter(|o| o.is_finite() && *o > 0.0)
+    else {
+        return;
+    };
+    let len = normal[0].hypot(normal[1]).hypot(normal[2]);
+    if !len.is_finite() || len <= 1e-4 {
+        return;
+    }
+    let [nx, ny, nz] = normal.map(|c| c / len);
+    destination[0] += nx * offset;
+    destination[2] += nz * offset;
+    let site = vm.site(key.instance, node);
+    if let Some(pos) = vm.world.position(site.entity) {
+        if destination[1] > pos[1] + 0.8 {
+            destination[1] -= offset.clamp(0.5, 1.4);
+        } else if ny.abs() > 1e-4 {
+            destination[1] += ny * offset;
+        }
+    }
 }

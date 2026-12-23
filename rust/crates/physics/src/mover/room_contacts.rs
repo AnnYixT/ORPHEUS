@@ -214,6 +214,15 @@ impl Mover {
         Ok(())
     }
 
+    pub fn reset_motion_for_teleport(&mut self) {
+        self.owner_move = None;
+        self.move_request = None;
+        self.tether = None;
+        self.owner_drive_velocity = [0.0; 3];
+        self.drive_release_keep = false;
+        self.pose.velocity = [0.0; 3];
+    }
+
     pub(super) fn apply_teleport(
         &mut self,
         relocation: Relocation,

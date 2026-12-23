@@ -913,6 +913,14 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             None if bone == 0 => point,
             None => return Ok(()),
         };
+        if entity.is_none() && bone == 0 {
+            super::kinematics_status::apply_move_to_surface_offset(
+                self,
+                key,
+                node,
+                &mut destination,
+            );
+        }
         let speed = if let Some(seconds) = duration {
             let site = self.site(key.instance, node);
             let Some(position) = self.world.position(site.entity) else {
@@ -927,7 +935,6 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                 .map(|(target, current)| (target - current).powi(2))
                 .sum::<f64>()
                 .sqrt();
-            // D3404F divides f32 distance by authored f32 duration with divss.
             f64::from((distance as f32) / (seconds as f32))
         } else {
             match self.evaluate(key.instance, node, speed_config, None) {
@@ -938,27 +945,6 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         };
         self.set_move_request(key, destination, speed);
         Ok(())
-    }
-
-    pub(in crate::script_init) fn set_move_request(
-        &mut self,
-        key: StateKey,
-        destination: [f64; 3],
-        speed: f64,
-    ) {
-        let max_axis = MAX_MOVEMENT_AXIS;
-        if speed > 0.0
-            && speed <= max_axis
-            && destination
-                .iter()
-                .all(|&axis| (-max_axis..=max_axis).contains(&axis))
-        {
-            if let Some(state) = self.state_mut(key) {
-                state.kind = StateKind::MoveTo {
-                    movement: Some((destination, speed)),
-                };
-            }
-        }
     }
 
     #[inline(never)]

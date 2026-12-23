@@ -934,12 +934,12 @@ impl Component {
     }
 
     /// Return the active complete inline `STUCharacterMoverComponent` override
-    /// (e.g. Wrecking Ball Roll form `STU_ED2B22BD`) when exactly one is active.
+    /// (e.g. Wrecking Ball Roll form `STU_ED2B22BD`).
     pub fn active_mover_override(&self) -> Option<crate::script_modifiers::MoverProfile> {
-        if self.halted || self.machine.mover_overrides.len() != 1 {
+        if self.halted || self.machine.mover_overrides.is_empty() {
             return None;
         }
-        self.machine.mover_overrides.values().next().copied()
+        self.machine.mover_overrides.values().last().copied()
     }
 }
 

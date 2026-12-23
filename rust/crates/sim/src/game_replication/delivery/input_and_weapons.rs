@@ -1373,6 +1373,8 @@ impl WorldDelivery {
                         mover.track_modifiers(command.frame, &BTreeMap::new());
                         mover.clear_pending_script_motion();
                         fault = Some((command.frame, BodyStep::Posed, error));
+                    } else {
+                        stage_scripted_motion(runtime, mover);
                     }
                 }
             },

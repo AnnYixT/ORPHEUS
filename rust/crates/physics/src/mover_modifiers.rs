@@ -43,6 +43,7 @@ const GROUND_DECEL: usize = 16;
 pub const COLLISION: u8 = 22;
 pub const CHARGE_COLLISION_SLOT: u8 = 25;
 pub const KNOCKBACK_SCALE: u8 = 26;
+pub const INPUT_ENABLE_SLOT: u8 = 27;
 pub const LANDING_BRAKE_SLOT: u8 = 37;
 const STEP_DOWN: usize = 38;
 
@@ -317,6 +318,14 @@ impl ActiveModifiers {
     }
 
     pub fn throttles(&self, right: f64, forward: f64) -> (f64, f64) {
+        if self
+            .scalars
+            .iter()
+            .any(|(_, modifier)| modifier.index == INPUT_ENABLE_SLOT)
+            && self.intent(INPUT_ENABLE_SLOT, 1.0) <= 0.5
+        {
+            return (0.0, 0.0);
+        }
         if !self
             .scalars
             .iter()

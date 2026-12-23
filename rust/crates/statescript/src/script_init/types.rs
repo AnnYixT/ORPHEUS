@@ -345,15 +345,44 @@ impl TetherConstraint {
     /// body to an old position to repair that difference.
     pub fn constrain_step(self, feet: [f64; 3], step: [f64; 3]) -> Option<[f64; 3]> {
         let radius = self.radius(feet);
+        let r_len = radius[0].hypot(radius[1]).hypot(radius[2]);
         let end: [f64; 3] = std::array::from_fn(|i| radius[i] + step[i]);
-        let allowed = self
-            .rope_len
-            .max(radius[0].hypot(radius[1]).hypot(radius[2]));
+        let allowed = self.rope_len.max(r_len);
         let distance = end[0].hypot(end[1]).hypot(end[2]);
-        (distance.is_finite() && distance > allowed).then(|| {
-            let scale = allowed / distance;
-            std::array::from_fn(|i| end[i] * scale - radius[i])
-        })
+        if !distance.is_finite() || distance <= allowed {
+            return None;
+        }
+        // Preserve tangential displacement magnitude along the tether arc
+        // instead of shrinking it via pure chord projection.
+        if r_len > 1e-6 {
+            let n = radius.map(|c| c / r_len);
+            let radial = step[0] * n[0] + step[1] * n[1] + step[2] * n[2];
+            let tangent: [f64; 3] = std::array::from_fn(|i| step[i] - n[i] * radial);
+            let t_len = tangent[0].hypot(tangent[1]).hypot(tangent[2]);
+            let end_on_sphere: [f64; 3] = std::array::from_fn(|i| radius[i] + tangent[i]);
+            let e_len = end_on_sphere[0]
+                .hypot(end_on_sphere[1])
+                .hypot(end_on_sphere[2]);
+            if e_len > 1e-6 && t_len > 1e-6 {
+                let scale = allowed / e_len;
+                let mut out: [f64; 3] =
+                    std::array::from_fn(|i| end_on_sphere[i] * scale - radius[i]);
+                let out_len = out[0].hypot(out[1]).hypot(out[2]);
+                if out_len > 1e-6 && out_len < t_len {
+                    let boost = t_len / out_len;
+                    out = out.map(|c| c * boost);
+                    let adj_end: [f64; 3] = std::array::from_fn(|i| radius[i] + out[i]);
+                    let adj_len = adj_end[0].hypot(adj_end[1]).hypot(adj_end[2]);
+                    if adj_len > 1e-6 {
+                        let s2 = allowed / adj_len;
+                        return Some(std::array::from_fn(|i| adj_end[i] * s2 - radius[i]));
+                    }
+                }
+                return Some(out);
+            }
+        }
+        let scale = allowed / distance;
+        Some(std::array::from_fn(|i| end[i] * scale - radius[i]))
     }
 }
 

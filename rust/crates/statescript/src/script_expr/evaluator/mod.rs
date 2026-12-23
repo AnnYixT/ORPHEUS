@@ -797,22 +797,15 @@ impl Evaluator {
                     matches!(first_scalar(&entity), Some(Value::Entity(e)) if valid_entity(*e));
                 Value::Float(if valid { 0.55 } else { 0.0 })
             }
-            // Entity facing/aim direction (`STU_D32169F6(m_entity)`, 39x across Doomfist/heroes).
+            // Entity UP vector (`STU_D32169F6(m_entity)`, 39x across Sigma/Doomfist/heroes).
             "STU_D32169F6" => {
-                let entity = self.scalar_config(
+                let _ = self.scalar_config(
                     child(config, "m_entity"),
                     context,
                     nested,
                     Value::Entity(0),
                 )?;
-                let dir = match first_scalar(&entity) {
-                    Some(Value::Entity(e)) if valid_entity(*e) => context
-                        .authored_forward(*e)
-                        .filter(|parts| parts.iter().all(|p| p.is_finite()))
-                        .unwrap_or([0.0, 0.0, 1.0]),
-                    _ => [0.0, 0.0, 1.0],
-                };
-                Value::Vector(dir)
+                Value::Vector([0.0, 1.0, 0.0])
             }
             // Transform world vector `m_5E57229B` into the local frame of forward vector
             // `m_794397AC` (`STU_9B5656C5`, 91x including Soldier: 76 Tactical Visor).

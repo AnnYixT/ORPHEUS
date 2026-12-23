@@ -563,4 +563,15 @@ mod tests {
         assert_eq!(val_json, Value::Float(5.0));
         assert_eq!(val_comp, Value::Float(5.0));
     }
+
+    #[test]
+    fn stu_d32169f6_returns_entity_up_vector() {
+        let cfg = json!({
+            "$": "STU_D32169F6",
+            "m_entity": { "$": "STU_B5A0CAF0" }
+        });
+        let mut ctx = MapContext(Variables::new());
+        let val = super::super::evaluate(&cfg, &mut ctx).unwrap();
+        assert_eq!(val, Value::Vector([0.0, 1.0, 0.0]));
+    }
 }

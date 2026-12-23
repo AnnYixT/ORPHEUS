@@ -493,6 +493,12 @@ impl ReadOnlyProcessSampler {
         const PAGE_WRITECOPY: u32 = 0x08;
         const PAGE_EXECUTE_READWRITE: u32 = 0x40;
         const PAGE_EXECUTE_WRITECOPY: u32 = 0x80;
+        let mut min_x = f32::INFINITY;
+        let mut max_x = f32::NEG_INFINITY;
+        for &(tgt, tol) in targets {
+            min_x = min_x.min(tgt[0] - tol);
+            max_x = max_x.max(tgt[0] + tol);
+        }
         let regions = self.enumerate_readable_regions()?;
         for reg in regions {
             let prot = reg.protect & 0xFF;
@@ -512,29 +518,23 @@ impl ReadOnlyProcessSampler {
                     let mut i = 0usize;
                     while i + 12 <= buf.len() {
                         let x = f32::from_le_bytes([buf[i], buf[i + 1], buf[i + 2], buf[i + 3]]);
-                        if x.is_finite() {
-                            let y = f32::from_le_bytes([
-                                buf[i + 4],
-                                buf[i + 5],
-                                buf[i + 6],
-                                buf[i + 7],
-                            ]);
-                            let z = f32::from_le_bytes([
-                                buf[i + 8],
-                                buf[i + 9],
-                                buf[i + 10],
-                                buf[i + 11],
-                            ]);
-                            if y.is_finite() && z.is_finite() {
-                                let addr = reg.base + (offset + i) as u64;
-                                for (idx, &(tgt, tol)) in targets.iter().enumerate() {
-                                    if out[idx].len() < max_per_target
-                                        && (x - tgt[0]).abs() <= tol
-                                        && (y - tgt[1]).abs() <= tol
-                                        && (z - tgt[2]).abs() <= tol
-                                    {
-                                        out[idx].push(addr);
-                                    }
+                        if !x.is_finite() || x < min_x || x > max_x {
+                            i += 4;
+                            continue;
+                        }
+                        let y =
+                            f32::from_le_bytes([buf[i + 4], buf[i + 5], buf[i + 6], buf[i + 7]]);
+                        let z =
+                            f32::from_le_bytes([buf[i + 8], buf[i + 9], buf[i + 10], buf[i + 11]]);
+                        if y.is_finite() && z.is_finite() {
+                            let addr = reg.base + (offset + i) as u64;
+                            for (idx, &(tgt, tol)) in targets.iter().enumerate() {
+                                if out[idx].len() < max_per_target
+                                    && (x - tgt[0]).abs() <= tol
+                                    && (y - tgt[1]).abs() <= tol
+                                    && (z - tgt[2]).abs() <= tol
+                                {
+                                    out[idx].push(addr);
                                 }
                             }
                         }

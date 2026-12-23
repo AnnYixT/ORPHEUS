@@ -19,11 +19,24 @@ impl Knockback {
         modify_health: &Json,
         evaluate: &mut impl FnMut(&Json) -> Result<Value, EvalError>,
     ) -> Option<Self> {
+        Self::from_authored_with_parent(modify_health, None, evaluate)
+    }
+
+    pub fn from_authored_with_parent(
+        modify_health: &Json,
+        parent: Option<&Json>,
+        evaluate: &mut impl FnMut(&Json) -> Result<Value, EvalError>,
+    ) -> Option<Self> {
         let base_horizontal =
             authored_number(modify_health.get("m_E33EFEE1"), 0.0, evaluate).ok()? as f32;
         let radial_horizontal = modify_health
             .get("m_792F0B4D")
             .filter(|v| !v.is_null())
+            .or_else(|| {
+                parent
+                    .and_then(|p| p.get("m_792F0B4D"))
+                    .filter(|v| !v.is_null())
+            })
             .and_then(|v| authored_number(Some(v), 0.0, evaluate).ok())
             .map(|v| v as f32)
             .filter(|v| v.is_finite() && *v != 0.0);
@@ -98,6 +111,9 @@ impl Knockback {
         let dy = feet[1] - point[1];
         if dy.abs() > 2.0 && delta[1] > 0.0 {
             let factor = (1.0 - (dy.abs() - 2.0) / 4.0).clamp(0.25, 1.0);
+            delta[1] *= factor;
+        } else if (point[1] - feet[1]) > 1.25 && delta[1] > 0.0 {
+            let factor = (1.0 - ((point[1] - feet[1]) - 1.25) / 3.0).clamp(0.35, 1.0);
             delta[1] *= factor;
         }
         Some(delta)
@@ -182,5 +198,23 @@ mod tests {
             ground_delta,
             wall_delta
         );
+
+        let parent_only = json!({
+            "m_792F0B4D": 7.0,
+            "m_49F60FB8": 1,
+            "m_modifyHealth": { "m_E33EFEE1": 0.0, "m_10399AE7": 0.0 }
+        });
+        let kb_parent = Knockback::from_authored_with_parent(
+            &parent_only["m_modifyHealth"],
+            Some(&parent_only),
+            &mut |v| {
+                Ok(match v.as_f64() {
+                    Some(n) => Value::Float(n),
+                    None => Value::Null,
+                })
+            },
+        )
+        .expect("parent m_792F0B4D fallback should build Knockback");
+        assert_eq!(kb_parent.horizontal, 7.0);
     }
 }

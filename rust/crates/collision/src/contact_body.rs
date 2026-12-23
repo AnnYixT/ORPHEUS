@@ -389,7 +389,7 @@ impl CharacterBody {
                     let distance = norm(separation);
                     if distance <= radius + f64::from(TOUCH) {
                         let normal = actor_contact_normal(separation, distance);
-                        if wall_normals.iter().any(|wn| dot(normal, *wn) < -0.1) {
+                        if wall_normals.iter().any(|wn| dot(normal, *wn) < 0.25) {
                             continue;
                         }
                         let position_dot = dot(normal, current);
@@ -565,7 +565,7 @@ impl CharacterBody {
                                     raw
                                 }
                             };
-                            if is_soft && wall_normals.iter().any(|wn| dot(outward, *wn) < -0.1) {
+                            if is_soft && wall_normals.iter().any(|wn| dot(outward, *wn) < 0.25) {
                                 return false;
                             }
                             hit.distance != 0.0 || dot(outward, translation) < 0.0

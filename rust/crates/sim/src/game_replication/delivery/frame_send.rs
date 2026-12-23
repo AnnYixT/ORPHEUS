@@ -157,6 +157,16 @@ impl WorldDelivery {
         let correction = if reliable_only {
             None
         } else {
+            let ack_floor = self.last_command_ack;
+            let passes_ack = |candidate: &crate::mover_correction::Correction| {
+                protect_correction
+                    || ack_floor.is_none_or(|floor| {
+                        candidate
+                            .frame()
+                            .saturating_add(crate::mover_correction::ACK_LEAD)
+                            >= floor
+                    })
+            };
             owner_history
                 .and_then(|(id, history)| {
                     history.candidate_with_hero(
@@ -174,14 +184,7 @@ impl WorldDelivery {
                         })
                         .map(|pending| pending.pose)
                 })
-                .filter(|candidate| {
-                    self.last_command_ack.is_none_or(|floor| {
-                        candidate
-                            .frame()
-                            .saturating_add(crate::mover_correction::ACK_LEAD)
-                            >= floor
-                    })
-                })
+                .filter(passes_ack)
         };
         if let Some(last) = self.last_sent_remote_movement {
             movements.sort_unstable_by_key(|record| (record.entity <= last, record.entity));
