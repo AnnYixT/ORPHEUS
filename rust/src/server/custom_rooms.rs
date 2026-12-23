@@ -217,6 +217,32 @@ impl CustomRooms {
         Ok(())
     }
 
+    pub(super) fn join_first_open(
+        &mut self,
+        session: SessionId,
+        game: &GameService,
+    ) -> io::Result<bool> {
+        if !self.online(session) || self.room_of(session).is_some() {
+            return Ok(false);
+        }
+        let target = self
+            .rooms
+            .iter()
+            .find(|(_, room)| {
+                room.game.is_none()
+                    && room.lobby.public()
+                    && self.online(room.lobby.owner)
+                    && room.lobby.owner != session
+                    && room.lobby.join_position().is_some()
+            })
+            .map(|(&id, _)| id);
+        let Some(id) = target else {
+            return Ok(false);
+        };
+        self.join(session, id, game)?;
+        Ok(self.room_of(session) == Some(id))
+    }
+
     fn browser(&self, session: SessionId, kind: u64, names: &[String]) -> LobbyMessage {
         let rows = self
             .rooms

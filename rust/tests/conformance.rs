@@ -15,6 +15,8 @@ mod batch3_runner;
 mod control;
 #[path = "conformance/h32_wire_runner.rs"]
 mod h32_wire_runner;
+#[path = "conformance/l3_client.rs"]
+mod l3_client;
 #[path = "conformance/oracle.rs"]
 mod oracle;
 #[path = "conformance/p5_calibration.rs"]

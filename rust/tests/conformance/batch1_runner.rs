@@ -628,7 +628,7 @@ pub fn run_live_batch1_p0_closed_loop() -> Result<PathBuf, String> {
             connect_pr(&server.endpoints, &lobby_schemas, &game_schemas, "b1_junk")?;
         let body = pick_hero_and_settle(&mut client, JUNKRAT_GUID)?;
 
-        // Case 5: B1-JUNK-FRAG-01 (positive pitch aims down toward floor)
+        // Case 5: B1-JUNK-FRAG-01 (solo explosion + 2P indirect floor-splash damage)
         let exp_before = read_room_explosions(debug_addr).len();
         client.telemetry.clear_events();
         client.pump_ticks(3, BTN_PRIMARY, 0, 0, 0, 3000)?;
@@ -641,14 +641,66 @@ pub fn run_live_batch1_p0_closed_loop() -> Result<PathBuf, String> {
             .filter(|r| !r.is_hidden_position())
             .count();
         let total_releases = client.telemetry.projectile_releases.len();
-        let pass_frag = exp_after > exp_before && world_releases > 0;
+
+        // 2P indirect explosion splash damage check (aim at floor right in front of enemy at 4.5m)
+        let (splash_dmg, splash_hp0, splash_hp1, splash_teams, splash_dist) = {
+            let (pos_a, pos_b) = duel_pair_close(&runtime_dir, 4.5);
+            let s_lua = tmp.path().join("b1_junk_frag_splash.lua");
+            write_duel_lua(&s_lua, pos_a, pos_b)?;
+            let s_srv = ManagedServer::spawn_with_options(
+                ServerKind::CurrentRust,
+                &runtime_dir,
+                &SpawnOptions {
+                    mod_script: Some(s_lua),
+                    seed: Some(1009),
+                    enable_lockstep: true,
+                },
+            )?;
+            let s_dbg = s_srv.endpoints.debug_addr.ok_or("missing debug_addr")?;
+            let (_hl, _gl, mut host, mut guest) = start_2p_custom(
+                &s_srv.endpoints,
+                &lobby_schemas,
+                &game_schemas,
+                "frag_splash",
+            )?;
+            host.send_pick_hero(JUNKRAT_GUID)?;
+            guest.send_pick_hero(SOLDIER_GUID)?;
+            let _ = host.wait_until_spawned(Duration::from_secs(15))?;
+            let _ = guest.wait_until_spawned(Duration::from_secs(15))?;
+            pump_ticks_pair(&mut host, &mut guest, 25, (0, 0, 0, 0, 0), (0, 0, 0, 0, 0))?;
+            let h_body = active_body_id(&host).ok_or("missing junk splash body")?;
+            let g_body = active_body_id(&guest).ok_or("missing soldier splash body")?;
+            let (h_pos, g_pos, h_team, g_team, d_pair) =
+                wait_for_duel_close(&mut host, &mut guest, s_dbg, h_body, g_body, 8.0);
+            let hp0 = query_actor_hp(s_dbg, g_body).unwrap_or(200.0);
+            let (yaw_h, _) = aim_angles(h_pos, g_pos);
+            // Aim downward at the floor in front of target (indirect splash, pitch=3800)
+            host.pump_ticks(4, BTN_PRIMARY, 0, 0, yaw_h, 3800)?;
+            pump_ticks_pair(
+                &mut host,
+                &mut guest,
+                110,
+                (0, 0, 0, yaw_h, 3800),
+                (0, 0, 0, 0, 0),
+            )?;
+            let hp1 = query_actor_hp(s_dbg, g_body).unwrap_or(hp0);
+            host.disconnect();
+            guest.disconnect();
+            drop(s_srv);
+            (hp0 - hp1, hp0, hp1, (h_team, g_team), d_pair)
+        };
+        let pass_frag = exp_after > exp_before && world_releases > 0 && splash_dmg >= 20.0;
         eprintln!(
-            "[Batch1] B1-JUNK-FRAG-01: pass={pass_frag} exp={exp_before}->{exp_after} rel={total_releases} world_xyz={world_releases}"
+            "[Batch1] B1-JUNK-FRAG-01: pass={pass_frag} exp={exp_before}->{exp_after} rel={total_releases} world_xyz={world_releases} splash_teams={splash_teams:?} dist={splash_dist:.2} hp={splash_hp0:.1}->{splash_hp1:.1} (splash_dmg={splash_dmg:.1})"
         );
         results.push(CaseResult {
             id: "B1-JUNK-FRAG-01",
-            l1: format!("releases={total_releases} world_xyz_releases={world_releases}"),
-            l2: format!("explosions={exp_before}->{exp_after}"),
+            l1: format!(
+                "releases={total_releases} world_xyz_releases={world_releases} splash_dmg={splash_dmg:.1}"
+            ),
+            l2: format!(
+                "explosions={exp_before}->{exp_after} teams={splash_teams:?} dist={splash_dist:.2} hp={splash_hp0:.1}->{splash_hp1:.1}"
+            ),
             l3: "N/A".to_owned(),
             l4: if pass_frag { "PASS" } else { "FAIL" }.to_owned(),
             passed: pass_frag,
@@ -898,6 +950,26 @@ pub fn run_live_batch1_p0_closed_loop() -> Result<PathBuf, String> {
         host.disconnect();
         guest.disconnect();
         drop(server);
+    }
+
+    // Run real L3 (`Overwatch.exe` 104319) probes across all 8 Batch 1 cases
+    // (including real-client victim displacement prediction for Doomfist Punch & Rein Pin).
+    let l3_map =
+        crate::l3_client::run_batch1_l3_map(Arc::clone(&lobby_schemas), Arc::clone(&game_schemas));
+    for r in &mut results {
+        if let Some(l3) = l3_map.get(r.id) {
+            r.l3 = l3.summary.clone();
+            if !l3.passed {
+                r.passed = false;
+                if r.l4 == "PASS" {
+                    r.l4 = l3.verdict.to_owned();
+                }
+            }
+        } else {
+            r.l3 = "SETUP_FAILED: missing L3 result".to_owned();
+            r.passed = false;
+            r.l4 = "SETUP_FAILED".to_owned();
+        }
     }
 
     // Write Batch 1 Report

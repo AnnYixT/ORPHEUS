@@ -883,11 +883,23 @@ impl<'a> LoginLease<'a> {
 impl LoginLease<'_> {
     fn poll_custom_room(&mut self, transport: &mut LobbyTransport, now: Instant) -> io::Result<()> {
         let can_transfer = transport.wire_for(crate::match_handoff::HANDOFF).is_some();
-        self.lobby
-            .custom_rooms
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .poll(self.lobby, self.room_session, can_transfer, now)?;
+        let auto_join = self.seat.is_none()
+            && can_transfer
+            && std::env::var_os("ORPHEUS_AUTO_JOIN_CUSTOM").is_some();
+        {
+            let mut rooms = self
+                .lobby
+                .custom_rooms
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            rooms.poll(self.lobby, self.room_session, can_transfer, now)?;
+            if auto_join && rooms.join_first_open(self.room_session, &self.lobby.game)? {
+                eprintln!(
+                    "[lobby] ORPHEUS_AUTO_JOIN_CUSTOM joined open custom room for {}",
+                    self.account.name
+                );
+            }
+        }
         let schemas = &self.lobby.schemas;
         while let Ok(event) = self.room_incoming.try_recv() {
             match event {

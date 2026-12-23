@@ -171,7 +171,9 @@ impl WorldDelivery {
         quanta: u32,
         now: Duration,
     ) -> io::Result<()> {
-        if std::env::var_os("ORPHEUS_AUTO_PRACTICE").is_none()
+        let auto_spawn = std::env::var_os("ORPHEUS_AUTO_PRACTICE").is_some()
+            || std::env::var_os("ORPHEUS_AUTO_JOIN_CUSTOM").is_some();
+        if !auto_spawn
             || self.body.is_some()
             || !self.mode_ready()
             || self.controller.latest_data() == 0

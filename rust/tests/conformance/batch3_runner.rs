@@ -927,6 +927,23 @@ pub fn run_live_batch3_cc_cleanse_and_sustain() -> Result<PathBuf, String> {
         });
     }
 
+    let l3_map = crate::l3_client::run_batch3_l3_map();
+    let mut l3_col: Vec<String> = Vec::with_capacity(results.len());
+    for r in &mut results {
+        if let Some(l3) = l3_map.get(r.id) {
+            l3_col.push(l3.summary.clone());
+            if !l3.passed {
+                r.passed = false;
+                if r.verdict == "PASS" {
+                    r.verdict = l3.verdict;
+                }
+            }
+        } else {
+            l3_col.push("SETUP_FAILED: missing L3 result".to_owned());
+            r.passed = false;
+            r.verdict = "SETUP_FAILED";
+        }
+    }
     let report_path = PathBuf::from(
         r"C:\Users\dongl\.gemini\antigravity\brain\e45f5f04-724e-40e6-8070-9f3acfb3359b\CONFORMANCE_BATCH3_REPORT.md",
     );
@@ -941,10 +958,10 @@ pub fn run_live_batch3_cc_cleanse_and_sustain() -> Result<PathBuf, String> {
     );
     md.push_str("| Case ID | Hero | L1 逻辑 | L2 协议/房间快照 | L3 实机/3D | L4 终审 | 最终结论 | 证据/备注 |\n");
     md.push_str("| --- | --- | --- | --- | --- | --- | --- | --- |\n");
-    for r in &results {
+    for (r, l3_txt) in results.iter().zip(l3_col.iter()) {
         md.push_str(&format!(
-            "| `{}` | `{}` | {} | {} | 待 P5/实机复验 | 待人工 2m 复验 | **{}** | {} |\n",
-            r.id, r.hero, r.l1, r.l2, r.verdict, r.note
+            "| `{}` | `{}` | {} | {} | {} | L1+L2+L3 | **{}** | {} |\n",
+            r.id, r.hero, r.l1, r.l2, l3_txt, r.verdict, r.note
         ));
     }
     md.push_str(&format!("\n**Summary**: {passed}/{total} PASS\n"));

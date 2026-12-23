@@ -281,7 +281,7 @@ fn dist3(a: [f32; 3], b: [f32; 3]) -> f32 {
     (dx * dx + dy * dy + dz * dz).sqrt()
 }
 
-fn reload_mods(debug_addr: SocketAddrV4) -> Result<String, String> {
+pub(crate) fn reload_mods(debug_addr: SocketAddrV4) -> Result<String, String> {
     let mut stream =
         TcpStream::connect_timeout(&SocketAddr::V4(debug_addr), Duration::from_secs(3))
             .map_err(|e| format!("connect {debug_addr}: {e}"))?;
