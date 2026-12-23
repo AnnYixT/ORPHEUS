@@ -255,6 +255,11 @@ impl RoomScriptWorld<'_> {
             let pose = self.pose()?;
             (sub.entity, pose.position, pose.movement.yaw)
         };
+        let spawn_yaw = spawn
+            .direction
+            .filter(|d| d[0].hypot(d[2]) > 1e-4)
+            .map(|d| (d[0].atan2(d[2]) * 65_536.0 / std::f64::consts::TAU).round() as i32)
+            .unwrap_or(yaw);
         let pos = spawn.position.unwrap_or(own_pos);
         let authored_pools = self
             .graphs()
@@ -291,7 +296,11 @@ impl RoomScriptWorld<'_> {
                 } else {
                     dy
                 };
-                [local_x, y, local_z]
+                if spawn.bone_attached {
+                    [0.0, y, local_z]
+                } else {
+                    [local_x, y, local_z]
+                }
             } else if spawn.bone_attached {
                 [0.0, 1.15, 1.35]
             } else {
@@ -307,7 +316,7 @@ impl RoomScriptWorld<'_> {
             .insert(pet_id, (pos, cached_hp));
         let native_pose = spawn
             .bone_local_offset(self)
-            .zip(spawn.attach)
+            .zip(effective_attach)
             .zip(spawn.bone)
             .map(|((position, parent), bone)| crate::world::Movement {
                 position,
@@ -315,16 +324,16 @@ impl RoomScriptWorld<'_> {
                 ..crate::world::Movement::default()
             });
         let frame = self.env().spatial_frame.clone();
-        if let (Some(frame), Some(outbox)) = (frame.as_deref(), self.requests_mut()) {
-            let _ = outbox.script_requests.queue_spawn_pet(
-                frame,
+        if let Some(outbox) = self.requests_mut() {
+            let _ = outbox.script_requests.queue_spawn_pet_for_owner(
+                frame.as_deref(),
                 entity,
                 pet_id,
                 spawn.pet_owner,
                 spawn.definition,
                 effective_attach,
                 pos,
-                yaw,
+                spawn_yaw,
                 max_health,
                 local_offset,
                 native_pose,
@@ -653,9 +662,15 @@ impl RoomScriptWorld<'_> {
             }
             if graphs.graph(request.graph).is_some() && !graphs.is_client_only_graph(request.graph)
             {
-                if let (Some(frame), Some(outbox)) = (frame.as_deref(), self.requests_mut()) {
-                    if outbox.script_requests.queue_play_script(
-                        frame,
+                if let Some(outbox) = self.requests_mut() {
+                    if frame.as_deref().is_some_and(|frame| {
+                        outbox.script_requests.queue_play_script(
+                            frame,
+                            site,
+                            target,
+                            request.clone(),
+                        )
+                    }) || outbox.script_requests.queue_pending_pet_play(
                         site,
                         target,
                         request.clone(),

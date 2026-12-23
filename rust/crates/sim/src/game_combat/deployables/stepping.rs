@@ -159,7 +159,7 @@ impl RoomSimulation {
                 let Some(mut pet) = self.world.get_mut::<RoomPet>(pet_entity) else {
                     continue;
                 };
-                if pet.attach.is_some() || pet.solid_wall {
+                if pet.attach.is_some() || pet.solid_wall || pet.receiver.is_some() {
                     continue;
                 }
                 let Some(max_hp) = pet

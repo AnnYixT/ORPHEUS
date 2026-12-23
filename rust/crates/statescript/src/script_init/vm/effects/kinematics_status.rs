@@ -1002,7 +1002,7 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                         stat: 0,
                         multiplicative: true,
                         value: 1.0,
-                        cc_immune: true,
+                        cc_immune: enabled,
                         critical_profile,
                     }),
                 );

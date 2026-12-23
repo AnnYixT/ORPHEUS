@@ -1228,6 +1228,7 @@ impl ResidentRoom {
                                 pets: simulation.debug_pets(),
                                 barriers: simulation.debug_barriers(),
                                 recent_explosions: simulation.debug_explosions(),
+                                recent_defense_events: simulation.debug_defense_events(),
                             },
                             truncated,
                             room_clock_frame,

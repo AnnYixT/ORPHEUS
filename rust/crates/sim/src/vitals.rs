@@ -161,6 +161,39 @@ impl Vitals {
         Self::with_current_health(health, armour, shields, health)
     }
 
+    /// Returns `(base_health, armor, shields, temp_shields, temp_armor, maximum)`.
+    pub(crate) fn pool_breakdown(&self) -> (f64, f64, f64, f64, f64, f64) {
+        let mut base = 0.0;
+        let mut armor = 0.0;
+        let mut shields = 0.0;
+        let mut temp_shields = 0.0;
+        let mut temp_armor = 0.0;
+        for pool in &self.pools {
+            match pool.kind() {
+                0 => base += pool.current,
+                1 => armor += pool.current,
+                2 => shields += pool.current,
+                _ => {}
+            }
+        }
+        for pool in &self.named_pools {
+            let cur = pool.amount(false);
+            match pool.kind {
+                PoolKind::Armour => temp_armor += cur,
+                PoolKind::Shields => temp_shields += cur,
+                PoolKind::Health => base += cur,
+            }
+        }
+        (
+            base,
+            armor,
+            shields,
+            temp_shields,
+            temp_armor,
+            self.maximum(),
+        )
+    }
+
     pub(crate) fn with_current_health(
         health: f64,
         armour: f64,

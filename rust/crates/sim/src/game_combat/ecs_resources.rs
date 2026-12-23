@@ -164,6 +164,8 @@ pub(super) struct RoomSpatialStateResource {
     pub(super) debug_rays: Arc<crate::game_debug::DebugRayHistory>,
     #[cfg(any(test, feature = "inspector", feature = "test-support"))]
     pub(super) debug_explosions: Arc<crate::game_debug::DebugExplosionHistory>,
+    #[cfg(any(test, feature = "inspector", feature = "test-support"))]
+    pub(super) debug_defense_events: Arc<crate::game_debug::DebugDefenseEventHistory>,
 }
 
 /// Per-tick event and replication outboxes drained by the room worker.

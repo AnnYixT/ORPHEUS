@@ -556,6 +556,8 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                         let _ = self.world.request_possess_entity(site, target);
                     }
                 }
+            } else if node.class == "STU_BD02E168" {
+                self.follow(id, node, "m_5B10D01F", Some(key), depth)?;
             }
         }
         self.follow(id, node, "m_onBeginPlug", Some(key), depth)?;

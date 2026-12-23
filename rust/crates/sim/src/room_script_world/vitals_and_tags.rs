@@ -1083,11 +1083,13 @@ impl RoomScriptWorld<'_> {
     }
 
     pub(super) fn ecs_entity_knockback_scale(&self, _site: Site, entity: u32) -> f64 {
-        if let Some(sub) = self.subject_comp() {
-            if entity == sub.entity && crate::game_heroes::hero_slug(sub.hero) == Some("reinhardt")
-            {
-                return 0.7;
-            }
+        let hero = self
+            .subject_comp()
+            .filter(|sub| sub.entity == entity)
+            .map(|sub| sub.hero)
+            .or_else(|| self.spatial_frame().and_then(|f| f.actor_hero(entity)));
+        if hero.and_then(crate::game_heroes::hero_slug) == Some("reinhardt") {
+            return 0.7;
         }
         1.0
     }

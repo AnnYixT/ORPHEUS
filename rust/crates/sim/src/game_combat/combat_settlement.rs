@@ -209,6 +209,8 @@ impl RoomSimulation {
         } else {
             1.0
         };
+        let is_critical = impact.critical && crit_scale >= 1.0;
+        let _ = is_critical;
         let raw_damage = if invulnerable {
             0.0
         } else {

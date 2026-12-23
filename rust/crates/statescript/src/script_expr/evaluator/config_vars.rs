@@ -1258,6 +1258,16 @@ impl Evaluator {
                 });
                 Value::Bool(over_pit)
             }
+            "STU_8985E00A" if native_shape(config, class, None) => {
+                context.native(config).unwrap_or_else(|| context.owner())
+            }
+            "STU_108E49CC" if native_shape(config, class, Some("m_entity")) => {
+                let _ = self.config(child(config, "m_entity"), context, nested)?;
+                context.native(config).unwrap_or(Value::Bool(false))
+            }
+            "STU_BD82DDBE" if native_shape(config, class, None) => {
+                context.native(config).unwrap_or(Value::Bool(false))
+            }
             "STU_295F1CDE" if native_shape(config, class, None) => {
                 // 104319 CC9A80/C1BBB0: barrier health multiplier for this actor's ruleset.
                 self.charge()?;

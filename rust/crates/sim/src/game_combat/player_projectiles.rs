@@ -200,12 +200,11 @@ impl RoomSimulation {
             } else {
                 Vec::new()
             };
-            let absorption_volumes =
-                if !piercing && !mine_handoff && !policy.healing && policy.affects_enemies {
-                    self.absorption_matrix_volumes()
-                } else {
-                    Vec::new()
-                };
+            let absorption_volumes = if !mine_handoff && !policy.healing && policy.affects_enemies {
+                self.absorption_matrix_volumes()
+            } else {
+                Vec::new()
+            };
             let amp_surfaces =
                 self.amplification_surfaces(owner.entity, Some(context.team), ffa, context.tick);
             let mut hit_barrier: Option<(u32, bool, f64)> = None;
@@ -387,6 +386,22 @@ impl RoomSimulation {
                         context.tick,
                     );
                     let blocked_damage = proj_barrier_damage;
+                    let defender_owner = self
+                        .resolve_player_owner(defender)
+                        .map_or(defender, |(o, _)| o);
+                    #[cfg(any(test, feature = "inspector", feature = "test-support"))]
+                    self.record_debug_defense_event(
+                        "absorbed",
+                        context.tick,
+                        owner.entity,
+                        defender,
+                        defender_owner,
+                        blocked_damage,
+                        None,
+                        end.point,
+                        true,
+                        None,
+                    );
                     if blocked_damage > 0.0 {
                         if let Some((blocker_owner, _)) = self.resolve_player_owner(defender) {
                             let now_secs = Self::sim_now_secs(context.tick);
@@ -397,6 +412,15 @@ impl RoomSimulation {
                             );
                         }
                     }
+                    self.complete_observed_projectile(entity, context.tick, false, Some(end.point));
+                    if let Some(wire) = self
+                        .world
+                        .get::<ServerProjectileWireComponent>(entity)
+                        .map(|w| w.0)
+                    {
+                        self.events_mut().retired_enemies.push(wire);
+                    }
+                    let _ = self.world.despawn(entity);
                     outcomes.push(FlightOutcome::Ended {
                         token,
                         travelled: end.travelled,

@@ -955,6 +955,7 @@ impl RoomScriptRequests {
         true
     }
 
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub fn queue_spawn_pet(
         &mut self,
@@ -970,25 +971,90 @@ impl RoomScriptRequests {
         local_offset: Option<Vec3>,
         native_pose: Option<crate::world::Movement>,
     ) -> bool {
-        if definition == 0 || !position.iter().all(|c| c.is_finite()) {
+        self.queue_spawn_pet_for_owner(
+            Some(frame),
+            owner,
+            pet_id,
+            pet_owner,
+            definition,
+            attach,
+            position,
+            yaw,
+            max_health,
+            local_offset,
+            native_pose,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn queue_spawn_pet_for_owner(
+        &mut self,
+        frame: Option<&RoomSpatialFrame>,
+        owner: u32,
+        pet_id: u32,
+        pet_owner: Option<u32>,
+        definition: u64,
+        attach: Option<u32>,
+        position: Vec3,
+        yaw: i32,
+        max_health: Option<f64>,
+        local_offset: Option<Vec3>,
+        native_pose: Option<crate::world::Movement>,
+    ) -> bool {
+        if definition == 0
+            || !position.iter().all(|c| c.is_finite())
+            || self.work_len() >= MAX_BODY_SCRIPT_REQUESTS
+        {
             return false;
         }
-        self.queue(
-            frame,
-            owner,
-            ScriptEffect::SpawnPet {
-                pet_id,
-                pet_owner,
-                pending_plays: Vec::new(),
-                definition,
-                attach,
-                position,
-                yaw,
-                max_health,
-                local_offset,
-                native_pose,
-            },
-        )
+        let effect = ScriptEffect::SpawnPet {
+            pet_id,
+            pet_owner,
+            pending_plays: Vec::new(),
+            definition,
+            attach,
+            position,
+            yaw,
+            max_health,
+            local_offset,
+            native_pose,
+        };
+        if let Some(frame) = frame {
+            if frame.script_targets.contains_key(&owner) {
+                return self.queue(frame, owner, effect);
+            }
+        }
+        self.0.push(RoomScriptRequest {
+            wire: owner,
+            entity: Entity::PLACEHOLDER,
+            instigator: None,
+            message_sender: None,
+            effect,
+            projectile_amplification: None,
+        });
+        true
+    }
+
+    pub fn queue_pending_pet_play(
+        &mut self,
+        caller: crate::script_init::Site,
+        target: u32,
+        request: crate::script_init::PlayScript,
+    ) -> bool {
+        if self.work_len() >= MAX_BODY_SCRIPT_REQUESTS || request.source != caller.entity {
+            return false;
+        }
+        if let Some(RoomScriptRequest {
+            effect: ScriptEffect::SpawnPet { pending_plays, .. },
+            ..
+        }) = self.0.last_mut().filter(|item| {
+            item.wire == caller.entity
+                && matches!(&item.effect, ScriptEffect::SpawnPet { pet_id, .. } if *pet_id == target)
+        }) {
+            pending_plays.push((caller, request, Entity::PLACEHOLDER));
+            return true;
+        }
+        false
     }
 
     pub fn queue_despawn_pet(&mut self, frame: &RoomSpatialFrame, owner: u32, pet_id: u32) -> bool {

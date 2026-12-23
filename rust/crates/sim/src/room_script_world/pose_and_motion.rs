@@ -875,7 +875,12 @@ impl RoomScriptWorld<'_> {
                 return None;
             }
             if entity != self.subject_comp().map_or(0, |s| s.entity) {
-                return frame.actor_bone_point(self.graphs(), entity, bone, local);
+                return frame.actor_bone_point_with_base_fallback(
+                    self.graphs(),
+                    entity,
+                    bone,
+                    local,
+                );
             }
             if self.subject_comp().is_some_and(|s| s.owner != 0) && frame.actor_alive(entity) {
                 return frame.actor_bone_point(self.graphs(), entity, bone, local);

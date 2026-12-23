@@ -383,6 +383,7 @@ pub struct HealthPoolSlot {
     pub kind: u32,
     pub max: f32,
     pub current: f32,
+    pub is_temporary: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -407,6 +408,12 @@ pub struct DecodedMovement {
 pub struct TrackedEntity {
     pub entity: u32,
     pub definition: Option<u32>,
+    pub create_flags: Option<u8>,
+    pub create_pos: Option<[f32; 3]>,
+    pub create_rot: Option<[f32; 4]>,
+    pub create_scale: Option<[f32; 3]>,
+    pub create_movement: Option<DecodedMovement>,
+    pub ch3_movement_count: usize,
     pub pos: Option<[f32; 3]>,
     pub quantized_pos: Option<[i64; 3]>,
     pub movement_flags: Option<u32>,
@@ -420,6 +427,8 @@ pub struct TrackedEntity {
     pub total_max_health: Option<f32>,
     pub armor_health: Option<f32>,
     pub shield_health: Option<f32>,
+    pub temp_armor_health: Option<f32>,
+    pub temp_shield_health: Option<f32>,
     pub possessed_body: Option<u32>,
     pub pet_owner: Option<u32>,
     pub destroyed: bool,
@@ -1189,6 +1198,7 @@ pub fn apply_world_frame_payload(
                 entry.quantized_pos = Some(decoded.quantized_position);
                 entry.movement_flags = Some(decoded.flags);
                 entry.movement = Some(decoded);
+                entry.ch3_movement_count = entry.ch3_movement_count.saturating_add(1);
             }
             if reader.advance(len.saturating_sub(12)).is_err() {
                 break;
@@ -1219,6 +1229,7 @@ pub fn apply_world_frame_payload(
                             }
                             if let Ok(flags) = reader.bits(8) {
                                 let flags = flags as u8;
+                                entry.create_flags = Some(flags);
                                 if flags & SKIN_THEME != 0 {
                                     let _ = reader.bits(32);
                                     let _ = reader.bit();
@@ -1227,16 +1238,26 @@ pub fn apply_world_frame_payload(
                                     if let (Ok(x), Ok(y), Ok(z)) =
                                         (reader.f32(), reader.f32(), reader.f32())
                                     {
+                                        entry.create_pos = Some([x, y, z]);
                                         entry.pos = Some([x, y, z]);
                                     }
-                                    let _ = reader.advance(4 * 32);
+                                    if let (Ok(qx), Ok(qy), Ok(qz), Ok(qw)) =
+                                        (reader.f32(), reader.f32(), reader.f32(), reader.f32())
+                                    {
+                                        entry.create_rot = Some([qx, qy, qz, qw]);
+                                    }
                                 }
                                 if flags & (WITH_TRANSFORM | WITH_SCALE) != 0 {
-                                    let _ = reader.advance(3 * 32);
+                                    if let (Ok(sx), Ok(sy), Ok(sz)) =
+                                        (reader.f32(), reader.f32(), reader.f32())
+                                    {
+                                        entry.create_scale = Some([sx, sy, sz]);
+                                    }
                                 }
                                 if flags & WITH_MOVEMENT != 0 {
                                     if let Some(decoded) = read_movement_body(&mut reader, u32::MAX)
                                     {
+                                        entry.create_movement = Some(decoded);
                                         entry.pos = Some(decoded.position.map(|v| v as f32));
                                         entry.quantized_pos = Some(decoded.quantized_position);
                                         entry.movement_flags = Some(decoded.flags);
@@ -1659,6 +1680,8 @@ fn decode_components(reader: &mut BitReader<'_>, entry: &mut TrackedEntity) -> O
                             let max = f32::from_le_bytes(bytes[4..8].try_into().ok()?);
                             let current = f32::from_le_bytes(bytes[8..12].try_into().ok()?);
                             let pool_kind = u32::from_le_bytes(bytes[12..16].try_into().ok()?);
+                            let is_temporary = (pool_kind == ARMOUR_POOL as u32 && bytes[18] == 1)
+                                || (pool_kind == SHIELDS_POOL as u32 && bytes[17] == 0);
                             if id == 0 {
                                 entry.health_pools.remove(&field_idx);
                             } else {
@@ -1669,6 +1692,7 @@ fn decode_components(reader: &mut BitReader<'_>, entry: &mut TrackedEntity) -> O
                                         kind: pool_kind,
                                         max,
                                         current,
+                                        is_temporary,
                                     },
                                 );
                             }
@@ -1708,19 +1732,29 @@ fn decode_components(reader: &mut BitReader<'_>, entry: &mut TrackedEntity) -> O
             let mut total_max = 0.0f32;
             let mut armor = 0.0f32;
             let mut shield = 0.0f32;
+            let mut temp_armor = 0.0f32;
+            let mut temp_shield = 0.0f32;
             for pool in entry.health_pools.values() {
                 total += pool.current;
                 total_max += pool.max;
                 if pool.kind == ARMOUR_POOL as u32 {
                     armor += pool.current;
+                    if pool.is_temporary {
+                        temp_armor += pool.current;
+                    }
                 } else if pool.kind == SHIELDS_POOL as u32 {
                     shield += pool.current;
+                    if pool.is_temporary {
+                        temp_shield += pool.current;
+                    }
                 }
             }
             entry.total_health = Some(total);
             entry.total_max_health = Some(total_max);
             entry.armor_health = Some(armor);
             entry.shield_health = Some(shield);
+            entry.temp_armor_health = Some(temp_armor);
+            entry.temp_shield_health = Some(temp_shield);
         }
     }
     Some(())

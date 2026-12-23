@@ -648,6 +648,9 @@ impl RoomSimulation {
             status.dot_source = 0;
             status.sleep_until = None;
             status.stunned_until = None;
+            status.chill_stacks = 0;
+            status.rooted_until = None;
+            status.hook_pull = None;
         }
         if let Ok(Some(state)) = self.state_mut(wire) {
             state.bot.clear_stun();

@@ -44,7 +44,9 @@ impl RoomSimulation {
     pub fn published_pet_movements(&self) -> impl Iterator<Item = EntityUpdate> + '_ {
         self.iter_pets()
             .filter(|(_, pet)| {
-                pet.published_movement && !pet.hidden_by_script && pet.attach.is_none()
+                pet.published_movement
+                    && !pet.hidden_by_script
+                    && (pet.attach.is_none() || pet.relative_model_pose.is_some())
             })
             .map(|(entity, pet)| EntityUpdate {
                 entity,
@@ -262,8 +264,17 @@ impl RoomSimulation {
                 create.flags &= !crate::world::WITH_TRANSFORM;
             }
         }
+        if let Some(pose) = native_pose {
+            if let Some(Operation::Create(create)) = &mut update.operation {
+                create.movement = Some(pose);
+                create.flags |= crate::world::WITH_MOVEMENT;
+            }
+        }
         self.apply_body_presentation(owner, definition, &mut update);
         let max_hp = vitals.as_ref().map_or(0.0, Vitals::maximum);
+        let receiver = self
+            .deployable_graphs()
+            .and_then(|(g, _)| receivers::ReceiverShape::from_definition(&g, definition));
         let solid_wall = attach.is_none()
             && entity_body_components.as_ref().is_some_and(|c| {
                 c.contains("STU_FBBC6291")
@@ -273,11 +284,12 @@ impl RoomSimulation {
                     && !c.contains("STUProjectileVisualComponent")
                     && !create_flags.has_character_mover
             });
-        let charge_ticks = if attach.is_none() && !solid_wall && max_hp >= 800.0 {
-            186
-        } else {
-            0
-        };
+        let charge_ticks =
+            if attach.is_none() && !solid_wall && receiver.is_none() && max_hp >= 800.0 {
+                186
+            } else {
+                0
+            };
         self.insert_pet_entity(
             pet_id,
             RoomPet {
@@ -302,9 +314,7 @@ impl RoomSimulation {
                 parent_pet: None,
                 ai_fire_cooldown: 16,
                 charge_ticks,
-                receiver: self
-                    .deployable_graphs()
-                    .and_then(|(g, _)| receivers::ReceiverShape::from_definition(&g, definition)),
+                receiver,
                 control_mover: None,
                 control_frame_offset: None,
                 companion: None,
@@ -563,11 +573,17 @@ impl RoomSimulation {
                     .and_then(|(_, frame)| frame.primary_possessor(owner))
             })
             .flatten();
+        let receiver = self
+            .deployable_graphs()
+            .and_then(|(g, _)| receivers::ReceiverShape::from_definition(&g, spawn.definition));
+        let slope_cutoff = if receiver.is_some() { 0.5 } else { 0.999 };
         let (effective_yaw, surface_pitch) =
-            normal.filter(|n| n[1] < 0.999).map_or((yaw, None), |n| {
-                let (sy, sp) = crate::game_combat::mine_room::surface_angles(n);
-                (sy, Some(sp))
-            });
+            normal
+                .filter(|n| n[1] < slope_cutoff)
+                .map_or((yaw, None), |n| {
+                    let (sy, sp) = crate::game_combat::mine_room::surface_angles(n);
+                    (sy, Some(sp))
+                });
         let with_create_movement = create_flags.requires_create_movement();
         let Some(mut update) = entity_create_update_ext(
             entity,
@@ -595,6 +611,20 @@ impl RoomSimulation {
             crate::script_snapshot_wire::ArmingEffects::from_definition(graphs, body?)
         });
         let ecs_entity = self.world.spawn_empty().id();
+        // Recasting an impact barrier (e.g. Orisa Protective Barrier) replaces the
+        // owner's previous barrier of the same definition so OP_DESTROY fires cleanly.
+        if receiver.is_some() && vitals.as_ref().is_some_and(|v| v.maximum() >= 250.0) {
+            let stale: Vec<u32> = self
+                .iter_deployables()
+                .filter(|(_, d)| d.owner == owner && d.definition == spawn.definition)
+                .map(|(w, _)| w)
+                .collect();
+            for old_wire in stale {
+                if self.remove_deployable_entity(old_wire).is_some() {
+                    self.events_mut().retired_enemies.push(old_wire);
+                }
+            }
+        }
         let component = if proximity.is_some() {
             // The room owns the authored tracking and radial damage.
             None
@@ -651,9 +681,7 @@ impl RoomSimulation {
                 max_ticks,
                 armed_effects,
                 observer_baseline: None,
-                receiver: self.deployable_graphs().and_then(|(g, _)| {
-                    receivers::ReceiverShape::from_definition(&g, spawn.definition)
-                }),
+                receiver,
                 native_projectile_token: None,
                 projectile_controller_stopped: false,
                 retain_while_remote_active: false,
@@ -890,7 +918,18 @@ impl RoomSimulation {
             let attached_poses: Vec<(u32, Vec3, i32, i32)> = self
                 .iter_pets()
                 .filter_map(|(id, pet)| {
-                    let parent = pet.attach?;
+                    if pet.control_mover.is_some() {
+                        return None;
+                    }
+                    let parent = pet.attach.or_else(|| {
+                        if pet.receiver.is_some() && !pet.solid_wall {
+                            pet.relative_model_pose
+                                .as_ref()
+                                .and_then(|m| m.parent.map(|(e, _)| e))
+                        } else {
+                            None
+                        }
+                    })?;
                     let (pos, angles) = frame.as_deref()?.actor_pose(parent)?;
                     Some((id, pos, angles[0], angles[1]))
                 })
@@ -919,7 +958,76 @@ impl RoomSimulation {
                         (None, pet.position, pet.yaw, None)
                     } else {
                         let speed = pet.velocity[0].hypot(pet.velocity[2]);
-                        if speed > 0.1 {
+                        let unattached_dome = pet.attach.is_none()
+                            && !pet.solid_wall
+                            && !pet.hidden_by_script
+                            && pet.receiver.is_some()
+                            && pet.vitals.as_ref().is_some_and(|v| v.maximum() >= 250.0);
+                        if unattached_dome && (speed > 0.1 || pet.velocity[1].abs() > 0.05) {
+                            let dt = crate::game_clock::TICK_PERIOD.as_secs_f64();
+                            pet.velocity[1] -= 9.8 * dt;
+                            let step = [
+                                pet.velocity[0] * dt,
+                                pet.velocity[1] * dt,
+                                pet.velocity[2] * dt,
+                            ];
+                            let next_y = pet.position[1] + step[1];
+                            let grounded = pet.velocity[1] <= 0.0
+                                && frame.as_deref().is_some_and(|f| {
+                                    let site = Site {
+                                        entity: id,
+                                        instance: 0,
+                                        graph: 0,
+                                        node: None,
+                                    };
+                                    f.ray_cast(
+                                        site,
+                                        tick,
+                                        [pet.position[0], pet.position[1] + 0.5, pet.position[2]],
+                                        [0.0, -1.0, 0.0],
+                                        (0.5 - step[1]).max(0.55),
+                                    )
+                                    .flatten()
+                                    .is_some()
+                                });
+                            if grounded {
+                                pet.velocity = [0.0; 3];
+                                pet.published_movement = true;
+                            } else {
+                                pet.position[0] += step[0];
+                                pet.position[1] = next_y;
+                                pet.position[2] += step[2];
+                                pet.velocity[0] *= 0.98;
+                                pet.velocity[2] *= 0.98;
+                                pet.published_movement = true;
+                            }
+                        } else if unattached_dome
+                            && pet.velocity == [0.0; 3]
+                            && pet.charge_ticks == 0
+                        {
+                            // Trigger gravity for mid-air Barrier Projector domes spawned with zero velocity.
+                            let airborne = frame.as_deref().is_some_and(|f| {
+                                let site = Site {
+                                    entity: id,
+                                    instance: 0,
+                                    graph: 0,
+                                    node: None,
+                                };
+                                f.ray_cast(
+                                    site,
+                                    tick,
+                                    [pet.position[0], pet.position[1] + 0.2, pet.position[2]],
+                                    [0.0, -1.0, 0.0],
+                                    0.35,
+                                )
+                                .flatten()
+                                .is_none()
+                            });
+                            if airborne {
+                                let dt = crate::game_clock::TICK_PERIOD.as_secs_f64();
+                                pet.velocity[1] = -9.8 * dt;
+                            }
+                        } else if speed > 0.1 {
                             let dt = crate::game_clock::TICK_PERIOD.as_secs_f64();
                             let step = [
                                 pet.velocity[0] * dt,
@@ -1012,13 +1120,33 @@ impl RoomSimulation {
                                 pose_update
                             {
                                 pet.observe_script_hidden(hidden);
-                                if rel_pose.is_some() {
+                                if pet.relative_model_pose != rel_pose {
                                     pet.relative_model_pose = rel_pose;
                                     pet.published_movement = true;
                                 }
                                 if let Some(p) = pos_override {
-                                    pet.position = p;
-                                    pet.published_movement = true;
+                                    if pet.attach.is_none() {
+                                        if pet.receiver.is_some()
+                                            && !pet.solid_wall
+                                            && pet
+                                                .vitals
+                                                .as_ref()
+                                                .is_some_and(|v| v.maximum() >= 200.0)
+                                            && pet
+                                                .relative_model_pose
+                                                .as_ref()
+                                                .is_some_and(|m| m.parent.is_some())
+                                        {
+                                            let rad = f64::from(yaw_override.unwrap_or(pet.yaw))
+                                                * std::f64::consts::TAU
+                                                / 65_536.0;
+                                            let (sy, cy) = rad.sin_cos();
+                                            pet.position = [p[0] + sy * 1.0, p[1], p[2] + cy * 1.0];
+                                        } else {
+                                            pet.position = p;
+                                        }
+                                        pet.published_movement = true;
+                                    }
                                 }
                                 if let Some(y) = yaw_override {
                                     pet.yaw = y;

@@ -1,8 +1,9 @@
-//! Read-only debug snapshots for pets, barriers, and recent explosions.
+//! Read-only debug snapshots for actors, pets, barriers, explosions, and defense events.
 
-use super::RoomSimulation;
+use super::{RoomSimulation, ecs_components::ActorStatusComponent, player::PlayerBodyState};
 use crate::game_debug::{
-    DebugBarrier, DebugExplosion, DebugPet, MAX_DEBUG_BARRIERS, MAX_DEBUG_PETS,
+    Actor, ActorKind, DebugBarrier, DebugDefenseEvent, DebugDeflectState, DebugExplosion, DebugPet,
+    MAX_DEBUG_BARRIERS, MAX_DEBUG_PETS,
 };
 
 impl RoomSimulation {
@@ -20,6 +21,107 @@ impl RoomSimulation {
 
     pub fn debug_explosions(&self) -> Vec<DebugExplosion> {
         self.spatial().debug_explosions.snapshot()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_debug_defense_event(
+        &self,
+        kind: &'static str,
+        tick: u32,
+        source: u32,
+        defender: u32,
+        defender_owner: u32,
+        damage: f64,
+        remaining_health: Option<f64>,
+        point: [f64; 3],
+        is_projectile: bool,
+        redirected_dir: Option<[f64; 3]>,
+    ) {
+        if !point.iter().all(|v| v.is_finite()) || !damage.is_finite() {
+            return;
+        }
+        self.spatial().debug_defense_events.push(DebugDefenseEvent {
+            kind,
+            tick,
+            source,
+            defender,
+            defender_owner,
+            damage,
+            remaining_health,
+            point,
+            is_projectile,
+            redirected_dir,
+        });
+    }
+
+    pub fn debug_defense_events(&self) -> Vec<DebugDefenseEvent> {
+        self.spatial().debug_defense_events.snapshot()
+    }
+
+    pub(in crate::game_combat) fn build_player_debug_actor(
+        &self,
+        ecs_entity: bevy_ecs::entity::Entity,
+        player: &PlayerBodyState,
+    ) -> Actor {
+        let pose = player.mover.pose();
+        let vitals = player.vitals();
+        let (armor, shields, temporary_shields, max_health) =
+            vitals.map_or((0.0, 0.0, 0.0, None), |v| {
+                let (_base, a, s, ts, _ta, max) = v.pool_breakdown();
+                (a, s, ts, Some(max))
+            });
+        let tick = self.spatial().spatial_frame.as_ref().map_or(0, |(t, _)| *t);
+        let status = self.world.get::<ActorStatusComponent>(ecs_entity);
+        let active_until = |opt: Option<u32>| opt.is_some_and(|until| tick <= until);
+        let (in_dmg_mult, cc_from_mod) = player.runtime.as_ref().map_or((1.0, false), |r| {
+            let (_, in_dmg, _, _, cc) = r.combat_modifiers();
+            (in_dmg, cc)
+        });
+        let deflect = player.runtime.as_ref().and_then(|r| {
+            r.deflect_state().map(|d| DebugDeflectState {
+                reflect: d.reflect,
+                half_angle_deg: d.half_angle_deg,
+                range: d.range,
+                width: d.width,
+            })
+        });
+        let invulnerable_tag = player.runtime.as_ref().is_some_and(|r| {
+            r.target_tags().presence(super::health::INVULNERABLE_TAG) == Some(true)
+        });
+        let damage_blocked = self
+            .services()
+            .scoreboard
+            .player(player.owner)
+            .map_or(0.0, |s| s.damage_blocked);
+        Actor {
+            entity: player.id.entity,
+            generation: Some(player.id.generation),
+            kind: ActorKind::Player,
+            team: player.team,
+            position: pose.position,
+            velocity: pose.velocity,
+            yaw: pose.yaw,
+            pitch: pose.pitch,
+            alive: vitals.is_none_or(|v| v.death().is_none()),
+            health: vitals.map(crate::vitals::Vitals::total),
+            max_health,
+            armor,
+            shields,
+            temporary_shields,
+            incoming_damage_mult: in_dmg_mult,
+            stunned: status.is_some_and(|s| active_until(s.stunned_until)),
+            sleeping: status.is_some_and(|s| active_until(s.sleep_until)),
+            hacked: status.is_some_and(|s| active_until(s.hacked_until)),
+            invulnerable: invulnerable_tag
+                || status.is_some_and(|s| active_until(s.invulnerable_until)),
+            cc_immune: cc_from_mod || status.is_some_and(|s| active_until(s.cc_immune_until)),
+            rooted: status.is_some_and(|s| active_until(s.rooted_until)),
+            anti_heal: status.is_some_and(|s| active_until(s.anti_heal_until)),
+            deflect,
+            damage_blocked,
+            script_active: player.runtime.is_some(),
+            last_contact_clip: None,
+        }
     }
 
     pub fn debug_pets(&self) -> Vec<DebugPet> {
@@ -42,6 +144,12 @@ impl RoomSimulation {
     }
 
     pub fn debug_barriers(&self) -> Vec<DebugBarrier> {
+        let unit = std::f64::consts::TAU / 65_536.0;
+        let normal_of = |yaw: i32, pitch: i32| {
+            let (sy, cy) = (f64::from(yaw) * unit).sin_cos();
+            let (sp, cp) = (f64::from(pitch) * unit).sin_cos();
+            [sy * cp, -sp, cy * cp]
+        };
         let mut barriers = Vec::new();
         for (wire, pet) in self.iter_pets() {
             let Some(vitals) = pet.vitals.as_ref() else {
@@ -53,32 +161,64 @@ impl RoomSimulation {
             let max_health = vitals.maximum();
             let health = vitals.total();
             let attached_barrier = pet.attach.is_some() && max_health >= 200.0;
-            if !attached_barrier && pet.receiver.is_none() && max_health < 200.0 {
+            if !attached_barrier && !pet.solid_wall && pet.receiver.is_none() && max_health < 200.0
+            {
                 continue;
             }
-            let center = if attached_barrier {
-                let yaw = f64::from(pet.yaw) * std::f64::consts::TAU / 65_536.0;
-                let (sin_y, cos_y) = yaw.sin_cos();
-                let offset = pet.local_offset.unwrap_or([0.0, 1.15, 1.1]);
-                let fwd_dist = if pet.receiver.is_some() {
-                    offset[2]
+            let (parent_entity, parent_bone) = pet
+                .relative_model_pose
+                .as_ref()
+                .or(pet.spawn_model_pose.as_ref())
+                .and_then(|m| m.parent)
+                .map(|(e, b)| (Some(e), Some(b)))
+                .unwrap_or_else(|| (pet.attach, pet.attach.map(|_| 0)));
+            let (shape, half_extents, radius, height) = if let Some(ref recv) = pet.receiver {
+                let he = recv.local_bounds().map(|(min, max)| {
+                    [
+                        (max[0] - min[0]) * 0.5,
+                        (max[1] - min[1]) * 0.5,
+                        (max[2] - min[2]) * 0.5,
+                    ]
+                });
+                ("mesh", he, None, None)
+            } else if pet.solid_wall {
+                ("wall_pillar", None, Some(0.78), Some(3.4))
+            } else if attached_barrier {
+                let (hw, hh) = if max_health >= 800.0 {
+                    (2.8, 1.65)
                 } else {
-                    offset[2].max(0.85)
+                    (0.95, 1.15)
                 };
-                [
-                    pet.position[0] + cos_y * offset[0] + sin_y * fwd_dist,
-                    pet.position[1] + offset[1],
-                    pet.position[2] - sin_y * offset[0] + cos_y * fwd_dist,
-                ]
+                ("panel", Some([hw, hh, 0.05]), None, None)
             } else {
-                pet.position
+                let (r, h) = if max_health >= 250.0 {
+                    (1.9, 2.5)
+                } else {
+                    (0.65, 1.4)
+                };
+                ("capsule", None, Some(r), Some(h))
             };
             barriers.push(DebugBarrier {
                 entity: wire,
                 owner: pet.pet_owner().unwrap_or(pet.owner),
-                center,
+                team: pet.team,
+                definition: pet.definition,
+                is_pet: true,
+                solid_wall: pet.solid_wall,
+                attached_barrier,
+                hidden_by_script: pet.hidden_by_script,
+                parent_entity,
+                parent_bone,
+                local_offset: pet.local_offset,
+                parent_pet: pet.parent_pet,
+                center: pet.position,
+                normal: normal_of(pet.yaw, pet.pitch),
                 yaw: pet.yaw,
                 pitch: pet.pitch,
+                shape,
+                half_extents,
+                radius,
+                height,
                 health,
                 max_health,
             });
@@ -87,17 +227,45 @@ impl RoomSimulation {
             let Some(vitals) = dep.vitals.as_ref() else {
                 continue;
             };
-            if vitals.death().is_some() || dep.receiver.is_none() {
+            let max_health = vitals.maximum();
+            if vitals.death().is_some() || (dep.receiver.is_none() && max_health < 250.0) {
                 continue;
             }
+            let (shape, half_extents, radius, height) = if let Some(ref recv) = dep.receiver {
+                let he = recv.local_bounds().map(|(min, max)| {
+                    [
+                        (max[0] - min[0]) * 0.5,
+                        (max[1] - min[1]) * 0.5,
+                        (max[2] - min[2]) * 0.5,
+                    ]
+                });
+                ("mesh", he, None, None)
+            } else {
+                ("capsule", None, Some(1.6), Some(2.3))
+            };
             barriers.push(DebugBarrier {
                 entity: wire,
                 owner: dep.owner,
+                team: dep.team,
+                definition: dep.definition,
+                is_pet: false,
+                solid_wall: false,
+                attached_barrier: false,
+                hidden_by_script: false,
+                parent_entity: None,
+                parent_bone: None,
+                local_offset: None,
+                parent_pet: None,
                 center: dep.position,
+                normal: normal_of(dep.yaw, 0),
                 yaw: dep.yaw,
                 pitch: 0,
+                shape,
+                half_extents,
+                radius,
+                height,
                 health: vitals.total(),
-                max_health: vitals.maximum(),
+                max_health,
             });
         }
         barriers.sort_unstable_by_key(|b| b.entity);

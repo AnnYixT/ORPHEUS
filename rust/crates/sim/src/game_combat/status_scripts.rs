@@ -722,23 +722,29 @@ impl RoomSimulation {
                             })
                 })
             });
-        let carrier_bone = self
-            .config()
-            .script_graphs
-            .as_ref()
-            .and_then(|(graphs, _)| graphs.graph(graph))
-            .and_then(|status| {
-                status.nodes.iter().find_map(|node| {
-                    let source = &node.fields["m_3E3E203A"];
-                    (node.class == "STU_72DDE005"
-                        && source["$"] == "STUConfigVarDynamic"
-                        && source["m_identifier"] == 27)
-                        .then(|| {
-                            crate::script_graph::asset_guid(&node.fields["m_888BCD8B"]["m_bone"])
-                        })
-                        .flatten()
+        let tick = self.spatial().spatial_frame.as_ref().map_or(0, |(t, _)| *t);
+        let carrier_bone = if self.actor_is_cc_immune(target, tick) {
+            None
+        } else {
+            self.config()
+                .script_graphs
+                .as_ref()
+                .and_then(|(graphs, _)| graphs.graph(graph))
+                .and_then(|status| {
+                    status.nodes.iter().find_map(|node| {
+                        let source = &node.fields["m_3E3E203A"];
+                        (node.class == "STU_72DDE005"
+                            && source["$"] == "STUConfigVarDynamic"
+                            && source["m_identifier"] == 27)
+                            .then(|| {
+                                crate::script_graph::asset_guid(
+                                    &node.fields["m_888BCD8B"]["m_bone"],
+                                )
+                            })
+                            .flatten()
+                    })
                 })
-            });
+        };
         let order = self.alloc_ecs_order();
         self.world.spawn(ActiveAuraStatusComponent {
             key,

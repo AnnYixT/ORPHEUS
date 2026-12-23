@@ -156,6 +156,32 @@ impl RoomSpatialFrame {
         crate::script_expr::body_space_point(target.position, Some(forward), model_point)
     }
 
+    /// Resolves a bone reference point using the equipped skin first and falling
+    /// back to the base skin (`0`) when a skin shares the base skeleton hardpoints.
+    pub(crate) fn actor_bone_point_with_base_fallback(
+        &self,
+        graphs: &crate::script_graph::GraphStore,
+        entity: u32,
+        bone: u64,
+        local: Vec3,
+    ) -> Option<Vec3> {
+        let target = self.script_targets.get(&entity)?;
+        let model_point = if bone == 0 {
+            local
+        } else {
+            let (body, skin) = target.model?;
+            graphs
+                .bone_reference_point(body, skin, bone, local)
+                .or_else(|| {
+                    (skin != 0)
+                        .then(|| graphs.bone_reference_point(body, 0, bone, local))
+                        .flatten()
+                })?
+        };
+        let forward = crate::game_hitscan::direction_for_angles(target.angles[0], 0);
+        crate::script_expr::body_space_point(target.position, Some(forward), model_point)
+    }
+
     pub(crate) fn actor_hardpoint_frame(
         &self,
         graphs: &crate::script_graph::GraphStore,
@@ -1017,12 +1043,32 @@ impl RoomSimulation {
                     team: bot.spawn.team,
                     position: bot.position,
                     velocity: bot.velocity,
+                    yaw: (bot.yaw * 65_536.0 / std::f64::consts::TAU).round() as i32,
+                    pitch: 0,
                     alive: !bot.dead,
                     health: Some(if self.config().combat_active {
                         state.vitals.total()
                     } else {
                         bot.spawn.health
                     }),
+                    max_health: Some(if self.config().combat_active {
+                        state.vitals.maximum()
+                    } else {
+                        bot.spawn.health
+                    }),
+                    armor: 0.0,
+                    shields: 0.0,
+                    temporary_shields: 0.0,
+                    incoming_damage_mult: 1.0,
+                    stunned: false,
+                    sleeping: false,
+                    hacked: false,
+                    invulnerable: false,
+                    cc_immune: false,
+                    rooted: false,
+                    anti_heal: false,
+                    deflect: None,
+                    damage_blocked: 0.0,
                     script_active: bot.patrol_active(),
                     last_contact_clip: bot.last_contact_clip(),
                 }

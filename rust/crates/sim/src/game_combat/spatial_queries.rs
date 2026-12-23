@@ -640,6 +640,22 @@ impl RoomSimulation {
             if let Some((defender, m_dist)) = matrix_probe {
                 if m_dist <= wall_dist && m_dist < barrier_reach {
                     let blocked_damage = shot.hit.damage_at(path_distance + m_dist, false);
+                    let defender_owner = self
+                        .resolve_player_owner(defender)
+                        .map_or(defender, |(o, _)| o);
+                    #[cfg(any(test, feature = "inspector", feature = "test-support"))]
+                    self.record_debug_defense_event(
+                        "absorbed",
+                        context.tick,
+                        shot.source,
+                        defender,
+                        defender_owner,
+                        blocked_damage,
+                        None,
+                        crate::static_ray::along(ray.origin, ray.direction, m_dist),
+                        false,
+                        None,
+                    );
                     if let Some((blocker_owner, _)) = self.resolve_player_owner(defender) {
                         let now_secs = Self::sim_now_secs(context.tick);
                         self.services_mut().scoreboard.record_damage_blocked(
@@ -750,6 +766,34 @@ impl RoomSimulation {
                 self.check_player_deflect(impact.entity, shot.direction)
             {
                 if !reflect || reflections_left == 0 {
+                    if !reflect {
+                        let source = impact.entity;
+                        let point =
+                            crate::static_ray::along(ray.origin, ray.direction, impact.distance);
+                        let defender_owner =
+                            self.resolve_player_owner(source).map_or(source, |(o, _)| o);
+                        #[cfg(any(test, feature = "inspector", feature = "test-support"))]
+                        self.record_debug_defense_event(
+                            "absorbed",
+                            context.tick,
+                            shot.source,
+                            source,
+                            defender_owner,
+                            impact.damage,
+                            None,
+                            point,
+                            false,
+                            None,
+                        );
+                        if let Some((blocker_owner, _)) = self.resolve_player_owner(source) {
+                            let now_secs = Self::sim_now_secs(context.tick);
+                            self.services_mut().scoreboard.record_damage_blocked(
+                                blocker_owner,
+                                impact.damage,
+                                now_secs,
+                            );
+                        }
+                    }
                     return Ok(None);
                 }
                 let remaining = shot.reach - impact.distance;
@@ -758,6 +802,28 @@ impl RoomSimulation {
                 }
                 let source = impact.entity;
                 let point = crate::static_ray::along(ray.origin, ray.direction, impact.distance);
+                let defender_owner = self.resolve_player_owner(source).map_or(source, |(o, _)| o);
+                #[cfg(any(test, feature = "inspector", feature = "test-support"))]
+                self.record_debug_defense_event(
+                    "deflected",
+                    context.tick,
+                    shot.source,
+                    source,
+                    defender_owner,
+                    impact.damage,
+                    None,
+                    point,
+                    false,
+                    Some(aim),
+                );
+                if let Some((blocker_owner, _)) = self.resolve_player_owner(source) {
+                    let now_secs = Self::sim_now_secs(context.tick);
+                    self.services_mut().scoreboard.record_damage_blocked(
+                        blocker_owner,
+                        impact.damage,
+                        now_secs,
+                    );
+                }
                 let reflected = PosedHitscan {
                     source,
                     origin: crate::static_ray::along(point, aim, 0.001),

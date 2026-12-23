@@ -30,6 +30,20 @@ impl ReceiverShape {
         Some(Self { policy, triangles })
     }
 
+    pub(in crate::game_combat) fn local_bounds(&self) -> Option<([f64; 3], [f64; 3])> {
+        let mut iter = self.policy.triangles.iter().flat_map(|tri| tri.iter());
+        let first = *iter.next()?;
+        let mut min = first;
+        let mut max = first;
+        for p in iter {
+            for axis in 0..3 {
+                min[axis] = min[axis].min(p[axis]);
+                max[axis] = max[axis].max(p[axis]);
+            }
+        }
+        Some((min, max))
+    }
+
     /// Return the actual surface intersection. Team eligibility and response
     /// policy belong to the caller; a pass-through query may use the same mesh.
     pub(super) fn cast(

@@ -519,6 +519,13 @@ impl Context for InstanceContext<'_> {
         }
     }
 
+    fn optional_ruleset(&mut self, id: u32) -> Option<Value> {
+        match self.read(VarKey::Entity(id)) {
+            Value::Null => self.world.ruleset(id).filter(|value| *value != Value::Null),
+            value => Some(value),
+        }
+    }
+
     fn ruleset_present(&mut self, id: u32) -> Option<bool> {
         if !matches!(self.read(VarKey::Entity(id)), Value::Null) {
             return Some(true);

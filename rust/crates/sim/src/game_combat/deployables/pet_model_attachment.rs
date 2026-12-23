@@ -48,11 +48,10 @@ pub(super) fn evaluate_pet_script_controls(
                         _ => None,
                     }
                 };
-                if let (Ok(Value::Entity(reference)), Some(offset), Some(bone)) = (
-                    component.evaluate_state_config(id, raw, reference, host),
-                    offset,
-                    bone,
-                ) {
+                let eval_ref = component.evaluate_state_config(id, raw, reference, host);
+                if let (Ok(Value::Entity(reference)), Some(offset), Some(bone)) =
+                    (eval_ref, offset, bone)
+                {
                     if let Some(point) = host.body_bone_point(reference, bone, offset) {
                         position = Some(point);
                         yaw = host

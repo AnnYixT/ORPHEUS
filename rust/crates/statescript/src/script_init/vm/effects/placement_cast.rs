@@ -57,8 +57,7 @@ impl Vm<'_, '_, '_> {
                     .evaluate(id, node, field(&node.fields, "m_8CAE4EBD"), None)
                     .and_then(pool_number)
                     .filter(|v| v.is_finite() && *v > 0.1)
-                    .unwrap_or(half_max * 1.6);
-                let step = (half_span / (half_max + 0.5)).max(0.25);
+                    .unwrap_or((half_max + 0.5) * 1.6);
                 let probe_origin = [origin[0], origin[1] + 0.5, origin[2]];
                 let pos_hit = self
                     .world
@@ -69,15 +68,13 @@ impl Vm<'_, '_, '_> {
                     .world
                     .spatial_ray_cast(site, self.machine.frame, probe_origin, neg_dir, half_span)
                     .flatten();
-                let pos_count = pos_hit.map_or(half_max, |h| {
-                    ((h.distance / step) - 0.5).clamp(0.0, half_max)
-                });
-                let neg_count = neg_hit.map_or(half_max, |h| {
-                    ((h.distance / step) - 0.5).clamp(0.0, half_max)
-                });
+                // Retail `STU_6C7C71D8` outputs unobstructed distance in meters along +dir / -dir
+                // (graphs like Mei Ice Wall `0x622[62]/[63]` compare these against `1.5 * width` / `0.5 * width`).
+                let pos_dist = pos_hit.map_or(half_span, |h| h.distance.clamp(0.0, half_span));
+                let neg_dist = neg_hit.map_or(half_span, |h| h.distance.clamp(0.0, half_span));
                 for (fname, val) in [
-                    ("m_182435FB", Value::Float(pos_count)),
-                    ("m_2B8E9543", Value::Float(neg_count)),
+                    ("m_182435FB", Value::Float(pos_dist)),
+                    ("m_2B8E9543", Value::Float(neg_dist)),
                 ] {
                     if let Ok(Some(out_var)) = script_expr::lvalue(field(&node.fields, fname)) {
                         let target_key = source_key(id, out_var);

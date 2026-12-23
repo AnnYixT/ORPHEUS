@@ -941,6 +941,16 @@ pub fn find_clear_duel_pair(
     mode_guid: u64,
     mode_name: &str,
 ) -> Option<([f32; 3], [f32; 3])> {
+    find_clear_duel_pair_at(runtime_dir, map_guid, mode_guid, mode_name, &[4.5, 5.0])
+}
+
+pub fn find_clear_duel_pair_at(
+    runtime_dir: &Path,
+    map_guid: u64,
+    mode_guid: u64,
+    mode_name: &str,
+    distances: &[f64],
+) -> Option<([f32; 3], [f32; 3])> {
     let assets = SceneAssets::load(runtime_dir).ok()?;
     let catalog =
         orpheus::game_content::MapCatalog::load(runtime_dir.join("data/game_maps_174.json"))
@@ -979,7 +989,7 @@ pub fn find_clear_duel_pair(
             continue;
         };
         let spot_a = [seed[0], a_hit.y, seed[2]];
-        for dist in [4.5_f64, 5.0] {
+        for &dist in distances {
             for step in 0..8 {
                 let angle = (step as f64) * std::f64::consts::FRAC_PI_4;
                 let bx = spot_a[0] + dist * angle.cos();

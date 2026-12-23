@@ -63,6 +63,7 @@ const STANDARD_PLAYER_DEFAULTS: &[(u32, Value)] = &[
     (0x2544, Value::Bool(true)),
     (0x2545, Value::Bool(true)),
     (0x254a, Value::Bool(false)),
+    (0x254b, Value::Float(1.0)),
     (0x2564, Value::Float(1.0)),
     (0x2565, Value::Float(1.0)),
     (0x260f, Value::Bool(true)),
@@ -301,5 +302,9 @@ mod tests {
             }
         }
         assert_eq!(get(0, ROADHOG, Npc, 0x2819), None);
+        assert_eq!(
+            get(PRACTICE_RANGE_MODE, SOLDIER, Player, 0x254b),
+            Some(Value::Float(1.0))
+        );
     }
 }

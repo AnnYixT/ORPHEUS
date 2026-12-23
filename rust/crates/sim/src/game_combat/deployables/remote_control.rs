@@ -121,6 +121,7 @@ impl RoomSimulation {
             };
             pet.position = pose.position;
             pet.published_movement = true;
+            pet.relative_model_pose = None;
             pet.control_frame_offset = None;
             pet.control_mover = Some(mover);
         }

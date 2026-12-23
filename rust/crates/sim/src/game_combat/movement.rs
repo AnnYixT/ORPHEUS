@@ -168,6 +168,9 @@ impl RoomSimulation {
         };
         let attachments = self.attached_bodies();
         for (parent, child, bone) in attachments {
+            if self.actor_is_cc_immune(child, tick) {
+                continue;
+            }
             let Some((parent_pos, angles)) = spatial.actor_pose(parent) else {
                 continue;
             };
@@ -259,6 +262,8 @@ impl RoomSimulation {
                     accepted = true;
                 }
             }
+        } else if self.actor_is_cc_immune(wire, tick) {
+            return Ok(());
         } else if let Some(state) = self.state_mut(wire)? {
             if !state.bot.dead && state.vitals.death().is_none() {
                 let frame = tick.saturating_add(1);

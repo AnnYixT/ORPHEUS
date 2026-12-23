@@ -491,8 +491,10 @@ impl RoomSimulation {
         self.actors_index()
             .players_by_wire
             .values()
-            .filter_map(|&entity| self.world.get::<PlayerBodyState>(entity))
-            .map(PlayerBodyState::debug_actor)
+            .filter_map(|&entity| {
+                let player = self.world.get::<PlayerBodyState>(entity)?;
+                Some(self.build_player_debug_actor(entity, player))
+            })
             .collect()
     }
 
@@ -669,6 +671,8 @@ impl RoomSimulation {
         } else {
             1.0
         };
+        let is_critical = impact.critical && crit_scale >= 1.0;
+        let _ = is_critical;
         let raw_damage = if invulnerable {
             0.0
         } else {

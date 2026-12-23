@@ -7,6 +7,8 @@ mod adapters;
 mod anchors;
 #[path = "conformance/batch1_runner.rs"]
 mod batch1_runner;
+#[path = "conformance/batch2_runner.rs"]
+mod batch2_runner;
 #[path = "conformance/control.rs"]
 mod control;
 #[path = "conformance/h32_wire_runner.rs"]
@@ -1567,4 +1569,12 @@ fn live_batch1_p0_closed_loop() {
     let path = batch1_runner::run_live_batch1_p0_closed_loop()
         .expect("live Batch 1 closed-loop suite failed");
     eprintln!("[Batch1] Report written to {}", path.display());
+}
+
+#[test]
+#[ignore = "requires fresh playtest orpheus.exe and 104319 runtime (Current Rust only, hidden window)"]
+fn live_batch2_barriers_and_absorbs() {
+    let path = batch2_runner::run_live_batch2_barriers_and_absorbs()
+        .expect("live Batch 2 barriers and absorbs suite failed");
+    eprintln!("[Batch2] Report written to {}", path.display());
 }

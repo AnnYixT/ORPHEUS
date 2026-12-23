@@ -1191,52 +1191,6 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
     }
 
     #[inline(never)]
-    pub(in crate::script_init) fn begin_deflect(
-        &mut self,
-        key: StateKey,
-        node: &Node,
-    ) -> Result<(), InitFault> {
-        let id = key.instance;
-        let site = self.site(id, node);
-        let reflect = field(&node.fields, "m_82DA44E0").as_u64() == Some(1);
-        let half_angle_deg = self
-            .evaluate(id, node, field(&node.fields, "m_025D0C39"), None)
-            .and_then(pool_number)
-            .filter(|a| a.is_finite() && *a > 0.0 && *a <= 180.0)
-            .unwrap_or(90.0);
-        let box0 = node
-            .field("m_boxes")
-            .and_then(|v| v.as_array())
-            .and_then(|a| a.first());
-        let mut box_dim = |k| {
-            box0.and_then(|b| b.get(k))
-                .and_then(|c| self.evaluate(id, node, c, None))
-                .and_then(pool_number)
-                .filter(|x| x.is_finite() && *x > 0.0)
-                .unwrap_or(0.0)
-        };
-        let (range, width) = (box_dim("m_CBA118B2"), box_dim("m_AEF67365"));
-        if let Some(state) = self.state_mut(key) {
-            state.kind = StateKind::DeflectProjectiles {
-                reflect,
-                half_angle_deg,
-                range,
-                width,
-            };
-        }
-        let _ = self.world.set_deflect_state(
-            site,
-            Some(crate::script_init::DeflectState {
-                reflect,
-                half_angle_deg,
-                range,
-                width,
-            }),
-        );
-        Ok(())
-    }
-
-    #[inline(never)]
     pub(in crate::script_init) fn refresh_generic_contact_sweep(
         &mut self,
         key: StateKey,

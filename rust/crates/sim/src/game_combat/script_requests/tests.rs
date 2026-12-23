@@ -546,3 +546,53 @@ fn dead_and_retired_bodies_answer_foreign_variable_reads() {
         assert_eq!(frame.actor_variable(wire, id), expected, "{}", case["name"]);
     }
 }
+
+#[test]
+fn pending_spawn_pet_and_play_work_without_spatial_frame() {
+    let mut outbox = RoomScriptRequests::default();
+    let owner_wire = 0xa000_0101;
+    let pet_id = 0xc008_0000;
+    let pet_def = 0x0400_0000_0000_2284;
+    assert!(outbox.queue_spawn_pet_for_owner(
+        None,
+        owner_wire,
+        pet_id,
+        Some(owner_wire),
+        pet_def,
+        None,
+        [1.0, 2.0, 3.0],
+        0,
+        Some(250.0),
+        None,
+        None,
+    ));
+    let caller = crate::script_init::Site {
+        entity: owner_wire,
+        instance: 1,
+        graph: 0x0ee3,
+        node: None,
+    };
+    assert!(outbox.queue_pending_pet_play(
+        caller,
+        pet_id,
+        crate::script_init::PlayScript {
+            policy: 0,
+            overrides: Vec::new(),
+            graph: 0x0ee4,
+            source: owner_wire,
+            parameters: Vec::new(),
+            auto_retire: false,
+        },
+    ));
+    let requests = outbox.take();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].entity, Entity::PLACEHOLDER);
+    assert_eq!(requests[0].wire, owner_wire);
+    match &requests[0].effect {
+        ScriptEffect::SpawnPet { pending_plays, .. } => {
+            assert_eq!(pending_plays.len(), 1);
+            assert_eq!(pending_plays[0].2, Entity::PLACEHOLDER);
+        }
+        _ => panic!("expected SpawnPet"),
+    }
+}

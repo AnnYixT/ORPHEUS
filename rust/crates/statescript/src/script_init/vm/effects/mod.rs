@@ -1433,4 +1433,66 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         }
         self.publish_health_totals(site)
     }
+
+    #[inline(never)]
+    pub(in crate::script_init) fn begin_deflect(
+        &mut self,
+        key: StateKey,
+        node: &Node,
+    ) -> Result<(), InitFault> {
+        let id = key.instance;
+        let site = self.site(id, node);
+        let reflect = field(&node.fields, "m_8B251D53").as_u64() != Some(1);
+        let half_angle_deg = self
+            .evaluate(id, node, field(&node.fields, "m_025D0C39"), None)
+            .and_then(pool_number)
+            .filter(|a| a.is_finite() && *a > 0.0 && *a <= 180.0)
+            .unwrap_or(90.0);
+        let (mut range, mut width) = (0.0_f64, 0.0_f64);
+        if let Some(boxes) = node.field("m_boxes").and_then(|v| v.as_array()) {
+            for b in boxes {
+                for (k, is_max) in [("m_CBA118B2", false), ("m_AEF67365", true)] {
+                    if let Some(val) = b.get(k).and_then(|c| self.evaluate(id, node, c, None)) {
+                        match val {
+                            Value::Vector(v) => {
+                                width = width.max(v[0].abs()).max(v[1].abs());
+                                if is_max || v[2] > 0.0 {
+                                    range = range.max(v[2]);
+                                }
+                            }
+                            other => {
+                                if let Some(x) =
+                                    pool_number(other).filter(|x| x.is_finite() && *x > 0.0)
+                                {
+                                    if is_max {
+                                        width = width.max(x);
+                                    } else {
+                                        range = range.max(x);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(state) = self.state_mut(key) {
+            state.kind = StateKind::DeflectProjectiles {
+                reflect,
+                half_angle_deg,
+                range,
+                width,
+            };
+        }
+        let _ = self.world.set_deflect_state(
+            site,
+            Some(crate::script_init::DeflectState {
+                reflect,
+                half_angle_deg,
+                range,
+                width,
+            }),
+        );
+        Ok(())
+    }
 }

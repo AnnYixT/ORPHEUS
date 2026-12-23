@@ -239,6 +239,12 @@ impl RoomSimulation {
         let message_sender = request.message_sender.unwrap_or(source).wire;
         let instigator = request.instigator.unwrap_or(source);
         let boost_sources = request.apply_projectile_amplification();
+        if request.entity == Entity::PLACEHOLDER
+            && request.wire == source.wire
+            && matches!(request.effect, ScriptEffect::SpawnPet { .. })
+        {
+            request.entity = source.entity;
+        }
         if !self.room_body_generation_current(request.wire, request.entity)
             || !self.room_body_generation_current(source.wire, source.entity)
             || request.message_sender.is_some_and(|sender| {
@@ -335,6 +341,56 @@ impl RoomSimulation {
                 };
                 if same_team_other {
                     return Ok(());
+                }
+                // Genji Deflect blocks incoming melee contact hits (damage + knockback)
+                // when facing the attacker, without reflecting them.
+                if damage > 0.0 && attacker.wire != request.wire {
+                    if let (Some(att_pos), Some(def_pos)) = (
+                        self.spatial()
+                            .spatial_frame
+                            .as_ref()
+                            .and_then(|(_, f)| f.actor_pose(attacker.wire).map(|(p, _)| p)),
+                        self.spatial()
+                            .spatial_frame
+                            .as_ref()
+                            .and_then(|(_, f)| f.actor_pose(request.wire).map(|(p, _)| p)),
+                    ) {
+                        let to_def = [def_pos[0] - att_pos[0], 0.0, def_pos[2] - att_pos[2]];
+                        let len = to_def[0].hypot(to_def[2]);
+                        if len > 1e-4 {
+                            let in_dir = [to_def[0] / len, 0.0, to_def[2] / len];
+                            if let Some((true, _, _)) =
+                                self.check_player_deflect(request.wire, in_dir)
+                            {
+                                let defender_owner = self
+                                    .resolve_player_owner(request.wire)
+                                    .map_or(request.wire, |(o, _)| o);
+                                #[cfg(any(test, feature = "inspector", feature = "test-support"))]
+                                self.record_debug_defense_event(
+                                    "deflected",
+                                    tick,
+                                    attacker.wire,
+                                    request.wire,
+                                    defender_owner,
+                                    damage,
+                                    None,
+                                    def_pos,
+                                    false,
+                                    None,
+                                );
+                                if let Some((blocker_owner, _)) =
+                                    self.resolve_player_owner(request.wire)
+                                {
+                                    self.services_mut().scoreboard.record_damage_blocked(
+                                        blocker_owner,
+                                        damage,
+                                        Self::sim_now_secs(tick),
+                                    );
+                                }
+                                return Ok(());
+                            }
+                        }
+                    }
                 }
                 if damage > 0.0 {
                     let target_facts = self
@@ -505,6 +561,12 @@ impl RoomSimulation {
                 }
                 if !already_exists && self.actors_index().pet_entities.contains_key(&pet_id) {
                     for (caller, played, instigator) in pending_plays {
+                        let instigator =
+                            if instigator == Entity::PLACEHOLDER && played.source == source.wire {
+                                source.entity
+                            } else {
+                                instigator
+                            };
                         if caller.entity == source.wire
                             && self.room_body_generation_current(played.source, instigator)
                         {

@@ -34,7 +34,7 @@ impl RoomSimulation {
             let Some(vitals) = pet.vitals.as_ref() else {
                 continue;
             };
-            if vitals.death().is_some() {
+            if vitals.death().is_some() || pet.hidden_by_script {
                 continue;
             }
             out.push(BarrierProbeEntry {
@@ -74,6 +74,46 @@ impl RoomSimulation {
                 pitch: 0,
                 local_offset: None,
                 receiver: dep.receiver.clone(),
+            });
+        }
+        // Treat stationary invulnerable players (e.g. Mei Cryo-Freeze) as solid LOS blockers
+        // so allies behind them are shielded from AoE/explosions such as D.Va Self-Destruct.
+        for (&wire, &entity) in &self.actors_index().players_by_wire {
+            let Some(player) = self
+                .world
+                .get::<crate::game_combat::player::PlayerBodyState>(entity)
+            else {
+                continue;
+            };
+            if !player.alive() {
+                continue;
+            }
+            let invuln = player.runtime.as_ref().is_some_and(|r| {
+                r.target_tags()
+                    .presence(crate::game_combat::health::INVULNERABLE_TAG)
+                    == Some(true)
+            });
+            if !invuln {
+                continue;
+            }
+            let pose = player.mover.pose();
+            if pose.velocity[0].hypot(pose.velocity[2]) > 0.5 {
+                continue;
+            }
+            out.push(BarrierProbeEntry {
+                wire,
+                definition: 0,
+                is_pet: true,
+                team: player.team,
+                solid_wall: true,
+                attached_barrier: false,
+                has_proximity: false,
+                max_health: f64::MAX,
+                position: pose.position,
+                yaw: pose.yaw,
+                pitch: 0,
+                local_offset: None,
+                receiver: None,
             });
         }
         out
@@ -189,7 +229,9 @@ impl RoomSimulation {
                     None
                 }
             } else if entry.is_pet {
-                let (radius, height): (f64, f64) = if entry.max_health >= 250.0 {
+                let (radius, height): (f64, f64) = if entry.solid_wall {
+                    (0.78, 3.4)
+                } else if entry.max_health >= 250.0 {
                     (1.9, 2.5)
                 } else {
                     (0.65, 1.4)
@@ -274,10 +316,12 @@ impl RoomSimulation {
                 let owner = pet.owner;
                 let is_barrier = pet.attach.is_some()
                     || pet.solid_wall
+                    || pet.receiver.is_some()
                     || pet
                         .vitals
                         .as_ref()
                         .is_some_and(|v| v.maximum() >= 450.0 && pet.ai_fire_cooldown == 0);
+                let position = pet.position;
                 let wire_vitals = pet.create_components.1;
                 let vitals = pet.vitals.as_mut()?;
                 if vitals.death().is_some() {
@@ -285,18 +329,45 @@ impl RoomSimulation {
                 }
                 let max_hp = vitals.maximum();
                 let outcome = vitals.damage(damage, death);
+                let remaining = vitals.total();
                 let health_update = (outcome.dealt > 0.0 || outcome.killed)
                     .then(|| take_entity_health(wire, vitals, wire_vitals))
                     .flatten();
-                Some((outcome, max_hp, owner, is_barrier, health_update))
+                // Notify the pet's StateScript VM of received damage (e.g. Zarya bubble
+                // 0x0256[9] -> energy & ult charge).
+                if outcome.dealt > 0.0 {
+                    if let Some(component) = pet.component.as_mut() {
+                        let mut params = crate::script_wire::Variables::new();
+                        params.insert(0x13, crate::script_wire::Value::Float(outcome.dealt));
+                        params.insert(0x12, crate::script_wire::Value::Entity(source));
+                        let _ = component.queue_room_message_from(
+                            source,
+                            crate::script_init::RoomMessage {
+                                id: 0x0240_0000_0000_0011,
+                                parameters: params,
+                            },
+                        );
+                    }
+                }
+                Some((
+                    outcome,
+                    max_hp,
+                    remaining,
+                    position,
+                    owner,
+                    is_barrier,
+                    health_update,
+                ))
             })
         } else {
             self.deployable_mut(wire).and_then(|mut dep| {
                 let owner = dep.owner;
-                let is_barrier = dep
-                    .vitals
-                    .as_ref()
-                    .is_some_and(|v| v.maximum() >= 450.0 && dep.proximity.is_none());
+                let is_barrier = dep.receiver.is_some()
+                    || dep
+                        .vitals
+                        .as_ref()
+                        .is_some_and(|v| v.maximum() >= 450.0 && dep.proximity.is_none());
+                let position = dep.position;
                 let wire_vitals = dep.create_components.1;
                 let vitals = dep.vitals.as_mut()?;
                 if vitals.death().is_some() {
@@ -304,17 +375,45 @@ impl RoomSimulation {
                 }
                 let max_hp = vitals.maximum();
                 let outcome = vitals.damage(damage, death);
+                let remaining = vitals.total();
                 let health_update = (outcome.dealt > 0.0 || outcome.killed)
                     .then(|| take_entity_health(wire, vitals, wire_vitals))
                     .flatten();
-                Some((outcome, max_hp, owner, is_barrier, health_update))
+                Some((
+                    outcome,
+                    max_hp,
+                    remaining,
+                    position,
+                    owner,
+                    is_barrier,
+                    health_update,
+                ))
             })
         };
-        let Some((outcome, max_hp, prop_owner, is_barrier, health_update)) = applied else {
+        let Some((outcome, max_hp, remaining, position, prop_owner, is_barrier, health_update)) =
+            applied
+        else {
             return 0.0;
         };
         self.events_mut().scripted_health.extend(health_update);
         if outcome.dealt > 0.0 && is_barrier && source != prop_owner {
+            #[cfg(any(test, feature = "inspector", feature = "test-support"))]
+            self.record_debug_defense_event(
+                if outcome.killed {
+                    "barrier_broken"
+                } else {
+                    "barrier_blocked"
+                },
+                tick,
+                source,
+                wire,
+                prop_owner,
+                outcome.dealt,
+                Some(remaining),
+                position,
+                false,
+                None,
+            );
             let now_secs = Self::sim_now_secs(tick);
             if let Some((blocker_owner, _)) = self.resolve_player_owner(prop_owner) {
                 self.services_mut().scoreboard.record_damage_blocked(

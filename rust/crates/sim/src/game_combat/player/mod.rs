@@ -322,6 +322,11 @@ impl PlayerBodyState {
     pub fn debug_actor(&self) -> Actor {
         let pose = self.mover.pose();
         let vitals = self.vitals();
+        let (armor, shields, temporary_shields, max_health) =
+            vitals.map_or((0.0, 0.0, 0.0, None), |v| {
+                let (_base, a, s, ts, _ta, max) = v.pool_breakdown();
+                (a, s, ts, Some(max))
+            });
         Actor {
             entity: self.id.entity,
             generation: Some(self.id.generation),
@@ -329,8 +334,24 @@ impl PlayerBodyState {
             team: self.team,
             position: pose.position,
             velocity: pose.velocity,
+            yaw: pose.yaw,
+            pitch: pose.pitch,
             alive: vitals.is_none_or(|vitals| vitals.death().is_none()),
             health: vitals.map(crate::vitals::Vitals::total),
+            max_health,
+            armor,
+            shields,
+            temporary_shields,
+            incoming_damage_mult: 1.0,
+            stunned: false,
+            sleeping: false,
+            hacked: false,
+            invulnerable: false,
+            cc_immune: false,
+            rooted: false,
+            anti_heal: false,
+            deflect: None,
+            damage_blocked: 0.0,
             script_active: self.runtime.is_some(),
             last_contact_clip: None,
         }
