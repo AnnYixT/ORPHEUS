@@ -6,11 +6,16 @@
 
 <!-- Check the lanes you ran. Record the commands or steps and the outcome, including failures or skips. -->
 
-- [ ] Source-only checks or synthetic tests
-- [ ] Offline server or encrypted replay with a prepared runtime
-- [ ] Manual acceptance with the original client
+### GitHub CI / Headless (required for every PR)
+- [ ] `cargo fmt --all -- --check` and `cargo test --locked --test code_quality_gates`
+- [ ] Default & `inspector,lua-mods` workspace tests + `cargo test --locked --workspace --all-targets --no-run` (keeps `#[ignore]` live tests compiling)
+- [ ] Conformance headless & Golden Trace offline replay (`cargo test --locked --test conformance`, including `golden_trace_offline_client_prediction_regression`)
 
-<!-- For gameplay changes, give the build, map and mode, hero and action, and expected and observed results. If manual acceptance is pending, say so. Keep protocol observations separate from client HUD, animation, effects, and audio observations. -->
+### Local Live-Client L3 (`Overwatch.exe` 104319, `#[ignore]`)
+- [ ] Not applicable / pending (explain why; do not claim live client acceptance without running it)
+- [ ] Passed local live conformance suite(s) via `ORPHEUS_CONFORMANCE_ONLY=<filter>` (paste suite name, case pass/fail counts, and exported Golden Trace path if updated)
+
+<!-- For gameplay changes, give the build, map and mode, hero and action, and expected and observed results. Keep protocol/Golden Trace observations separate from live client HUD, animation, effects, and audio observations. -->
 
 ## Review
 

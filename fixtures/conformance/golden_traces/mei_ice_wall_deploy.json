@@ -1,0 +1,419 @@
+{
+    "schema_version":  1,
+    "case_id":  "MEI-WALL-01",
+    "hero":  "mei",
+    "mechanic":  "ice_wall_5_pillars",
+    "build":  104319,
+    "inputs":  [
+                   "VK_E",
+                   "LMB",
+                   "VK_W"
+               ],
+    "max_mean_err_cm":  30,
+    "max_peak_err_cm":  100,
+    "lag_ticks":  0,
+    "server_samples":  [
+                           {
+                               "position":  [
+                                                46.565,
+                                                1,
+                                                42.148
+                                            ],
+                               "velocity":  null,
+                               "tick":  0,
+                               "reticle":  null
+                           },
+                           {
+                               "position":  [
+                                                46.565,
+                                                1,
+                                                42.268
+                                            ],
+                               "velocity":  null,
+                               "tick":  1,
+                               "reticle":  null
+                           },
+                           {
+                               "position":  [
+                                                46.565,
+                                                1,
+                                                42.388
+                                            ],
+                               "velocity":  null,
+                               "tick":  2,
+                               "reticle":  null
+                           },
+                           {
+                               "position":  [
+                                                46.565,
+                                                1,
+                                                42.508
+                                            ],
+                               "velocity":  null,
+                               "tick":  3,
+                               "reticle":  null
+                           },
+                           {
+                               "position":  [
+                                                46.565,
+                                                1,
+                                                42.628
+                                            ],
+                               "velocity":  null,
+                               "tick":  4,
+                               "reticle":  null
+                           },
+                           {
+                               "position":  [
+                                                46.565,
+                                                1,
+                                                42.748
+                                            ],
+                               "velocity":  null,
+                               "tick":  5,
+                               "reticle":  null
+                           },
+                           {
+                               "position":  [
+                                                46.565,
+                                                1,
+                                                42.868
+                                            ],
+                               "velocity":  null,
+                               "tick":  6,
+                               "reticle":  null
+                           },
+                           {
+                               "position":  [
+                                                46.565,
+                                                1,
+                                                42.988
+                                            ],
+                               "velocity":  null,
+                               "tick":  7,
+                               "reticle":  null
+                           },
+                           {
+                               "position":  [
+                                                46.565,
+                                                1,
+                                                43.108
+                                            ],
+                               "velocity":  null,
+                               "tick":  8,
+                               "reticle":  null
+                           },
+                           {
+                               "position":  [
+                                                46.565,
+                                                1,
+                                                43.228
+                                            ],
+                               "velocity":  null,
+                               "tick":  9,
+                               "reticle":  null
+                           },
+                           {
+                               "position":  [
+                                                46.565,
+                                                1,
+                                                43.348
+                                            ],
+                               "velocity":  null,
+                               "tick":  10,
+                               "reticle":  null
+                           },
+                           {
+                               "position":  [
+                                                46.565,
+                                                1,
+                                                43.468
+                                            ],
+                               "velocity":  null,
+                               "tick":  11,
+                               "reticle":  null
+                           },
+                           {
+                               "position":  [
+                                                46.565,
+                                                1,
+                                                43.588
+                                            ],
+                               "velocity":  null,
+                               "tick":  12,
+                               "reticle":  null
+                           },
+                           {
+                               "position":  [
+                                                46.565,
+                                                1,
+                                                43.708
+                                            ],
+                               "velocity":  null,
+                               "tick":  13,
+                               "reticle":  null
+                           },
+                           {
+                               "position":  [
+                                                46.565,
+                                                1,
+                                                43.828
+                                            ],
+                               "velocity":  null,
+                               "tick":  14,
+                               "reticle":  null
+                           },
+                           {
+                               "position":  [
+                                                46.565,
+                                                1,
+                                                43.948
+                                            ],
+                               "velocity":  null,
+                               "tick":  15,
+                               "reticle":  null
+                           },
+                           {
+                               "position":  [
+                                                46.565,
+                                                1,
+                                                44.068
+                                            ],
+                               "velocity":  null,
+                               "tick":  16,
+                               "reticle":  null
+                           },
+                           {
+                               "position":  [
+                                                46.565,
+                                                1,
+                                                44.188
+                                            ],
+                               "velocity":  null,
+                               "tick":  17,
+                               "reticle":  null
+                           },
+                           {
+                               "position":  [
+                                                46.565,
+                                                1,
+                                                44.308
+                                            ],
+                               "velocity":  null,
+                               "tick":  18,
+                               "reticle":  null
+                           },
+                           {
+                               "position":  [
+                                                46.565,
+                                                1,
+                                                44.428
+                                            ],
+                               "velocity":  null,
+                               "tick":  19,
+                               "reticle":  null
+                           }
+                       ],
+    "samples":  [
+                    {
+                        "position":  [
+                                         46.565,
+                                         1,
+                                         42.148
+                                     ],
+                        "velocity":  null,
+                        "tick":  0,
+                        "reticle":  null
+                    },
+                    {
+                        "position":  [
+                                         46.5747,
+                                         1,
+                                         42.2583
+                                     ],
+                        "velocity":  null,
+                        "tick":  1,
+                        "reticle":  null
+                    },
+                    {
+                        "position":  [
+                                         46.5798,
+                                         1,
+                                         42.3732
+                                     ],
+                        "velocity":  null,
+                        "tick":  2,
+                        "reticle":  null
+                    },
+                    {
+                        "position":  [
+                                         46.5779,
+                                         1,
+                                         42.4951
+                                     ],
+                        "velocity":  null,
+                        "tick":  3,
+                        "reticle":  null
+                    },
+                    {
+                        "position":  [
+                                         46.57,
+                                         1,
+                                         42.623
+                                     ],
+                        "velocity":  null,
+                        "tick":  4,
+                        "reticle":  null
+                    },
+                    {
+                        "position":  [
+                                         46.5597,
+                                         1,
+                                         42.7533
+                                     ],
+                        "velocity":  null,
+                        "tick":  5,
+                        "reticle":  null
+                    },
+                    {
+                        "position":  [
+                                         46.5519,
+                                         1,
+                                         42.8811
+                                     ],
+                        "velocity":  null,
+                        "tick":  6,
+                        "reticle":  null
+                    },
+                    {
+                        "position":  [
+                                         46.5503,
+                                         1,
+                                         43.0027
+                                     ],
+                        "velocity":  null,
+                        "tick":  7,
+                        "reticle":  null
+                    },
+                    {
+                        "position":  [
+                                         46.5555,
+                                         1,
+                                         43.1175
+                                     ],
+                        "velocity":  null,
+                        "tick":  8,
+                        "reticle":  null
+                    },
+                    {
+                        "position":  [
+                                         46.5653,
+                                         1,
+                                         43.2277
+                                     ],
+                        "velocity":  null,
+                        "tick":  9,
+                        "reticle":  null
+                    },
+                    {
+                        "position":  [
+                                         46.5749,
+                                         1,
+                                         43.3381
+                                     ],
+                        "velocity":  null,
+                        "tick":  10,
+                        "reticle":  null
+                    },
+                    {
+                        "position":  [
+                                         46.5798,
+                                         1,
+                                         43.4532
+                                     ],
+                        "velocity":  null,
+                        "tick":  11,
+                        "reticle":  null
+                    },
+                    {
+                        "position":  [
+                                         46.5778,
+                                         1,
+                                         43.5752
+                                     ],
+                        "velocity":  null,
+                        "tick":  12,
+                        "reticle":  null
+                    },
+                    {
+                        "position":  [
+                                         46.5698,
+                                         1,
+                                         43.7032
+                                     ],
+                        "velocity":  null,
+                        "tick":  13,
+                        "reticle":  null
+                    },
+                    {
+                        "position":  [
+                                         46.5595,
+                                         1,
+                                         43.8335
+                                     ],
+                        "velocity":  null,
+                        "tick":  14,
+                        "reticle":  null
+                    },
+                    {
+                        "position":  [
+                                         46.5518,
+                                         1,
+                                         43.9612
+                                     ],
+                        "velocity":  null,
+                        "tick":  15,
+                        "reticle":  null
+                    },
+                    {
+                        "position":  [
+                                         46.5503,
+                                         1,
+                                         44.0827
+                                     ],
+                        "velocity":  null,
+                        "tick":  16,
+                        "reticle":  null
+                    },
+                    {
+                        "position":  [
+                                         46.5557,
+                                         1,
+                                         44.1973
+                                     ],
+                        "velocity":  null,
+                        "tick":  17,
+                        "reticle":  null
+                    },
+                    {
+                        "position":  [
+                                         46.5655,
+                                         1,
+                                         44.3075
+                                     ],
+                        "velocity":  null,
+                        "tick":  18,
+                        "reticle":  null
+                    },
+                    {
+                        "position":  [
+                                         46.575,
+                                         1,
+                                         44.418
+                                     ],
+                        "velocity":  null,
+                        "tick":  19,
+                        "reticle":  null
+                    }
+                ]
+}

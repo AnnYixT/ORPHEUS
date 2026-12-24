@@ -331,7 +331,7 @@ fn spawn_duel(
     Ok((server, dbg, (hl, gl), host, guest, h_body, g_body, hp, gp))
 }
 
-pub fn run_live_batch2_barriers_and_absorbs() -> Result<PathBuf, String> {
+pub fn run_live_barriers_and_absorbs_suite() -> Result<PathBuf, String> {
     let runtime_dir = default_runtime_dir();
     let lobby_schemas = Arc::new(
         Schemas::load(runtime_dir.join("data/schemas_174.json")).map_err(|e| format!("{e}"))?,

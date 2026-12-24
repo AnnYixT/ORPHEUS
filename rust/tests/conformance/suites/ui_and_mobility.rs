@@ -313,7 +313,7 @@ fn duel_pair_close(runtime_dir: &std::path::Path, dist_m: f32) -> ([f32; 3], [f3
     }
 }
 
-pub fn run_live_batch1_p0_closed_loop() -> Result<PathBuf, String> {
+pub fn run_live_ui_and_mobility_suite() -> Result<PathBuf, String> {
     let runtime_dir = default_runtime_dir();
     let lobby_schemas = Arc::new(
         Schemas::load(runtime_dir.join("data/schemas_174.json")).map_err(|e| format!("{e}"))?,
