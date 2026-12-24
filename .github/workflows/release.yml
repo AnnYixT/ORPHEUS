@@ -56,7 +56,11 @@ jobs:
           git fetch origin --tags
 
           # Determine highest existing SemVer across v*.*.* tags vs Cargo.toml
-          toml_ver=$(awk '/^\[workspace\.package\]/{in_sec=1;next} /^\[/{in_sec=0} in_sec && /^version *= *"/{gsub(/.*"|".*/,""); print; exit}' Cargo.toml)
+          toml_ver=$(awk -F'"' '/^\[workspace\.package\]/{in_sec=1;next} /^\[/{in_sec=0} in_sec && /^version[[:space:]]*=/{print $2; exit}' Cargo.toml)
+          if [[ -z "$toml_ver" ]]; then
+            echo "ERROR: failed to parse [workspace.package].version from Cargo.toml" >&2
+            exit 1
+          fi
           max_tag_ver="0.0.0"
           for t in $(git tag -l 'v[0-9]*.[0-9]*.[0-9]*'); do
             v="${t#v}"
@@ -194,6 +198,22 @@ jobs:
                 $sectionLines.Add($line)
               }
             }
+            if ($sectionLines.Count -eq 0) {
+              $inUnreleased = $false
+              foreach ($line in $clLines) {
+                if ($line -match '^## Unreleased\b') {
+                  $inUnreleased = $true
+                  continue
+                }
+                if ($inUnreleased -and ($line -match '^## ')) {
+                  break
+                }
+                if ($inUnreleased) {
+                  $sectionLines.Add($line)
+                }
+              }
+            }
+            Write-Host "Extracted $($sectionLines.Count) changelog lines for $tag"
             if ($sectionLines.Count -gt 0) {
               $lines += @(
                 "",

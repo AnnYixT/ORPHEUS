@@ -35,7 +35,7 @@ This log records tested changes and their acceptance status. Entries are grouped
   - **控制、净化与续航（7/8 L3 PASS，8/8 L1/L2 PASS）：** 修复小美左键减速至 `1.3s` 冻结、`LShift` 冰箱、暴风雪敌我特效与冻结、黑影信标/黑客、莫伊拉消散、死神幽灵、安娜睡针/禁疗/持续伤害、猎空闪回/脉冲炸弹。仅 `B3-MEI-CC-01` 的 L3 冰箱客户端碰撞推开（`mean=9.7cm, max=120.5cm`）如实保留待后续修复，未放宽任何断言阈值。
 - **双层测试架构、Golden Trace 与仓库清理：** 拆分云端无客户端 CI 与本地 `#[ignore]` 实机测试（`live_harness.rs` + `rust/tests/conformance/suites/`），新增 6 份纯数据 Golden Trace 离线回归样本；清理 10 个废弃三端/`tier*_v1` 文件；`code_quality_gates` 扩充至 **16/16**；合并 `feat/memcpy-unified`（CI 7/7 绿），11 个历史远端分支打 `archive/<分支>` 标签备份后清理，主分支切换为 `main`。
 
-### Previous Unreleased Notes (carried into v0.2.0)
+## v0.1.8 (Historical Notes)
 
 - Fix missed Rocket Punch contacts on selectable Practice Range targets. Keep observer health in sync with settled damage and preserve the selected hero's health pools and identity across respawns.
 
