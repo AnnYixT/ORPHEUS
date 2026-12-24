@@ -2,9 +2,9 @@ name: Public source checks
 
 on:
   push:
-    branches: [rust]
+    branches: [main]
   pull_request:
-    branches: [rust]
+    branches: [main]
   workflow_dispatch:
 
 concurrency:
@@ -27,7 +27,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2.9.3
         with:
           shared-key: quality-gates
-          save-if: ${{ github.ref == 'refs/heads/rust' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Check Rust formatting
         run: cargo +stable fmt --all -- --check
       - name: Run architectural and code-quality guardrails
@@ -48,7 +48,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2.9.3
         with:
           shared-key: protocol-${{ matrix.features }}
-          save-if: ${{ github.ref == 'refs/heads/rust' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Check Rust formatting
         if: matrix.features == 'default'
         run: cargo +stable fmt --all -- --check
@@ -184,7 +184,7 @@ jobs:
         run: rustup toolchain install 1.85.0 --profile minimal
       - uses: Swatinem/rust-cache@v2.9.3
         with:
-          save-if: ${{ github.ref == 'refs/heads/rust' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Check workspace on minimum supported Rust
         run: cargo +1.85.0 check --locked --workspace --all-targets --features "inspector,lua-mods"
 
@@ -206,7 +206,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2.9.3
         with:
           shared-key: linux-workspace
-          save-if: ${{ github.ref == 'refs/heads/rust' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Check workspace build on Linux (with inspector & lua-mods)
         run: cargo +stable check --locked --workspace --features "inspector,lua-mods"
       - name: Cross-compile pure-Rust owwfd_relay.dll for Windows

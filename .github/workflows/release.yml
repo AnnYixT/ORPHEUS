@@ -2,7 +2,7 @@ name: Release
 
 on:
   push:
-    branches: [rust]
+    branches: [main]
     tags:
       - 'v*'
   workflow_dispatch:
@@ -24,7 +24,7 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' ||
       startsWith(github.ref, 'refs/tags/v') ||
-      (github.ref == 'refs/heads/rust' &&
+      (github.ref == 'refs/heads/main' &&
         !startsWith(github.event.head_commit.message, 'chore(release):') &&
         !contains(github.event.head_commit.message, '[skip release]'))
     runs-on: ubuntu-latest
@@ -83,7 +83,7 @@ jobs:
           new_tag="v${new_ver}"
           echo "Auto-tagging ORPHEUS release: ${max_ver} -> ${new_ver} (${new_tag}) at ${GITHUB_SHA}"
 
-          # Tag the merged commit directly (compatible with branch protection on refs/heads/rust)
+          # Tag the merged commit directly (compatible with branch protection on refs/heads/main)
           git tag -a "${new_tag}" "${GITHUB_SHA}" -m "ORPHEUS ${new_tag}"
           git push origin "refs/tags/${new_tag}"
 

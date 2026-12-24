@@ -1,9 +1,9 @@
-# Contributing to ORPHEUS (`rust`)
+# Contributing to ORPHEUS (`main`)
 
 Contributors are welcome across Rust implementation, behavior contracts, collision and navigation research, and 104319 client testing. Check [open issues](https://github.com/leafall903/ORPHEUS/issues?q=is%3Aissue+is%3Aopen) for tasks and the [roadmap](docs/ROADMAP.md) for behaviors that still need verification.
 
-- **`rust`:** Default branch and target for native Rust contributions.
-- **`python`:** Archived Python reference server with reference tests, launchers, and data extractors.
+- **`main`:** Default branch and target for native Rust contributions.
+- **`archive/python` (tag):** Archived Python reference server with reference tests, launchers, and data extractors.
 
 ---
 
@@ -12,17 +12,17 @@ Contributors are welcome across Rust implementation, behavior contracts, collisi
 Install **Git**, **stable Rust** (`>= 1.85.0`) with `rustfmt` and `clippy`. On Windows, install **x64 MSVC Build Tools** and the **Windows SDK** for Rust's MSVC toolchain:
 
 ```powershell
-git clone --branch rust https://github.com/leafall903/ORPHEUS.git
+git clone --branch main https://github.com/leafall903/ORPHEUS.git
 cd ORPHEUS
 ```
 
-To inspect the Python reference, clone with `git clone --branch python https://github.com/leafall903/ORPHEUS.git`. Use `rust` as the base for Rust pull requests. [Branch guide](docs/BRANCH_TRANSITION.md)
+To inspect the archived Python reference, check out tag `archive/python`. Use `main` as the base for Rust pull requests. [Branch guide](docs/BRANCH_TRANSITION.md)
 
 ---
 
 ## Public Source Checks (CI Gate)
 
-Every PR targeting `rust` must keep formatting, the `default`, `inspector`, and `lua-debug` lanes, MSRV (`1.85.0`), portable Linux tests, and all shared contracts green:
+Every PR targeting `main` must keep formatting, the `default`, `inspector`, and `lua-debug` lanes, MSRV (`1.85.0`), portable Linux tests, and all shared contracts green:
 
 ```powershell
 cargo fmt --all -- --check
@@ -48,7 +48,7 @@ cargo test --locked -p orpheus-relay
 cargo test --locked --all-targets -p orpheus-collision -p orpheus-golden-trace -p orpheus-runtime -p orpheus-statescript -p orpheus-wire
 ```
 
-The Windows default lane runs the full workspace (including `code_quality_gates` enforcing `< 1,500`-line non-test `.rs` files, zero `*partN.rs`, zero production `.unwrap()`, strict crate DAG boundaries, `#![forbid(unsafe_code)]` outside `launcher`/`relay`, and valid relative Markdown links) and verifies that all named shared Rust contracts passed. The Inspector, `inspector,lua-mods`, and Lua debug lanes cover their optional features. Linux runs the portable crate checks and `code_quality_gates`. Public checks run on pull requests to `rust`. Use `ORPHEUS_LOG=debug` or `--log-level debug` for structured server/room diagnostics.
+The Windows default lane runs the full workspace (including `code_quality_gates` enforcing `< 1,500`-line non-test `.rs` files, zero `*partN.rs`, zero production `.unwrap()`, strict crate DAG boundaries, `#![forbid(unsafe_code)]` outside `launcher`/`relay`, and valid relative Markdown links) and verifies that all named shared Rust contracts passed. The Inspector, `inspector,lua-mods`, and Lua debug lanes cover their optional features. Linux runs the portable crate checks and `code_quality_gates`. Public checks run on pull requests to `main`. Use `ORPHEUS_LOG=debug` or `--log-level debug` for structured server/room diagnostics.
 
 To compare local cross-language gameplay evidence, see [the trace format, command and synthetic example](docs/GOLDEN_COMPARISON.md).
 
@@ -88,4 +88,4 @@ For a focused VM walkthrough, the pinned action regression and synthetic perform
 - **Respect workspace boundaries:** Keep `orpheus-wire`, `orpheus-collision`, and `orpheus-runtime` free of server/ECS/socket dependencies (`cargo tree --locked -p <crate>`).
 - **Shared contracts:** Keep protocol, World-query, profile-settings, and VM semantics aligned with Python via `fixtures/behavior/*.json` ([docs/BEHAVIOR_CONTRACTS.md](docs/BEHAVIOR_CONTRACTS.md)).
 - **Original-client observations:** Keep fixture/headless results clearly separate from live 1.74.0.0.104319 client testing ([gameplay report form](https://github.com/leafall903/ORPHEUS/issues/new?template=gameplay-verification.yml)).
-- **Pull requests & security:** Open PRs from a topic branch against `rust`, use [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/), disclose AI assistance (`Assisted-by:`), and never commit game binaries, keys, dumps, or private logs.
+- **Pull requests & security:** Open PRs from a topic branch against `main`, use [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/), disclose AI assistance (`Assisted-by:`), and never commit game binaries, keys, dumps, or private logs.
