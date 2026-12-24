@@ -56,8 +56,9 @@ pub fn build_client_args(options: &LaunchOptions, locale: Option<&str>) -> Vec<S
         .unwrap_or("127.0.0.1");
     let mut args = vec![format!("--BNetServer={host}:{}", options.stall_port)];
     if options.tournament {
-        let lobby_port = options.lobby_port.unwrap_or(3724);
         args.push("--tank_TournamentMode".to_owned());
+    }
+    if let Some(lobby_port) = options.lobby_port {
         args.push(format!("--lobbyServer={host}:{lobby_port}"));
     }
     if let Some(loc) = locale {
@@ -395,6 +396,33 @@ mod tests {
                 "--lobbyServer=192.168.1.50:3725",
                 "--tank_Locale=zhCN",
                 "--tank_Region=CN",
+                "--tank_NoFullScreen=1",
+            ]
+        );
+    }
+
+    #[test]
+    fn build_client_args_emits_explicit_lobby_endpoint_without_tournament_mode() {
+        let opts = LaunchOptions {
+            game_install: PathBuf::from("C:/OW174"),
+            relay_dll: None,
+            server_host: Some("127.0.0.1".into()),
+            stall_port: 14043,
+            rpc_port: 14041,
+            lobby_port: Some(14040),
+            locale: None,
+            region: None,
+            windowed: true,
+            max_fps: Some(62),
+            tournament: false,
+            repo_root: None,
+        };
+
+        assert_eq!(
+            build_client_args(&opts, None),
+            vec![
+                "--BNetServer=127.0.0.1:14043",
+                "--lobbyServer=127.0.0.1:14040",
                 "--tank_NoFullScreen=1",
             ]
         );
