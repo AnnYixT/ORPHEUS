@@ -66,7 +66,9 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                 field(&node.fields, "m_3D667CE3")
             }
         };
-        let visible = field(&node.fields, "m_32AFE9AA").as_u64() == Some(1);
+        let visible = field(&node.fields, "m_32AFE9AA").as_u64() == Some(1)
+            && (field(&node.fields, "m_08285CD6").as_u64() != Some(0)
+                || !field(&node.fields, "m_3D667CE3").is_null());
         let angle_field = field(&node.fields, "m_A30B383E");
         if !angle_field.is_null() {
             let Some(angle) = self
@@ -86,24 +88,28 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             };
             return self.publish_tracked_targets(key, node, targets);
         }
-        let candidates = if visible {
+        let candidates: Option<Vec<crate::script_init::TrackedTarget>> = if visible {
             self.world
-                .swept_tracked_targets(site, origin, offset, None, false, radius, true, filter)
-                .map(|samples| samples.into_iter().map(|s| s.entity).collect())
+                .swept_tracked_targets(
+                    site, origin, offset, None, false, radius, None, true, filter,
+                )
                 .or_else(|| {
                     self.world
                         .tracked_targets(site, origin, offset, radius, filter)
+                        .map(|ids| ids.into_iter().map(Into::into).collect())
                 })
         } else {
             self.world
                 .tracked_targets(site, origin, offset, radius, filter)
+                .map(|ids| ids.into_iter().map(Into::into).collect())
         };
         let Some(candidates) = candidates else {
             self.report(site, Issue::UnsupportedField("tracked target service"));
             return Ok(());
         };
         let mut targets = Vec::new();
-        for candidate in candidates {
+        for sample in candidates {
+            let candidate = sample.entity;
             self.spend("tracked target condition")?;
             if !script_expr::valid_entity(candidate) {
                 self.report(site, Issue::UnsupportedField("tracked target identity"));
@@ -124,10 +130,10 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                 truthy(&value)
             };
             if accepted {
-                targets.push(candidate);
+                targets.push(sample);
             }
         }
-        self.publish_tracked_targets(key, node, targets)
+        self.publish_tracked_samples(key, node, targets)
     }
 
     pub(in crate::script_init) fn publish_tracked_targets(
@@ -804,21 +810,28 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         if generic_player && (!maximum.is_finite() || maximum <= 0.0) {
             return Ok(());
         }
-        if let Some(identifier) = named_temporary_shield(node, key.raw) {
+        if let Some((kind, identifier)) = named_temporary_pool(node, key.raw) {
             let instance = &self.machine.snapshot.instances[&id];
             let stacked = instance.parent.is_none() && instance.retire_after_frame.is_some();
             if maximum == 0.0 {
                 self.post(id, Event::Finish(key.raw))?;
                 return Ok(());
             }
-            let Some(pool) = self
-                .world
-                .add_temporary_shield(site, identifier, maximum, stacked)
-            else {
+            let pool_opt = if kind == PoolKind::Armour {
+                self.world.add_temporary_armour(site, identifier, maximum)
+            } else {
+                self.world
+                    .add_temporary_shield(site, identifier, maximum, stacked)
+            };
+            let Some(pool) = pool_opt else {
                 if !generic_player {
                     self.report(
                         site,
-                        Issue::UnsupportedField("temporary shield registration"),
+                        Issue::UnsupportedField(if kind == PoolKind::Armour {
+                            "temporary armour registration"
+                        } else {
+                            "temporary shield registration"
+                        }),
                     );
                 }
                 return Ok(());

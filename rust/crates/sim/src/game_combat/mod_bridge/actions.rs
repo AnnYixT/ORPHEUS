@@ -134,9 +134,13 @@ impl RoomSimulation {
                     };
                     if let Some(&ecs_entity) = self.actors_index().players_by_wire.get(&entity) {
                         if let Some(mut state) = self.world.get_mut::<PlayerBodyState>(ecs_entity) {
+                            state.mover.reset_motion_for_teleport();
                             state
                                 .mover
                                 .force_scripted_motion(tick, ScriptedMotion::Teleport(reloc));
+                            if let Some(runtime) = state.runtime.as_mut() {
+                                runtime.clear_recall_history();
+                            }
                         }
                     } else if let Some(&ecs_entity) = self.actors_index().by_wire.get(&entity) {
                         if let Some(mut state) = self.world.get_mut::<BotState>(ecs_entity) {
@@ -865,7 +869,7 @@ impl RoomSimulation {
                 let healed = state.vitals.heal(amount);
                 if healed > 0.0 {
                     if let Some(script) = &mut state.stock_script {
-                        script.on_heal(wire, state.vitals.total(), healed);
+                        script.on_heal(state.vitals.total());
                     }
                     Some(bot_health_update(state, false))
                 } else {

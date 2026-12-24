@@ -364,6 +364,7 @@ pub(super) struct InstanceContext<'a> {
     pub(super) world: &'a mut dyn World,
     pub(super) site: Site,
     pub(super) reads: Vec<VarKey>,
+    pub(super) priority_reads: Vec<VarKey>,
     pub(super) foreign_reads: Vec<(u32, u32)>,
     pub(super) parameters: Option<&'a Variables>,
     pub(super) cycle_candidate: Option<i64>,
@@ -431,6 +432,11 @@ impl InstanceContext<'_> {
 }
 
 impl Context for InstanceContext<'_> {
+    fn viewer_team(&mut self) -> Option<i8> {
+        self.read_native = true;
+        self.world.viewer_team(self.site)
+    }
+
     fn strict(&self) -> bool {
         self.machine.strict
     }
@@ -513,6 +519,25 @@ impl Context for InstanceContext<'_> {
         }
     }
 
+    fn optional_ruleset(&mut self, id: u32) -> Option<Value> {
+        match self.read(VarKey::Entity(id)) {
+            Value::Null => self.world.ruleset(id).filter(|value| *value != Value::Null),
+            value => Some(value),
+        }
+    }
+
+    fn ruleset_present(&mut self, id: u32) -> Option<bool> {
+        if !matches!(self.read(VarKey::Entity(id)), Value::Null) {
+            return Some(true);
+        }
+        self.read_native = true;
+        self.world.ruleset_present(id)
+    }
+
+    fn entity_ruleset(&mut self, entity: u32, id: u32) -> Option<Value> {
+        self.world.entity_ruleset(entity, id)
+    }
+
     fn position(&mut self, entity: u32) -> Option<[f64; 3]> {
         self.world.position(entity)
     }
@@ -526,6 +551,9 @@ impl Context for InstanceContext<'_> {
     }
 
     fn entity_exists(&mut self, entity: u32) -> Option<bool> {
+        if self.settled_target(entity).is_some() {
+            return Some(true);
+        }
         self.read_native = true;
         self.world.entity_exists(entity)
     }
@@ -548,6 +576,16 @@ impl Context for InstanceContext<'_> {
         self.world.authored_position(entity)
     }
 
+    fn body_hardpoint_position(&mut self, entity: u32, hardpoint: u64) -> Option<[f64; 3]> {
+        self.read_native = true;
+        self.world.placement_hardpoint_position(entity, hardpoint)
+    }
+
+    fn point_in_placement_area(&mut self, area: u32, point: [f64; 3]) -> Option<bool> {
+        self.read_native = true;
+        self.world.point_in_placement_area(area, point)
+    }
+
     fn authored_forward(&mut self, entity: u32) -> Option<[f64; 3]> {
         self.read_native = true;
         self.world.authored_forward(entity)
@@ -556,6 +594,21 @@ impl Context for InstanceContext<'_> {
     fn body_eye_position(&mut self, entity: u32) -> Option<[f64; 3]> {
         self.read_native = true;
         self.world.body_eye_position(entity)
+    }
+
+    fn body_hardpoint_frame(&mut self, entity: u32, hardpoint: u64) -> Option<[f64; 16]> {
+        self.read_native = true;
+        self.world.body_hardpoint_frame(entity, hardpoint)
+    }
+
+    fn body_hardpoint_fallback_position(
+        &mut self,
+        entity: u32,
+        hardpoint: u64,
+    ) -> Option<[f64; 3]> {
+        self.read_native = true;
+        self.world
+            .body_hardpoint_fallback_position(entity, hardpoint)
     }
 
     fn body_bone_point(&mut self, entity: u32, bone: u64, local: [f64; 3]) -> Option<[f64; 3]> {
@@ -630,6 +683,12 @@ impl Context for InstanceContext<'_> {
         self.read_native = true;
         self.world.combat_targets(self.site, config)
     }
+    fn live_tag_targets(&mut self, tag: u64) -> Option<Vec<u32>> {
+        let targets = self.world.live_tag_targets(self.site, tag)?;
+        self.read_native = true;
+        Some(targets)
+    }
+
     fn static_target(&mut self, tag: u64) -> Option<u32> {
         self.world.static_target(tag)
     }
@@ -638,12 +697,23 @@ impl Context for InstanceContext<'_> {
         Some(self.machine.random_u64())
     }
 
-    fn body_scale(&mut self, entity: u32) -> Option<f64> {
-        if entity != self.site.entity {
-            return None;
-        }
+    fn fixed_random_index(&mut self) -> Option<i64> {
         self.read_native = true;
-        let scale_override = self.read(VarKey::Entity(31_210));
+        self.world.fixed_random_index(self.site)
+    }
+
+    fn fixed_random(&mut self, index: i64, low: i32, high: i32) -> Option<i32> {
+        self.read_native = true;
+        self.world.fixed_random(self.site, index, low, high)
+    }
+
+    fn body_scale(&mut self, entity: u32) -> Option<f64> {
+        self.read_native = true;
+        let scale_override = if entity == self.site.entity {
+            self.read(VarKey::Entity(31_210))
+        } else {
+            Value::Null
+        };
         self.world.body_scale(self.site, entity, &scale_override)
     }
 
@@ -655,6 +725,11 @@ impl Context for InstanceContext<'_> {
     fn temporary_shield_current(&mut self, identifier: u64) -> Option<f64> {
         self.read_native = true;
         self.world.temporary_shield_current(self.site, identifier)
+    }
+
+    fn temporary_armour_current(&mut self, identifier: u64) -> Option<f64> {
+        self.read_native = true;
+        self.world.temporary_armour_current(self.site, identifier)
     }
 
     fn total_health(&mut self, entity: u32) -> script_expr::HealthQuery {
@@ -674,6 +749,17 @@ impl Context for InstanceContext<'_> {
     fn entity_hero(&mut self, entity: u32) -> Option<u64> {
         self.read_native = true;
         self.world.entity_hero(self.site, entity)
+    }
+
+    fn hero_gameplay_entity(&mut self, hero: u64) -> Option<u64> {
+        self.graphs.hero_gameplay_entity(hero)
+    }
+
+    fn hero_definition(&mut self, hero: u64) -> Option<u64> {
+        self.read_native = true;
+        self.world
+            .hero_definition(self.site, hero)
+            .or_else(|| self.graphs.hero_gameplay_entity(hero))
     }
 
     fn entity_knockback_scale(&mut self, entity: u32) -> f64 {
@@ -757,9 +843,34 @@ impl Context for InstanceContext<'_> {
         }
     }
 
+    fn entities_friendly(&mut self, source: u32, target: u32, option: bool) -> Option<bool> {
+        self.read_native = true;
+        match self
+            .immediate_health_target()
+            .filter(|facts| self.settled_damage && facts.target == target)
+        {
+            Some(facts) => self
+                .world
+                .settled_entities_friendly(self.site, source, facts, option),
+            None => self
+                .world
+                .entities_friendly(self.site, source, target, option),
+        }
+    }
+
     fn body_on_fire(&mut self, entity: u32) -> Option<OnFire> {
         self.read_native = true;
         self.world.body_on_fire(self.site, entity)
+    }
+
+    fn has_loaded_players(&mut self) -> Option<bool> {
+        self.read_native = true;
+        self.world.has_loaded_players()
+    }
+
+    fn team_slots(&mut self, team: u8) -> Option<(usize, usize)> {
+        self.read_native = true;
+        self.world.team_slots(team)
     }
 
     fn team_members(&mut self, team: u8) -> Option<u32> {
@@ -798,6 +909,9 @@ impl Context for InstanceContext<'_> {
     fn would_stack_to_top(&mut self, variable: Variable, priority: StackPriority) -> Option<bool> {
         let key = source_key(self.site.instance, variable);
         self.read(key);
+        if !self.priority_reads.contains(&key) {
+            self.priority_reads.push(key);
+        }
         Some(self.machine.allows_stack(key, priority, None))
     }
 }

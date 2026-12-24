@@ -371,6 +371,7 @@ impl State {
                         world.scene.step_bots(room_tick, &world.patrol)?;
                     }
                     room.advance_mines(room_tick, room_now)?;
+                    room.advance_encounter(room_tick)?;
                     Ok(())
                 })?;
             }
@@ -395,12 +396,6 @@ impl State {
                         };
                         let player = &room.players[slot];
                         if !player.gone && peer.world.world_started() {
-                            let encounter_hero = world
-                                .scene
-                                .simulation()
-                                .player_body_by_owner(peer.world.owner())
-                                .map(|state| state.hero);
-                            world.scene.try_step_encounter(room_tick, encounter_hero)?;
                             peer.world.queue_encounter_presentation(&world.scene)?;
                             peer.advance_payload_voice(&schemas, player.info.team, room_now)?;
                             peer.world.queue_custom_mode_presentation(
@@ -645,8 +640,11 @@ impl State {
                     // inside a server-driven motion camera window (`STU_4773DA56`
                     // / `server_only STU_316CFEF2` + bounded tail), eliminating
                     // 20.8 Hz (`48 ms`) stepping during server-driven dashes.
-                    let reliable_only =
-                        drain || (!send_world && !peer.world.has_server_camera_motion());
+                    let reliable_only = drain
+                        || (!send_world
+                            && !peer.world.has_high_rate_motion(
+                                room.world.as_ref().map(|w| w.scene.simulation()),
+                            ));
                     if !reliable_only {
                         let simulation = room.world.as_ref().map(|world| world.scene.simulation());
                         peer.flush_combat(&schemas, room_now, simulation)?;
@@ -655,7 +653,13 @@ impl State {
                         Vec::new()
                     } else {
                         match &room.world {
-                            Some(world) => peer.world.movement(&world.scene, frame_tick)?,
+                            Some(world) => {
+                                if peer.world.world_started() {
+                                    peer.egress
+                                        .set_map_fracture_mask(world.scene.map_fracture_mask());
+                                }
+                                peer.world.movement(&world.scene, frame_tick)?
+                            }
                             None => Vec::new(),
                         }
                     };

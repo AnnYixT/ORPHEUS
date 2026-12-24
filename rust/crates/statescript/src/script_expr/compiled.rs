@@ -38,6 +38,7 @@ pub(crate) enum CompiledOp {
     Compare(u8),
     Equality { equal: bool },
     Sqrt,
+    TrigRad(u8),
     TrigDeg(u8),
     Atan2Deg,
     MagnitudeOrAbs,
@@ -164,6 +165,7 @@ impl CompiledExpr {
                     equal: opcode == 37,
                 },
                 39 => CompiledOp::Sqrt,
+                42 | 43 => CompiledOp::TrigRad(opcode),
                 46..=48 => CompiledOp::TrigDeg(opcode),
                 49 => CompiledOp::Atan2Deg,
                 50 | 51 => CompiledOp::MagnitudeOrAbs,
@@ -354,6 +356,14 @@ impl Evaluator {
                         0.0
                     })
                 }
+                CompiledOp::TrigRad(opcode) => {
+                    let radians = rounded(to_float(&pop(&mut stack, pc)?));
+                    Value::Float(rounded(if opcode == 42 {
+                        radians.sin()
+                    } else {
+                        radians.cos()
+                    }))
+                }
                 CompiledOp::TrigDeg(opcode) => {
                     let degrees = to_float(&pop(&mut stack, pc)?);
                     if degrees.is_infinite() {
@@ -434,8 +444,12 @@ impl Evaluator {
                 }
                 CompiledOp::Clamp => {
                     let hi = to_float(&pop(&mut stack, pc)?);
-                    let (value, lo) = pair(&mut stack, pc)?;
-                    let (value, lo) = (to_float(&value), to_float(&lo));
+                    let (raw_value, lo) = pair(&mut stack, pc)?;
+                    let value = match &raw_value {
+                        Value::Vector(v) => v[0].hypot(v[1]).hypot(v[2]),
+                        other => to_float(other),
+                    };
+                    let lo = to_float(&lo);
                     Value::Float(maximum(minimum(value, maximum(lo, hi)), minimum(lo, hi)))
                 }
                 CompiledOp::Floor => Value::Float(rounded(to_float(&pop(&mut stack, pc)?).floor())),
@@ -528,5 +542,36 @@ mod tests {
         let val_comp = eval_b.evaluate_compiled(&compiled, &mut ctx_b, 0).unwrap();
         assert_eq!(val_json, Value::Float(16.0));
         assert_eq!(val_comp, val_json);
+    }
+
+    #[test]
+    fn clamp_opcode_computes_vector_magnitude() {
+        let expr_json = json!({
+            "$": "STU_919FD47C",
+            "m_expression": {
+                "m_opcodes": [8, 0, 6, 0, 6, 1, 65, 0],
+                "m_dynamicVars": [{"$": "STUConfigVarDynamic", "m_identifier": 10, "m_60DB8F99": 1}],
+                "m_D99EF254": [0.0, 10.0],
+            }
+        });
+        let compiled = CompiledExpr::try_compile(&expr_json).expect("clamp expr compiles");
+        let mut ctx_a = MapContext(Variables::from([(10, Value::Vector([3.0, 4.0, 0.0]))]));
+        let mut ctx_b = MapContext(Variables::from([(10, Value::Vector([3.0, 4.0, 0.0]))]));
+        let val_json = super::super::evaluate(&expr_json, &mut ctx_a).unwrap();
+        let mut eval_b = Evaluator::new(100, &ctx_b);
+        let val_comp = eval_b.evaluate_compiled(&compiled, &mut ctx_b, 0).unwrap();
+        assert_eq!(val_json, Value::Float(5.0));
+        assert_eq!(val_comp, Value::Float(5.0));
+    }
+
+    #[test]
+    fn stu_d32169f6_returns_entity_up_vector() {
+        let cfg = json!({
+            "$": "STU_D32169F6",
+            "m_entity": { "$": "STU_B5A0CAF0" }
+        });
+        let mut ctx = MapContext(Variables::new());
+        let val = super::super::evaluate(&cfg, &mut ctx).unwrap();
+        assert_eq!(val, Value::Vector([0.0, 1.0, 0.0]));
     }
 }

@@ -203,7 +203,7 @@ impl State {
                 });
             }
             for initial in std::iter::once(true).chain(room.world.is_some().then_some(false)) {
-                let roster = room.message(0, initial)?;
+                let roster = room.message(0, initial, &schemas)?;
                 let bytes = encode(&schemas, roster.id, &roster.fields)?;
                 let payload = frame(u32::MAX, u32::MAX, &[(0, bytes)], &[], &[])?;
                 if payload.len() > MAX_PAYLOAD {
@@ -670,6 +670,17 @@ impl State {
             Request::RoomThreadId { id, reply } => {
                 let _ = reply.send(self.rooms.contains_key(&id).then(|| thread::current().id()));
             }
+            Request::SetSeatLifecycleSink { reply, .. } => {
+                let _ = reply.send(());
+            }
+            Request::HostKickEntity { reply, .. }
+            | Request::HostClearBots { reply }
+            | Request::HostMatchControl { reply, .. } => {
+                let _ = reply.send(super::HostControlOutcome {
+                    affected: 0,
+                    detail: "test state stub".into(),
+                });
+            }
         }
         Ok(())
     }
@@ -744,6 +755,10 @@ impl State {
                         scripts_truncated,
                         workshop,
                         lua_mods,
+                        pets: simulation.debug_pets(),
+                        barriers: simulation.debug_barriers(),
+                        recent_explosions: simulation.debug_explosions(),
+                        recent_defense_events: simulation.debug_defense_events(),
                     },
                     truncated,
                 )))

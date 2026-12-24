@@ -118,8 +118,18 @@ impl Evaluator {
         }
 
         let limits = [
-            self.config(child(config, "m_5023B9B0"), context, depth)?,
-            self.config(child(config, "m_E26E5E09"), context, depth)?,
+            self.scalar_config(
+                child(config, "m_5023B9B0"),
+                context,
+                depth,
+                Value::Float(0.0),
+            )?,
+            self.scalar_config(
+                child(config, "m_E26E5E09"),
+                context,
+                depth,
+                Value::Float(0.0),
+            )?,
         ];
         let [mut direction, reference] = angles;
         for ((angle, center), limit) in direction.iter_mut().zip(reference).zip(limits) {
@@ -305,6 +315,29 @@ impl Evaluator {
                 "expected a finite segment endpoint",
             )),
         }
+    }
+
+    pub(super) fn ray_clearance_distance(
+        &mut self,
+        config: &Json,
+        context: &mut dyn Context,
+        depth: usize,
+    ) -> Result<Value, EvalError> {
+        let start = self.segment_endpoint(child(config, "m_B4FC39B6"), context, depth)?;
+        let end = self.segment_endpoint(child(config, "m_FCC616FC"), context, depth)?;
+        let delta = [end[0] - start[0], end[1] - start[1], end[2] - start[2]];
+        let length = (delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]).sqrt();
+        if !length.is_finite() || length <= 1e-6 {
+            return Ok(Value::Float(0.0));
+        }
+        let direction = delta.map(|c| c / length);
+        self.charge()?;
+        let distance = match context.spatial_ray_cast(start, direction, length) {
+            Some(Some(hit)) if hit.distance.is_finite() => hit.distance.clamp(0.0, length),
+            Some(None) | None => length,
+            Some(Some(_)) => length,
+        };
+        Ok(Value::Float(distance))
     }
 
     pub(super) fn spatial_line_clear(
@@ -745,6 +778,14 @@ impl Evaluator {
                         0.0
                     })
                 }
+                42 | 43 => {
+                    let radians = rounded(to_float(&pop(&mut stack, pc)?));
+                    Value::Float(rounded(if opcode == 42 {
+                        radians.sin()
+                    } else {
+                        radians.cos()
+                    }))
+                }
                 46..=48 => {
                     // The degree operators round the result after applying trig.
                     let degrees = to_float(&pop(&mut stack, pc)?);
@@ -826,8 +867,12 @@ impl Evaluator {
                 }
                 65 => {
                     let hi = to_float(&pop(&mut stack, pc)?);
-                    let (value, lo) = pair(&mut stack, pc)?;
-                    let (value, lo) = (to_float(&value), to_float(&lo));
+                    let (raw_value, lo) = pair(&mut stack, pc)?;
+                    let value = match &raw_value {
+                        Value::Vector(v) => v[0].hypot(v[1]).hypot(v[2]),
+                        other => to_float(other),
+                    };
+                    let lo = to_float(&lo);
                     Value::Float(maximum(minimum(value, maximum(lo, hi)), minimum(lo, hi)))
                 }
                 66 => Value::Float(rounded(to_float(&pop(&mut stack, pc)?).floor())),

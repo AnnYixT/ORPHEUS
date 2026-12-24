@@ -1,7 +1,7 @@
 //! Pose, kinematics, velocity, scripted motion, recall, and aim-lock operations
 //! for [`super::ecs_host::RoomScriptWorld`].
 
-use super::RoomScriptWorld;
+use super::{RoomScriptWorld, components::RoomPlacementIdentities};
 use crate::{
     entity_script_host::EntityScriptHost,
     game_combat::eye_height,
@@ -179,9 +179,15 @@ impl RoomScriptWorld<'_> {
         applied
     }
 
-    pub(super) fn ecs_queue_blink(&mut self, site: Site, frame: u32, distance: f64) -> bool {
+    pub(super) fn ecs_queue_blink(
+        &mut self,
+        site: Site,
+        frame: u32,
+        distance: f64,
+        duration_secs: f64,
+    ) -> bool {
         if self.owner_input().is_some() {
-            return self.owner_queue_blink(site, frame, distance);
+            return self.owner_queue_blink(site, frame, distance, duration_secs);
         }
         let Some(sub) = self.subject_comp() else {
             return false;
@@ -193,9 +199,11 @@ impl RoomScriptWorld<'_> {
             return false;
         };
         let forward = direction_for_angles(pose.movement.yaw, 0);
-        let right = [forward[2], 0.0, -forward[0]];
-        let fwd_in = f64::from(pose.throttles[0]);
-        let right_in = f64::from(pose.throttles[1]);
+        // Match physics/src/mover_kinematics.rs:184-185 right-strafe sign and
+        // lifecycle.rs:1168 throttle ordering ([command.right, command.forward]).
+        let right = [-forward[2], 0.0, forward[0]];
+        let right_in = f64::from(pose.throttles[0]);
+        let fwd_in = f64::from(pose.throttles[1]);
         let raw = if fwd_in != 0.0 || right_in != 0.0 {
             [
                 forward[0] * fwd_in + right[0] * right_in,
@@ -285,29 +293,180 @@ impl RoomScriptWorld<'_> {
         true
     }
 
-    pub(super) fn ecs_execute_recall(&mut self, site: Site, frame: u32) -> Option<[f64; 3]> {
+    pub(super) fn ecs_execute_recall(
+        &mut self,
+        site: Site,
+        _frame: u32,
+        _lookback_secs: f64,
+        duration_secs: f64,
+    ) -> Option<[f64; 3]> {
         let sub = self.subject_comp()?;
         if site.entity != sub.entity {
             return None;
         }
-        let (pos, recorded_hp) = {
-            let pose = self.pose_mut()?;
-            let &(_, pos, hp) = pose.recall_history.front()?;
-            pose.recall_history.clear();
-            (pos, hp)
+        let entity = sub.entity;
+        let pose = self.pose_mut()?;
+        let trail: Vec<(u32, [f64; 3])> = pose
+            .recall_history
+            .iter()
+            .rev()
+            .map(|&(f, p, _)| (f, p))
+            .collect();
+        let recorded_hp = pose.recall_history.front().map(|x| x.2)?;
+        let dest = trail.last().map(|&(_, p)| p)?;
+        pose.recall_history.clear();
+        let total_ticks = (duration_secs * 62.5).round().max(1.0) as u32;
+        let entry_ticks = (0.1_f64 * 62.5).round() as u32;
+        let exit_ticks = (0.1_f64 * 62.5).round() as u32;
+        pose.blink_sweep = None;
+        pose.recall_rewind = Some(super::components::RecallRewindState {
+            trail,
+            target_hp: recorded_hp,
+            elapsed_ticks: 0,
+            total_ticks,
+            entry_ticks,
+            exit_ticks,
+        });
+        if let Some(frame) = self.env().spatial_frame.clone() {
+            if let Some(outbox) = self.requests_mut() {
+                let _ = outbox.script_requests.queue_message(
+                    &frame,
+                    entity,
+                    RoomMessage {
+                        id: 0x0240_0000_0000_0c72,
+                        parameters: crate::script_wire::Variables::new(),
+                    },
+                );
+            }
+        }
+        Some(dest)
+    }
+
+    pub(crate) fn step_recall_rewind_on_entity(
+        world: &mut bevy_ecs::world::World,
+        entity: bevy_ecs::entity::Entity,
+        frame: u32,
+    ) -> bool {
+        let Some((pos, finished_hp)) = world
+            .get_mut::<super::components::ScriptPoseComponent>(entity)
+            .and_then(|mut pose| {
+                let fallback_pos = pose.position;
+                let rewind = pose.recall_rewind.as_mut()?;
+                rewind.elapsed_ticks += 1;
+                let total = rewind.total_ticks.max(1);
+                let active_ticks = total
+                    .saturating_sub(rewind.entry_ticks.saturating_add(rewind.exit_ticks))
+                    .max(1);
+                let t = if rewind.elapsed_ticks <= rewind.entry_ticks {
+                    0.0
+                } else {
+                    (f64::from(rewind.elapsed_ticks - rewind.entry_ticks) / f64::from(active_ticks))
+                        .clamp(0.0, 1.0)
+                };
+                let pos = if rewind.trail.len() <= 1 {
+                    rewind
+                        .trail
+                        .first()
+                        .map(|&(_, p)| p)
+                        .unwrap_or(fallback_pos)
+                } else {
+                    let newest = rewind.trail.first().map(|&(f, _)| f).unwrap_or(0);
+                    let oldest = rewind.trail.last().map(|&(f, _)| f).unwrap_or(newest);
+                    if newest > oldest {
+                        let span = f64::from(newest - oldest);
+                        let target_f = (f64::from(newest) - t * span).max(f64::from(oldest));
+                        let mut pos_out =
+                            rewind.trail.last().map(|&(_, p)| p).unwrap_or(fallback_pos);
+                        for win in rewind.trail.windows(2) {
+                            let (fa, a) = win[0];
+                            let (fb, b) = win[1];
+                            let faf = f64::from(fa);
+                            let fbf = f64::from(fb);
+                            if target_f <= faf && target_f >= fbf {
+                                let seg = (faf - fbf).max(1e-6);
+                                let frac = ((faf - target_f) / seg).clamp(0.0, 1.0);
+                                pos_out = [
+                                    a[0] + (b[0] - a[0]) * frac,
+                                    a[1] + (b[1] - a[1]) * frac,
+                                    a[2] + (b[2] - a[2]) * frac,
+                                ];
+                                break;
+                            }
+                        }
+                        pos_out
+                    } else {
+                        let scaled = t * ((rewind.trail.len() - 1) as f64);
+                        let idx = (scaled.floor() as usize).min(rewind.trail.len() - 2);
+                        let frac = scaled - (idx as f64);
+                        let (_, a) = rewind.trail[idx];
+                        let (_, b) = rewind.trail[idx + 1];
+                        [
+                            a[0] + (b[0] - a[0]) * frac,
+                            a[1] + (b[1] - a[1]) * frac,
+                            a[2] + (b[2] - a[2]) * frac,
+                        ]
+                    }
+                };
+                let done = rewind.elapsed_ticks >= total;
+                let hp = done.then_some(rewind.target_hp);
+                if done {
+                    pose.recall_rewind = None;
+                }
+                Some((pos, hp))
+            })
+        else {
+            return false;
         };
-        if let Some(vitals) = self.vitals_comp_mut() {
-            let cur = vitals.vitals.total();
-            if recorded_hp > cur {
-                vitals.vitals.heal(recorded_hp - cur);
+        if let Some(target_hp) = finished_hp {
+            if let Some(mut vitals) =
+                world.get_mut::<super::components::ScriptVitalsComponent>(entity)
+            {
+                let cur = vitals.vitals.total();
+                if target_hp > cur {
+                    vitals.vitals.heal(target_hp - cur);
+                }
             }
         }
         if let Some(reloc) = Relocation::new(pos) {
-            if let Some(outbox) = self.motion_outbox_mut() {
+            if let Some(mut outbox) =
+                world.get_mut::<super::components::ScriptMotionOutboxComponent>(entity)
+            {
                 outbox.scripted_motion = Some((frame, ScriptedMotion::Teleport(reloc)));
             }
         }
-        Some(pos)
+        true
+    }
+
+    pub(crate) fn step_blink_sweep_on_entity(
+        world: &mut bevy_ecs::world::World,
+        entity: bevy_ecs::entity::Entity,
+        frame: u32,
+    ) -> bool {
+        let Some(delta) = world
+            .get_mut::<super::components::ScriptPoseComponent>(entity)
+            .and_then(|mut pose| {
+                let sweep = pose.blink_sweep.as_mut()?;
+                let d = sweep.step_delta;
+                if sweep.remaining_ticks <= 1 {
+                    pose.blink_sweep = None;
+                } else {
+                    sweep.remaining_ticks -= 1;
+                }
+                Some(d)
+            })
+        else {
+            return false;
+        };
+        if let Some(displacement) = crate::script_init::SweptDisplacement::new(delta) {
+            if let Some(mut outbox) =
+                world.get_mut::<super::components::ScriptMotionOutboxComponent>(entity)
+            {
+                if outbox.scripted_motion.is_none() {
+                    outbox.scripted_motion = Some((frame, ScriptedMotion::Sweep(displacement)));
+                }
+            }
+        }
+        true
     }
 
     pub(super) fn ecs_set_ball_roll_state(
@@ -488,6 +647,19 @@ impl RoomScriptWorld<'_> {
     }
 
     pub(super) fn ecs_entity_exists(&self, entity: u32) -> Option<bool> {
+        if let Some(exists) = super::dynamic_definitions::exists(self.world, entity) {
+            return Some(exists);
+        }
+        if let Some(subject) = self.publication_subject() {
+            if entity == subject.wire
+                || self
+                    .world
+                    .get_resource::<RoomPlacementIdentities>()
+                    .is_some_and(|placements| placements.0.contains(&entity))
+            {
+                return Some(true);
+            }
+        }
         if self.npc_pair().is_some() {
             return self.npc_entity_exists(entity);
         }
@@ -505,9 +677,10 @@ impl RoomScriptWorld<'_> {
             return Some(self.graphs().mode_variables(self.mode()).is_some());
         }
         if crate::script_expr::valid_entity(entity)
-            && self
-                .spatial_frame()
-                .is_some_and(|frame| frame.candidates().iter().any(|c| c.entity == entity))
+            && self.spatial_frame().is_some_and(|frame| {
+                frame.has_script_target(entity)
+                    || frame.candidates().iter().any(|c| c.entity == entity)
+            })
         {
             return Some(true);
         }
@@ -515,6 +688,17 @@ impl RoomScriptWorld<'_> {
     }
 
     pub(super) fn ecs_known_position(&self, entity: u32) -> Option<[f64; 3]> {
+        if let Some(body) = super::dynamic_definitions::get(self.world, entity) {
+            return Some(body.position);
+        }
+        if let Some(subject) = self.publication_subject() {
+            if subject.wire == entity && subject.position.is_some() {
+                return subject.position;
+            }
+            if let Some(anchor) = self.tagged_pose(entity) {
+                return Some(anchor.position);
+            }
+        }
         if self.npc_pair().is_some() {
             return self.npc_known_position(entity);
         }
@@ -555,7 +739,21 @@ impl RoomScriptWorld<'_> {
         None
     }
 
+    fn tagged_pose(&self, entity: u32) -> Option<&super::components::TaggedPose> {
+        self.publication_subject()?;
+        self.world
+            .get_resource::<super::components::RoomTaggedPlacements>()?
+            .poses
+            .get(&entity)
+    }
+
     pub(super) fn ecs_forward(&self, entity: u32) -> Option<[f64; 3]> {
+        if let Some(body) = super::dynamic_definitions::get(self.world, entity) {
+            return Some(body.forward());
+        }
+        if let Some(anchor) = self.tagged_pose(entity) {
+            return anchor.forward;
+        }
         if self.npc_pair().is_some() {
             return self.npc_forward(entity);
         }
@@ -644,16 +842,91 @@ impl RoomScriptWorld<'_> {
         self.spatial_frame()?.actor_eye_position(entity)
     }
 
-    pub(super) fn ecs_body_hardpoint_position(
+    pub(super) fn ecs_body_hardpoint_frame(
+        &self,
+        entity: u32,
+        hardpoint: u64,
+    ) -> Option<[f64; 16]> {
+        let sub = self.subject_comp()?;
+        if entity != sub.entity {
+            return self
+                .spatial_frame()?
+                .actor_hardpoint_frame(self.graphs(), entity, hardpoint);
+        }
+        if self
+            .vitals_comp()
+            .is_some_and(|v| v.vitals.death().is_some())
+        {
+            return None;
+        }
+        let pose = self.pose()?;
+        let model = pose.model_hardpoints.as_deref()?;
+        let local = if hardpoint == 0 || !model.contains(&hardpoint) {
+            crate::script_expr::IDENTITY_FRAME
+        } else {
+            model.reference_frame(hardpoint)?
+        };
+        let forward = if self.owner_input().is_some() {
+            Some(crate::game_hitscan::direction_for_angles(
+                pose.movement.yaw,
+                0,
+            ))
+        } else {
+            self.ecs_forward(entity)
+        };
+        crate::script_expr::body_space_frame(pose.position, forward, local)
+    }
+
+    pub(super) fn ecs_body_hardpoint_fallback_position(
         &self,
         entity: u32,
         hardpoint: u64,
     ) -> Option<[f64; 3]> {
         let sub = self.subject_comp()?;
-        if entity != sub.entity
+        if entity != sub.entity {
+            return self.spatial_frame()?.actor_hardpoint_fallback_position(
+                self.graphs(),
+                entity,
+                hardpoint,
+            );
+        }
+        if self
+            .vitals_comp()
+            .is_some_and(|v| v.vitals.death().is_some())
             || self
-                .vitals_comp()
-                .is_some_and(|v| v.vitals.death().is_some())
+                .spatial_frame()
+                .is_some_and(|frame| frame.is_retired(entity))
+        {
+            return None;
+        }
+        let pose = self.pose()?;
+        crate::game_combat::hardpoint_position_fallback(
+            self.graphs(),
+            sub.body_definition,
+            hardpoint,
+            pose.position,
+        )
+    }
+
+    pub(super) fn ecs_body_hardpoint_position(
+        &self,
+        entity: u32,
+        hardpoint: u64,
+    ) -> Option<[f64; 3]> {
+        if let Some(body) = super::dynamic_definitions::get(self.world, entity) {
+            return body.hardpoint(hardpoint);
+        }
+        let sub = self.subject_comp()?;
+        if entity != sub.entity {
+            return self.spatial_frame()?.actor_hardpoint_position(
+                self.graphs(),
+                entity,
+                hardpoint,
+            );
+        }
+        if self
+            .vitals_comp()
+            .is_some_and(|v| v.vitals.death().is_some())
         {
             return None;
         }
@@ -669,6 +942,23 @@ impl RoomScriptWorld<'_> {
         let position = pose.position;
         let forward = self.ecs_forward(entity);
         crate::script_expr::body_space_point(position, forward, local)
+    }
+
+    pub(super) fn ecs_native_model_animation_lifecycle(&self, site: Site) -> bool {
+        self.owner_input().is_none()
+            && self.subject_comp().is_some_and(|sub| {
+                site.entity == sub.entity
+                    && (self
+                        .graphs()
+                        .entity_body(sub.body_definition)
+                        .is_some_and(|body| body.components.contains("STUModelComponent"))
+                        || self
+                            .graphs()
+                            .persistent_projectile(sub.body_definition)
+                            .is_some_and(|template| {
+                                template.components.contains("STUModelComponent")
+                            }))
+            })
     }
 
     pub(super) fn ecs_body_bone_point(
@@ -688,7 +978,12 @@ impl RoomScriptWorld<'_> {
                 return None;
             }
             if entity != self.subject_comp().map_or(0, |s| s.entity) {
-                return frame.actor_bone_point(self.graphs(), entity, bone, local);
+                return frame.actor_bone_point_with_base_fallback(
+                    self.graphs(),
+                    entity,
+                    bone,
+                    local,
+                );
             }
             if self.subject_comp().is_some_and(|s| s.owner != 0) && frame.actor_alive(entity) {
                 return frame.actor_bone_point(self.graphs(), entity, bone, local);
@@ -709,6 +1004,19 @@ impl RoomScriptWorld<'_> {
         crate::script_expr::body_space_point(pose.position, forward, point)
     }
 
+    pub(super) fn ecs_set_wall_contact_state(&mut self, site: Site, contact: bool) -> Option<bool> {
+        if self.owner_input().is_none() || !self.is_owner_site(site) {
+            return None;
+        }
+        let pose = self.pose_mut()?;
+        if contact {
+            pose.wall_contacts.insert(site);
+        } else {
+            pose.wall_contacts.remove(&site);
+        }
+        Some(!pose.wall_contacts.is_empty())
+    }
+
     pub(super) fn ecs_movement_sample(&self, site: Site) -> Option<MovementSample> {
         if self.npc_pair().is_some() {
             return self.npc_movement_sample(site);
@@ -718,7 +1026,18 @@ impl RoomScriptWorld<'_> {
         }
         let sub = self.subject_comp()?;
         (site.entity == sub.entity)
-            .then(|| self.pose().and_then(|p| p.movement_sample))
+            .then(|| {
+                self.pose().and_then(|p| {
+                    p.movement_sample.or_else(|| {
+                        let pose = &p.movement;
+                        Some(MovementSample {
+                            flags: crate::mover::sample_movement_flags(pose)?,
+                            air_ticks: pose.air_ticks,
+                            pose_frame: pose.frame,
+                        })
+                    })
+                })
+            })
             .flatten()
     }
 

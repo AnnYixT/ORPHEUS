@@ -20,6 +20,14 @@ use crate::{
 #[cfg(any(test, feature = "inspector", feature = "test-support"))]
 pub const MAX_DEBUG_RAYS: usize = 64;
 #[cfg(any(test, feature = "inspector", feature = "test-support"))]
+pub const MAX_DEBUG_PETS: usize = 64;
+#[cfg(any(test, feature = "inspector", feature = "test-support"))]
+pub const MAX_DEBUG_BARRIERS: usize = 32;
+#[cfg(any(test, feature = "inspector", feature = "test-support"))]
+pub const MAX_DEBUG_EXPLOSIONS: usize = 64;
+#[cfg(any(test, feature = "inspector", feature = "test-support"))]
+pub const MAX_DEBUG_DEFENSE_EVENTS: usize = 64;
+#[cfg(any(test, feature = "inspector", feature = "test-support"))]
 pub const MAX_DEBUG_CONTACT_NORMALS: usize = 64;
 #[cfg(any(test, feature = "inspector", feature = "test-support"))]
 pub const MAX_DEBUG_GROUND_PROBES: usize = 64;
@@ -105,6 +113,156 @@ pub struct Room {
     pub workshop: Option<orpheus_workshop::WorkshopStatus>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub lua_mods: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pets: Vec<DebugPet>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub barriers: Vec<DebugBarrier>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub recent_explosions: Vec<DebugExplosion>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub recent_defense_events: Vec<DebugDefenseEvent>,
+}
+
+#[cfg(any(test, feature = "inspector", feature = "test-support"))]
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct DebugPet {
+    pub entity: u32,
+    pub definition: u64,
+    pub owner: u32,
+    pub position: [f64; 3],
+    pub velocity: [f64; 3],
+    pub yaw: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attached_to: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub possessed_by: Option<u32>,
+}
+
+#[cfg(any(test, feature = "inspector", feature = "test-support"))]
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct DebugBarrier {
+    pub entity: u32,
+    pub owner: u32,
+    pub team: u8,
+    pub definition: u64,
+    pub is_pet: bool,
+    pub solid_wall: bool,
+    pub attached_barrier: bool,
+    pub hidden_by_script: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_entity: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_bone: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local_offset: Option<[f64; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_pet: Option<u32>,
+    pub center: [f64; 3],
+    pub normal: [f64; 3],
+    pub yaw: i32,
+    pub pitch: i32,
+    pub shape: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub half_extents: Option<[f64; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub radius: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub height: Option<f64>,
+    pub health: f64,
+    pub max_health: f64,
+}
+
+#[cfg(any(test, feature = "inspector", feature = "test-support"))]
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct DebugDeflectState {
+    pub reflect: bool,
+    pub half_angle_deg: f64,
+    pub range: f64,
+    pub width: f64,
+}
+
+#[cfg(any(test, feature = "inspector", feature = "test-support"))]
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct DebugDefenseEvent {
+    pub kind: &'static str,
+    pub tick: u32,
+    pub source: u32,
+    pub defender: u32,
+    pub defender_owner: u32,
+    pub damage: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remaining_health: Option<f64>,
+    pub point: [f64; 3],
+    pub is_projectile: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub redirected_dir: Option<[f64; 3]>,
+}
+
+#[cfg(any(test, feature = "inspector", feature = "test-support"))]
+#[derive(Debug, Default)]
+pub struct DebugDefenseEventHistory {
+    state: Mutex<VecDeque<DebugDefenseEvent>>,
+}
+
+#[cfg(any(test, feature = "inspector", feature = "test-support"))]
+impl DebugDefenseEventHistory {
+    pub fn push(&self, event: DebugDefenseEvent) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if state.len() == MAX_DEBUG_DEFENSE_EVENTS {
+            state.pop_front();
+        }
+        state.push_back(event);
+    }
+
+    pub fn snapshot(&self) -> Vec<DebugDefenseEvent> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .iter()
+            .copied()
+            .collect()
+    }
+}
+
+#[cfg(any(test, feature = "inspector", feature = "test-support"))]
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct DebugExplosion {
+    pub tick: u32,
+    pub owner: u32,
+    pub position: [f64; 3],
+    pub radius: f64,
+}
+
+#[cfg(any(test, feature = "inspector", feature = "test-support"))]
+#[derive(Debug, Default)]
+pub struct DebugExplosionHistory {
+    state: Mutex<VecDeque<DebugExplosion>>,
+}
+
+#[cfg(any(test, feature = "inspector", feature = "test-support"))]
+impl DebugExplosionHistory {
+    pub fn push(&self, explosion: DebugExplosion) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner());
+        if state.len() == MAX_DEBUG_EXPLOSIONS {
+            state.pop_front();
+        }
+        state.push_back(explosion);
+    }
+
+    pub fn snapshot(&self) -> Vec<DebugExplosion> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poison| poison.into_inner())
+            .iter()
+            .copied()
+            .collect()
+    }
 }
 
 #[cfg(any(test, feature = "inspector", feature = "test-support"))]
@@ -344,8 +502,28 @@ pub struct Actor {
     pub team: u8,
     pub position: [f64; 3],
     pub velocity: [f64; 3],
+    pub yaw: i32,
+    pub pitch: i32,
     pub alive: bool,
     pub health: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_health: Option<f64>,
+    pub armor: f64,
+    pub shields: f64,
+    pub temporary_shields: f64,
+    pub temporary_armor: f64,
+    pub incoming_damage_mult: f64,
+    pub heal_amp: f64,
+    pub stunned: bool,
+    pub sleeping: bool,
+    pub hacked: bool,
+    pub invulnerable: bool,
+    pub cc_immune: bool,
+    pub rooted: bool,
+    pub anti_heal: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deflect: Option<DebugDeflectState>,
+    pub damage_blocked: f64,
     pub script_active: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_contact_clip: Option<ContactClip>,
@@ -608,6 +786,8 @@ fn state_kind_summary(kind: StateKind) -> (&'static str, Option<u8>) {
         StateKind::SendMessage => ("SendMessage", None),
         StateKind::ProjectedSelfSend => ("ProjectedSelfSend", None),
         StateKind::PersistentSend(_) => ("PersistentSend", None),
+        StateKind::PersistentReceive { .. } => ("PersistentReceive", None),
+        StateKind::PersistentMessageSend => ("PersistentMessageSend", None),
         StateKind::CosmeticEntity => ("CosmeticEntity", None),
         StateKind::SprayPlacement(_) => ("SprayPlacement", None),
         StateKind::ChaseVar => ("ChaseVar", None),
@@ -646,6 +826,7 @@ fn state_kind_summary(kind: StateKind) -> (&'static str, Option<u8>) {
         StateKind::EntityAttach { .. } => ("EntityAttach", None),
         StateKind::ModifierControl { .. } => ("ModifierControl", None),
         StateKind::KinematicsControl { .. } => ("KinematicsControl", None),
+        StateKind::CameraOrbit(_) => ("CameraOrbit", None),
         StateKind::PlacementCast { .. } => ("PlacementCast", None),
         StateKind::TeleportEffect => ("TeleportEffect", None),
         StateKind::ProximityTrigger { .. } => ("ProximityTrigger", None),
@@ -655,5 +836,7 @@ fn state_kind_summary(kind: StateKind) -> (&'static str, Option<u8>) {
         StateKind::HeroOverride => ("HeroOverride", None),
         StateKind::AiTactic => ("AiTactic", None),
         StateKind::FieldDrivenState => ("FieldDrivenState", None),
+        StateKind::RailDrive => ("RailDrive", None),
+        StateKind::YawSteer(_) => ("YawSteer", None),
     }
 }

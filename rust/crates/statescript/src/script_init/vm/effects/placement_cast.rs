@@ -10,6 +10,9 @@ impl Vm<'_, '_, '_> {
         key: StateKey,
         node: &Node,
     ) -> Result<(), InitFault> {
+        if node.class == "STU_C3CA88AA" {
+            return self.refresh_capsule_placement(key, node);
+        }
         let id = key.instance;
         let site = self.site(id, node);
         let origin = match self.evaluate(id, node, field(&node.fields, "m_position"), None) {
@@ -54,8 +57,7 @@ impl Vm<'_, '_, '_> {
                     .evaluate(id, node, field(&node.fields, "m_8CAE4EBD"), None)
                     .and_then(pool_number)
                     .filter(|v| v.is_finite() && *v > 0.1)
-                    .unwrap_or(half_max * 1.6);
-                let step = (half_span / (half_max + 0.5)).max(0.25);
+                    .unwrap_or((half_max + 0.5) * 1.6);
                 let probe_origin = [origin[0], origin[1] + 0.5, origin[2]];
                 let pos_hit = self
                     .world
@@ -66,15 +68,13 @@ impl Vm<'_, '_, '_> {
                     .world
                     .spatial_ray_cast(site, self.machine.frame, probe_origin, neg_dir, half_span)
                     .flatten();
-                let pos_count = pos_hit.map_or(half_max, |h| {
-                    ((h.distance / step) - 0.5).clamp(0.0, half_max)
-                });
-                let neg_count = neg_hit.map_or(half_max, |h| {
-                    ((h.distance / step) - 0.5).clamp(0.0, half_max)
-                });
+                // Retail `STU_6C7C71D8` outputs unobstructed distance in meters along +dir / -dir
+                // (graphs like Mei Ice Wall `0x622[62]/[63]` compare these against `1.5 * width` / `0.5 * width`).
+                let pos_dist = pos_hit.map_or(half_span, |h| h.distance.clamp(0.0, half_span));
+                let neg_dist = neg_hit.map_or(half_span, |h| h.distance.clamp(0.0, half_span));
                 for (fname, val) in [
-                    ("m_182435FB", Value::Float(pos_count)),
-                    ("m_2B8E9543", Value::Float(neg_count)),
+                    ("m_182435FB", Value::Float(pos_dist)),
+                    ("m_2B8E9543", Value::Float(neg_dist)),
                 ] {
                     if let Ok(Some(out_var)) = script_expr::lvalue(field(&node.fields, fname)) {
                         let target_key = source_key(id, out_var);
@@ -134,17 +134,68 @@ impl Vm<'_, '_, '_> {
                         origin[1] + direction[1] * h.distance,
                         origin[2] + direction[2] * h.distance,
                     ];
-                    (true, p, h.normal)
+                    if h.normal[1] >= 0.5 {
+                        (true, p, h.normal)
+                    } else {
+                        let down_origin = [
+                            p[0] + h.normal[0] * 0.9,
+                            p[1] + 1.5,
+                            p[2] + h.normal[2] * 0.9,
+                        ];
+                        if let Some(floor) = self
+                            .world
+                            .spatial_ray_cast(
+                                site,
+                                self.machine.frame,
+                                down_origin,
+                                [0.0, -1.0, 0.0],
+                                25.0,
+                            )
+                            .flatten()
+                        {
+                            let fp = [
+                                down_origin[0],
+                                down_origin[1] - floor.distance,
+                                down_origin[2],
+                            ];
+                            (floor.normal[1] >= 0.5, fp, floor.normal)
+                        } else {
+                            (false, p, h.normal)
+                        }
+                    }
                 } else {
-                    let fallback_dist = range.min(12.0);
-                    let p = [
-                        origin[0] + direction[0] * fallback_dist,
-                        self.world
-                            .position(site.entity)
-                            .map_or(origin[1], |pos| pos[1]),
-                        origin[2] + direction[2] * fallback_dist,
+                    let down_origin = [
+                        origin[0] + direction[0] * range,
+                        origin[1] + direction[1] * range + 1.5,
+                        origin[2] + direction[2] * range,
                     ];
-                    (true, p, [0.0, 1.0, 0.0])
+                    if let Some(floor) = self
+                        .world
+                        .spatial_ray_cast(
+                            site,
+                            self.machine.frame,
+                            down_origin,
+                            [0.0, -1.0, 0.0],
+                            25.0,
+                        )
+                        .flatten()
+                    {
+                        let fp = [
+                            down_origin[0],
+                            down_origin[1] - floor.distance,
+                            down_origin[2],
+                        ];
+                        (floor.normal[1] >= 0.5, fp, floor.normal)
+                    } else {
+                        let p = [
+                            origin[0] + direction[0] * range,
+                            self.world
+                                .position(site.entity)
+                                .map_or(origin[1], |pos| pos[1]),
+                            origin[2] + direction[2] * range,
+                        ];
+                        (true, p, [0.0, 1.0, 0.0])
+                    }
                 };
                 for (fname, val) in [
                     ("m_B747F285", Value::Vector(pt)),
@@ -171,12 +222,103 @@ impl Vm<'_, '_, '_> {
             if let Some(state) = self.state_mut(key) {
                 state.kind = StateKind::PlacementCast { valid: now_valid };
             }
-            if now_valid {
-                self.follow(id, node, "m_F6955E81", Some(key), 0)?;
-                self.follow(id, node, "m_9B77AA38", Some(key), 0)?;
-            } else {
-                self.follow(id, node, "m_425337C6", Some(key), 0)?;
+        }
+        Ok(())
+    }
+
+    pub(in crate::script_init) fn confirm_placement_cast(
+        &mut self,
+        key: StateKey,
+        node: &Node,
+        depth: usize,
+    ) -> Result<(), InitFault> {
+        let id = key.instance;
+        self.refresh_placement_cast(key, node)?;
+        let valid = matches!(
+            self.state(key).map(|s| s.kind),
+            Some(StateKind::PlacementCast { valid: true })
+        );
+        match node.class.as_str() {
+            "STU_43DB06B1" => {
+                if valid {
+                    self.follow(id, node, "m_F6955E81", Some(key), depth)?;
+                } else {
+                    self.follow(id, node, "m_425337C6", Some(key), depth)?;
+                }
             }
+            "STU_6C7C71D8" | "STU_41484EE1" => {
+                // Cascade unconditionally so unobstructed flanking pillars still spawn.
+                self.follow(id, node, "m_9B77AA38", Some(key), depth)?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    #[inline(never)]
+    fn refresh_capsule_placement(&mut self, key: StateKey, node: &Node) -> Result<(), InitFault> {
+        let id = key.instance;
+        let site = self.site(id, node);
+        // 104319 C3CA88AA samples its authored anchor, never the owner's aim ray.
+        let point = self.evaluate(id, node, field(&node.fields, "m_69232622"), None);
+        let height = self
+            .evaluate(id, node, field(&node.fields, "m_21A537D3"), None)
+            .and_then(pool_number);
+        let radius = self
+            .evaluate(id, node, field(&node.fields, "m_69DB3949"), None)
+            .and_then(pool_number);
+        let offset = self
+            .evaluate(id, node, field(&node.fields, "m_D30B4E6C"), None)
+            .and_then(pool_number);
+        let axis = self.evaluate(id, node, field(&node.fields, "m_3F349C3F"), None);
+        let allow_adjustment = self
+            .evaluate(id, node, field(&node.fields, "m_0BFDFD06"), None)
+            .is_some_and(|value| script_expr::truthy(&value));
+        let upright = match axis {
+            None | Some(Value::Null) => true,
+            Some(Value::Vector(axis)) => {
+                axis.iter().all(|v| v.is_finite())
+                    && (axis == [0.0; 3]
+                        || (axis[0].abs() < 1e-6 && axis[1] > 0.0 && axis[2].abs() < 1e-6))
+            }
+            _ => false,
+        };
+        let destination = match (point, height, radius, offset) {
+            (Some(Value::Vector(point)), Some(height), Some(radius), Some(vertical_offset))
+                if upright
+                    && point.iter().all(|v| v.is_finite())
+                    && height.is_finite()
+                    && radius.is_finite()
+                    && radius > 0.0
+                    && height >= radius * 2.0
+                    && vertical_offset.is_finite() =>
+            {
+                self.world
+                    .capsule_placement(
+                        site,
+                        crate::script_init::CapsulePlacement {
+                            point,
+                            height,
+                            radius,
+                            vertical_offset,
+                            allow_adjustment,
+                        },
+                    )
+                    .flatten()
+            }
+            _ => None,
+        };
+        if let Some(point) = destination {
+            if let Ok(Some(output)) = script_expr::lvalue(field(&node.fields, "m_CC27E08A")) {
+                self.write(source_key(id, output), Value::Vector(point))?;
+            }
+        }
+        let valid = destination.is_some();
+        if let Ok(Some(output)) = script_expr::lvalue(field(&node.fields, "m_264326B3")) {
+            self.write(source_key(id, output), Value::Bool(valid))?;
+        }
+        if let Some(state) = self.state_mut(key) {
+            state.kind = StateKind::PlacementCast { valid };
         }
         Ok(())
     }

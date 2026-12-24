@@ -175,25 +175,18 @@ impl RoomScriptWorld<'_> {
             pose.position[1] + 1.5,
             pose.position[2],
         ]);
-        let raw_dir = direction_for_angles(pose.movement.yaw, pose.movement.pitch);
-        let dir = if raw_dir[1] > -0.08 {
-            let hlen = raw_dir[0].hypot(raw_dir[2]).max(1e-4);
-            [raw_dir[0] / hlen * 0.995, -0.095, raw_dir[2] / hlen * 0.995]
-        } else {
-            raw_dir
-        };
-        let reach = if pose.movement.air_ticks == 0 {
-            8.5
-        } else {
-            22.0
-        };
+        let dir = direction_for_angles(pose.movement.yaw, pose.movement.pitch);
+        let reach = 35.0;
         let vm_frame = pose.movement.frame.unwrap_or(0);
         let probe = match frame.ray_cast(site, vm_frame, origin, dir, reach).flatten() {
-            Some(hit) => [
-                hit.point[0] + hit.normal[0] * 0.35,
-                hit.point[1] + hit.normal[1] * 0.35,
-                hit.point[2] + hit.normal[2] * 0.35,
-            ],
+            Some(hit) => {
+                let backoff = if hit.normal[1] < 0.5 { 0.95 } else { 0.35 };
+                [
+                    hit.point[0] + hit.normal[0] * backoff,
+                    hit.point[1] + hit.normal[1] * backoff,
+                    hit.point[2] + hit.normal[2] * backoff,
+                ]
+            }
             None => crate::static_ray::along(origin, dir, reach),
         };
         let down_origin = [probe[0], probe[1] + 1.5, probe[2]];
@@ -215,12 +208,15 @@ impl RoomScriptWorld<'_> {
             return None;
         }
         let frame = self.spatial_frame()?;
-        if query.sight.is_none() && query.eye_heading.is_none() {
+        if query.sight.is_none() && query.profile != 0 {
             if let Some(empty) = frame.empty_view_targets(query) {
                 return Some(empty);
             }
             let fallback = ViewSightProfile {
-                static_mask: frame.terrain_category(),
+                static_mask: self
+                    .graphs()
+                    .static_ray_category(query.profile)
+                    .unwrap_or_else(|| frame.terrain_category()),
                 block_actor_flags: 0,
                 samples: vec![0.5],
             };
@@ -252,6 +248,11 @@ impl RoomScriptWorld<'_> {
             let pose = self.pose()?;
             (sub.entity, pose.position, pose.movement.yaw)
         };
+        let spawn_yaw = spawn
+            .direction
+            .filter(|d| d[0].hypot(d[2]) > 1e-4)
+            .map(|d| (d[0].atan2(d[2]) * 65_536.0 / std::f64::consts::TAU).round() as i32)
+            .unwrap_or(yaw);
         let pos = spawn.position.unwrap_or(own_pos);
         let authored_pools = self
             .graphs()
@@ -265,7 +266,13 @@ impl RoomScriptWorld<'_> {
             .map(|p| p.total())
             .filter(|h| *h > 0.0)
             .or_else(|| self.authored_pet_max_health(site.graph));
-        let local_offset = spawn.attach.map(|_| {
+        let create_flags = self.graphs().entity_create_components(spawn.definition);
+        let effective_attach = if create_flags.forbids_parent_attachment() {
+            None
+        } else {
+            spawn.attach
+        };
+        let local_offset = effective_attach.map(|_| {
             if let Some(world_pos) = spawn.position {
                 let dx = world_pos[0] - own_pos[0];
                 let dy = (world_pos[1] - own_pos[1]).clamp(0.0, 2.2);
@@ -282,7 +289,11 @@ impl RoomScriptWorld<'_> {
                 } else {
                     dy
                 };
-                [local_x, y, local_z]
+                if spawn.bone_attached {
+                    [0.0, y, local_z]
+                } else {
+                    [local_x, y, local_z]
+                }
             } else if spawn.bone_attached {
                 [0.0, 1.15, 1.35]
             } else {
@@ -296,18 +307,29 @@ impl RoomScriptWorld<'_> {
         self.tags_mods_mut()?
             .pet_positions
             .insert(pet_id, (pos, cached_hp));
+        let native_pose = spawn
+            .bone_local_offset(self)
+            .zip(effective_attach)
+            .zip(spawn.bone)
+            .map(|((position, parent), bone)| crate::world::Movement {
+                position,
+                parent: Some((parent, bone as u32)),
+                ..crate::world::Movement::default()
+            });
         let frame = self.env().spatial_frame.clone();
-        if let (Some(frame), Some(outbox)) = (frame.as_deref(), self.requests_mut()) {
-            let _ = outbox.script_requests.queue_spawn_pet(
-                frame,
+        if let Some(outbox) = self.requests_mut() {
+            let _ = outbox.script_requests.queue_spawn_pet_for_owner(
+                frame.as_deref(),
                 entity,
                 pet_id,
+                spawn.pet_owner,
                 spawn.definition,
-                spawn.attach,
+                effective_attach,
                 pos,
-                yaw,
+                spawn_yaw,
                 max_health,
                 local_offset,
+                native_pose,
             );
         }
         Some(pet_id)
@@ -430,6 +452,7 @@ impl RoomScriptWorld<'_> {
         targets: &[u32],
         effect: u64,
         param: Option<f64>,
+        parameters: &Variables,
         elapsed_ms: u64,
     ) -> bool {
         if !self.is_owner_site(site) {
@@ -499,9 +522,13 @@ impl RoomScriptWorld<'_> {
                 continue;
             }
             if !previously_latched.contains(&target) {
-                let _ = outbox
-                    .script_requests
-                    .queue_attach_aura_status(frame, target, site, effect);
+                let _ = outbox.script_requests.queue_attach_aura_status(
+                    frame,
+                    target,
+                    site,
+                    effect,
+                    parameters.clone(),
+                );
             }
             let is_ally = target == entity
                 || frame
@@ -564,7 +591,7 @@ impl RoomScriptWorld<'_> {
         }
         if valid_entity(target) {
             if let (Some(frame), Some(outbox)) = (frame.as_deref(), self.requests_mut()) {
-                let _ = outbox.script_requests.queue_message(
+                let _ = outbox.script_requests.queue_authored_message(
                     frame,
                     target,
                     RoomMessage {
@@ -618,7 +645,7 @@ impl RoomScriptWorld<'_> {
         };
         let graphs = std::sync::Arc::clone(&self.env().graphs);
         let frame = self.env().spatial_frame.clone();
-        if target != entity && valid_entity(target) {
+        if valid_entity(target) {
             if let Some(ticks) =
                 crate::game_combat::extract_play_script_stun_ticks(&graphs, &request)
             {
@@ -626,11 +653,19 @@ impl RoomScriptWorld<'_> {
                     let _ = outbox.script_requests.queue_stun(frame, target, ticks);
                 }
             }
+        }
+        if target != entity && valid_entity(target) {
             if graphs.graph(request.graph).is_some() && !graphs.is_client_only_graph(request.graph)
             {
-                if let (Some(frame), Some(outbox)) = (frame.as_deref(), self.requests_mut()) {
-                    if outbox.script_requests.queue_play_script(
-                        frame,
+                if let Some(outbox) = self.requests_mut() {
+                    if frame.as_deref().is_some_and(|frame| {
+                        outbox.script_requests.queue_play_script(
+                            frame,
+                            site,
+                            target,
+                            request.clone(),
+                        )
+                    }) || outbox.script_requests.queue_pending_pet_play(
                         site,
                         target,
                         request.clone(),
@@ -711,13 +746,40 @@ impl RoomScriptWorld<'_> {
             return Some(resolved);
         }
         match relation {
-            EntityRelation::OwningController => self.spatial_frame()?.actor_controller(entity),
+            EntityRelation::OwningController => self.spatial_frame()?.actor_owner(entity),
+            EntityRelation::CurrentPossessor => {
+                let frame = self.spatial_frame()?;
+                if !valid_entity(entity) {
+                    Some(0)
+                } else {
+                    frame.actor_owner(entity).or(Some(0))
+                }
+            }
+            EntityRelation::CreatorBody => self.spatial_frame()?.actor_creator(entity),
+            EntityRelation::Participant => {
+                if !valid_entity(entity) {
+                    Some(0)
+                } else if let Some(frame) = self.spatial_frame() {
+                    frame
+                        .actor_creator(entity)
+                        .or_else(|| frame.actor_owner(entity))
+                        .or(Some(entity))
+                } else {
+                    Some(entity)
+                }
+            }
             EntityRelation::PossessedBody if !valid_entity(entity) => Some(0),
             EntityRelation::ControllerBodyField if entity == sub.controller => Some(sub.entity),
             EntityRelation::ControllerBodyField
                 if entity == sub.entity || !valid_entity(entity) =>
             {
                 Some(0)
+            }
+            EntityRelation::AiControlEntity
+                if entity == sub.controller
+                    || (entity == sub.entity && !sub.in_transfer_startup) =>
+            {
+                Some(sub.controller)
             }
             EntityRelation::AiControlEntity
                 if entity == sub.entity || self.spatial_frame().is_some() =>
@@ -732,7 +794,16 @@ impl RoomScriptWorld<'_> {
         let sub = self.subject_comp()?;
         let pose = self.pose()?;
         let is_owner = self.is_owner_site(site);
+        // The evaluator has already validated the definition and owner operands.
         if is_owner
+            && config["$"] == "STU_967463AB"
+            && native_shape(&config["m_92D12BE6"], "STU_DB742151", Some("m_entity"))
+            && native_shape(&config["m_92D12BE6"]["m_entity"], "STU_B5A0CAF0", None)
+        {
+            return Some(Value::Integer(0));
+        }
+        if is_owner
+            && config.get("m_hardPoint").is_none_or(Json::is_null)
             && config
                 .get("m_entity")
                 .is_some_and(|entity| native_shape(entity, "STU_B5A0CAF0", None))

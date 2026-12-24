@@ -38,12 +38,32 @@ impl RoomSpatialFrame {
             for fraction in [0.3, 0.6] {
                 let mut point = pose.feet;
                 point[1] += pose.height * fraction;
-                if self.ground.segment_clear_with_breakables(
-                    wave.sight_origin,
-                    point,
-                    SIGHT_CATEGORY,
-                    self.breakables.as_deref(),
-                )? {
+                let delta = [
+                    point[0] - wave.sight_origin[0],
+                    point[1] - wave.sight_origin[1],
+                    point[2] - wave.sight_origin[2],
+                ];
+                let seg_len = delta[0].hypot(delta[1]).hypot(delta[2]);
+                let barrier_blocked = seg_len > 1e-4 && !self.sight_receivers.is_empty() && {
+                    let dir = delta.map(|c| c / seg_len);
+                    super::RoomSimulation::probe_barrier_ray_entries(
+                        &self.sight_receivers,
+                        owner.team,
+                        owner.team.is_none(),
+                        wave.sight_origin,
+                        dir,
+                        seg_len,
+                    )
+                    .is_some()
+                };
+                if !barrier_blocked
+                    && self.ground.segment_clear_with_breakables(
+                        wave.sight_origin,
+                        point,
+                        SIGHT_CATEGORY,
+                        self.breakables.as_deref(),
+                    )?
+                {
                     visible = true;
                     break;
                 }

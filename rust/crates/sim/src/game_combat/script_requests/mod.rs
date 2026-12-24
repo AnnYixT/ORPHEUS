@@ -13,7 +13,7 @@ use crate::{
     world::GAME_MODE_ENTITY,
 };
 use bevy_ecs::entity::Entity;
-use std::{collections::HashSet, time::Duration};
+use std::{collections::HashSet, sync::Arc, time::Duration};
 
 pub(super) const MAX_BODY_SCRIPT_REQUESTS: usize = 64;
 
@@ -62,6 +62,8 @@ impl ActorHealthSnapshot {
 #[derive(Clone)]
 pub(super) struct RoomScriptTarget {
     pub(super) entity: Entity,
+    pub(super) pet_owner: Option<u32>,
+    pub(super) creator_body: Option<u32>,
     pub(super) hero: u64,
     pub(super) controller: Option<u32>,
     pub(super) model: Option<(u64, u64)>,
@@ -101,6 +103,15 @@ impl RoomSpatialFrame {
             .get(&wire)
             .map(|body| body.hero)
             .filter(|&hero| hero != 0)
+    }
+
+    /// The body definition a room actor currently presents (the same admission
+    /// table the hero query reads), used by hero-definition config expressions.
+    pub fn actor_definition(&self, wire: u32) -> Option<u64> {
+        self.script_targets
+            .get(&wire)
+            .and_then(|body| body.model)
+            .map(|(definition, _)| definition)
     }
 
     pub fn actor_voice_available(&self, source: u32) -> bool {
@@ -212,6 +223,7 @@ impl RoomSpatialFrame {
             target_hero: subject
                 .and_then(|wire| self.script_targets.get(&wire)?.voice.map(|(hero, _)| hero)),
             ally_heroes: &ally_heroes,
+            ..Default::default()
         };
         let (stimulus, line) = options.choose_with_context(&ctx, choose)?;
         Some((
@@ -229,17 +241,91 @@ impl RoomSpatialFrame {
 pub struct RoomScriptRequest {
     wire: u32,
     entity: Entity,
+    instigator: Option<SampledBody>,
+    message_sender: Option<SampledBody>,
     effect: ScriptEffect,
+    projectile_amplification: Option<Arc<crate::game_hitscan::RayAmplification>>,
 }
 
 impl RoomScriptRequest {
+    /// Apply the emitter's captured context, not its instigator's live position.
+    /// The authored tags decide eligibility independently for every effect.
+    pub(super) fn apply_projectile_amplification(&mut self) -> crate::game_hitscan::BoostSources {
+        use crate::game_hitscan::{BoostSources, Impact};
+        let Some(context) = self.projectile_amplification.take() else {
+            return BoostSources::default();
+        };
+        let (amount, healing, tags, loadout, impulse) = match &self.effect {
+            ScriptEffect::Health(HealthEffect::Heal(amount), tags, _) => {
+                (*amount, true, *tags, None, None)
+            }
+            ScriptEffect::Health(HealthEffect::Damage(amount), tags, _) => {
+                (*amount, false, *tags, None, None)
+            }
+            ScriptEffect::Contact {
+                damage,
+                tags,
+                loadout,
+                impulse,
+                ..
+            } => (*damage, false, *tags, *loadout, *impulse),
+            _ => return BoostSources::default(),
+        };
+        let mut impact = Impact {
+            entity: self.wire,
+            distance: 0.0,
+            damage: amount,
+            critical: false,
+            tags,
+            loadout,
+            impulse,
+            geometry: None,
+            boost_sources: BoostSources::default(),
+        };
+        context.apply(&mut impact, healing);
+        match &mut self.effect {
+            ScriptEffect::Health(effect, tags, _) => {
+                *effect = if healing {
+                    HealthEffect::Heal(impact.damage)
+                } else {
+                    HealthEffect::Damage(impact.damage)
+                };
+                *tags = impact.tags;
+            }
+            ScriptEffect::Contact { damage, tags, .. } => {
+                *damage = impact.damage;
+                *tags = impact.tags;
+            }
+            _ => {}
+        }
+        impact.boost_sources
+    }
+
+    pub(super) fn retain_authored_sender(&mut self, sender: SampledBody) {
+        if matches!(
+            &self.effect,
+            ScriptEffect::AuthoredMessage(_)
+                | ScriptEffect::SpawnPet { .. }
+                | ScriptEffect::AttachAuraStatus { .. }
+                | ScriptEffect::DetachAuraStatus { .. }
+                | ScriptEffect::PublishPersistentMessage(_)
+                | ScriptEffect::ClearPersistentMessage(_)
+        ) {
+            self.message_sender = Some(sender);
+        }
+    }
+
     fn for_target(frame: &RoomSpatialFrame, wire: u32, effect: ScriptEffect) -> Option<Self> {
         let target = frame.script_targets.get(&wire)?;
         let supported = match &effect {
-            ScriptEffect::Health(_) | ScriptEffect::Contact { .. } | ScriptEffect::Stun { .. } => {
+            ScriptEffect::Health(..) | ScriptEffect::Contact { .. } | ScriptEffect::Stun { .. } => {
                 target.health
             }
-            ScriptEffect::Message(_) | ScriptEffect::SetEntityVariable { .. } => target.messages,
+            ScriptEffect::Message(_)
+            | ScriptEffect::AuthoredMessage(_)
+            | ScriptEffect::PublishPersistentMessage(_)
+            | ScriptEffect::ClearPersistentMessage(_)
+            | ScriptEffect::SetEntityVariable { .. } => target.messages,
             ScriptEffect::Play { .. }
             | ScriptEffect::AttachAuraStatus { .. }
             | ScriptEffect::DetachAuraStatus { .. } => {
@@ -248,6 +334,7 @@ impl RoomScriptRequest {
             ScriptEffect::Cue(..) => target.cue_listener,
             ScriptEffect::SpawnPet { .. }
             | ScriptEffect::DespawnPet { .. }
+            | ScriptEffect::AssignTeam { .. }
             | ScriptEffect::StartDuplicate { .. }
             | ScriptEffect::HackHealthPack { .. }
             | ScriptEffect::RecordStat { .. } => true,
@@ -255,14 +342,17 @@ impl RoomScriptRequest {
         supported.then_some(Self {
             wire,
             entity: target.entity,
+            instigator: None,
+            message_sender: None,
             effect,
+            projectile_amplification: None,
         })
     }
 }
 
 #[derive(Clone)]
 enum ScriptEffect {
-    Health(HealthEffect),
+    Health(HealthEffect, crate::script_init::HitTags, Option<u32>),
     Contact {
         source_frame: u32,
         instigator: Option<u32>,
@@ -272,6 +362,9 @@ enum ScriptEffect {
         impulse: Option<Vec3>,
     },
     Message(RoomMessage),
+    AuthoredMessage(RoomMessage),
+    PublishPersistentMessage(crate::script_init::PersistentMessageSender),
+    ClearPersistentMessage(crate::script_init::PersistentMessageToken),
     Play {
         caller: crate::script_init::Site,
         request: crate::script_init::PlayScript,
@@ -280,15 +373,26 @@ enum ScriptEffect {
     Cue(RoomCue, Entity, u32, Entity, bool),
     SpawnPet {
         pet_id: u32,
+        pet_owner: Option<u32>,
+        pending_plays: Vec<(
+            crate::script_init::Site,
+            crate::script_init::PlayScript,
+            Entity,
+        )>,
         definition: u64,
         attach: Option<u32>,
         position: Vec3,
         yaw: i32,
         max_health: Option<f64>,
         local_offset: Option<Vec3>,
+        native_pose: Option<crate::world::Movement>,
     },
     DespawnPet {
         pet_id: u32,
+    },
+    AssignTeam {
+        entity: u32,
+        team: i8,
     },
     Stun {
         ticks: u32,
@@ -303,6 +407,7 @@ enum ScriptEffect {
     AttachAuraStatus {
         site: crate::script_init::Site,
         effect: u64,
+        parameters: crate::script_wire::Variables,
     },
     DetachAuraStatus {
         site: crate::script_init::Site,
@@ -330,6 +435,15 @@ pub struct PlayerRoomCue {
 pub struct RoomScriptRequests(Vec<RoomScriptRequest>);
 
 impl RoomScriptRequests {
+    fn work_len(&self) -> usize {
+        self.0
+            .iter()
+            .map(|request| match &request.effect {
+                ScriptEffect::SpawnPet { pending_plays, .. } => 1 + pending_plays.len(),
+                _ => 1,
+            })
+            .sum()
+    }
     pub fn queue_start_duplicate(
         &mut self,
         frame: &RoomSpatialFrame,
@@ -362,10 +476,51 @@ impl RoomScriptRequests {
     }
 
     pub fn queue_health(&mut self, frame: &RoomSpatialFrame, wire: u32, delta: f64) -> bool {
+        self.queue_health_with_tags(frame, wire, delta, crate::script_init::HitTags::EMPTY)
+    }
+
+    pub fn queue_health_with_tags(
+        &mut self,
+        frame: &RoomSpatialFrame,
+        wire: u32,
+        delta: f64,
+        tags: crate::script_init::HitTags,
+    ) -> bool {
+        self.queue_health_effect(frame, wire, delta, tags, None)
+    }
+
+    pub(crate) fn queue_health_from(
+        &mut self,
+        frame: &RoomSpatialFrame,
+        wire: u32,
+        delta: f64,
+        scene_source: Option<u32>,
+    ) -> bool {
+        self.queue_health_effect(
+            frame,
+            wire,
+            delta,
+            crate::script_init::HitTags::EMPTY,
+            scene_source,
+        )
+    }
+
+    fn queue_health_effect(
+        &mut self,
+        frame: &RoomSpatialFrame,
+        wire: u32,
+        delta: f64,
+        tags: crate::script_init::HitTags,
+        scene_source: Option<u32>,
+    ) -> bool {
         let Some(effect) = HealthEffect::from_delta(delta) else {
             return false;
         };
-        self.queue(frame, wire, ScriptEffect::Health(effect))
+        self.queue(
+            frame,
+            wire,
+            ScriptEffect::Health(effect, tags, scene_source),
+        )
     }
 
     pub fn queue_attach_aura_status(
@@ -374,8 +529,17 @@ impl RoomScriptRequests {
         wire: u32,
         site: crate::script_init::Site,
         effect: u64,
+        parameters: crate::script_wire::Variables,
     ) -> bool {
-        self.queue(frame, wire, ScriptEffect::AttachAuraStatus { site, effect })
+        self.queue(
+            frame,
+            wire,
+            ScriptEffect::AttachAuraStatus {
+                site,
+                effect,
+                parameters,
+            },
+        )
     }
 
     pub fn queue_detach_aura_status(
@@ -397,7 +561,14 @@ impl RoomScriptRequests {
         self.queue_batch(
             frame,
             changes.iter().map(|&(wire, delta)| {
-                Some((wire, ScriptEffect::Health(HealthEffect::from_delta(delta)?)))
+                Some((
+                    wire,
+                    ScriptEffect::Health(
+                        HealthEffect::from_delta(delta)?,
+                        crate::script_init::HitTags::EMPTY,
+                        None,
+                    ),
+                ))
             }),
         )
     }
@@ -483,7 +654,7 @@ impl RoomScriptRequests {
         frame: &RoomSpatialFrame,
         changes: impl ExactSizeIterator<Item = Option<(u32, ScriptEffect)>>,
     ) -> bool {
-        if changes.len() > MAX_BODY_SCRIPT_REQUESTS.saturating_sub(self.0.len()) {
+        if changes.len() > MAX_BODY_SCRIPT_REQUESTS.saturating_sub(self.work_len()) {
             return false;
         }
         let mut targets = HashSet::with_capacity(changes.len());
@@ -511,10 +682,63 @@ impl RoomScriptRequests {
         target: u32,
         request: crate::script_init::PlayScript,
     ) -> bool {
+        #[cfg(feature = "inspector")]
+        if crate::owner_trace::playtest_enabled() {
+            crate::owner_trace::playtest(format_args!(
+                "entity-play event=request caller={:08x} source={:08x} target={target:08x} graph={:04x} caller_graph={:04x} instance={} node={:?} target_in_frame={}",
+                caller.entity,
+                request.source,
+                request.graph,
+                caller.graph,
+                caller.instance,
+                caller.node,
+                frame.script_targets.contains_key(&target)
+            ));
+        }
         let Some(source) = frame.script_targets.get(&request.source) else {
+            #[cfg(feature = "inspector")]
+            crate::owner_trace::playtest(format_args!(
+                "entity-play event=rejected reason=source-missing target={target:08x}"
+            ));
             return false;
         };
-        self.queue(
+        if !frame.script_targets.contains_key(&target) {
+            let count = self.work_len();
+            if let Some(RoomScriptRequest {
+                effect: ScriptEffect::SpawnPet { pending_plays, .. },
+                ..
+            }) = self
+                .0
+                .iter_mut()
+                .rev()
+                .take_while(|item| {
+                    item.wire == caller.entity
+                        && matches!(
+                            &item.effect,
+                            ScriptEffect::SpawnPet { pet_id, .. } if *pet_id == target
+                        )
+                        || matches!(
+                            &item.effect,
+                            ScriptEffect::AssignTeam { entity, .. } if *entity == target
+                        )
+                })
+                .find(|item| {
+                    item.wire == caller.entity
+                        && matches!(&item.effect, ScriptEffect::SpawnPet { pet_id, .. } if *pet_id == target)
+                })
+            {
+                if count >= MAX_BODY_SCRIPT_REQUESTS {
+                    #[cfg(feature = "inspector")]
+                    crate::owner_trace::playtest(format_args!("entity-play event=rejected reason=capacity target={target:08x}"));
+                    return false;
+                }
+                pending_plays.push((caller, request, source.entity));
+                #[cfg(feature = "inspector")]
+                crate::owner_trace::playtest(format_args!("entity-play event=queued-pending target={target:08x}"));
+                return true;
+            }
+        }
+        let queued = self.queue(
             frame,
             target,
             ScriptEffect::Play {
@@ -522,7 +746,12 @@ impl RoomScriptRequests {
                 request,
                 instigator: source.entity,
             },
-        )
+        );
+        #[cfg(feature = "inspector")]
+        crate::owner_trace::playtest(format_args!(
+            "entity-play event=queue-result target={target:08x} queued={queued}"
+        ));
+        queued
     }
 
     pub fn queue_message(
@@ -535,6 +764,73 @@ impl RoomScriptRequests {
             return false;
         }
         self.queue(frame, wire, ScriptEffect::Message(message))
+    }
+
+    pub fn queue_authored_message(
+        &mut self,
+        frame: &RoomSpatialFrame,
+        wire: u32,
+        message: RoomMessage,
+    ) -> bool {
+        message.id != 0 && self.queue(frame, wire, ScriptEffect::AuthoredMessage(message))
+    }
+
+    pub fn publish_persistent_message(
+        &mut self,
+        frame: &RoomSpatialFrame,
+        sender: crate::script_init::PersistentMessageSender,
+    ) -> bool {
+        let site = sender.token.site;
+        if frame.is_retired(site.entity)
+            || frame.body_generation(site.entity) != Some(sender.token.generation)
+        {
+            return false;
+        }
+        self.queue(
+            frame,
+            site.entity,
+            ScriptEffect::PublishPersistentMessage(sender),
+        )
+    }
+
+    pub fn clear_persistent_message(
+        &mut self,
+        frame: &RoomSpatialFrame,
+        token: crate::script_init::PersistentMessageToken,
+    ) -> bool {
+        if frame.is_retired(token.site.entity)
+            || frame.body_generation(token.site.entity) != Some(token.generation)
+        {
+            return false;
+        }
+        self.queue(
+            frame,
+            token.site.entity,
+            ScriptEffect::ClearPersistentMessage(token),
+        )
+    }
+
+    pub(crate) fn queue_placement_message(
+        &mut self,
+        frame: &RoomSpatialFrame,
+        wire: u32,
+        message: RoomMessage,
+    ) -> bool {
+        if message.id == 0 {
+            return false;
+        }
+        // A selected entity can lack a server message receiver. Continue the
+        // authored send so subsequent targets can still receive the message.
+        let Some(request) =
+            RoomScriptRequest::for_target(frame, wire, ScriptEffect::Message(message))
+        else {
+            return true;
+        };
+        if self.0.len() >= MAX_BODY_SCRIPT_REQUESTS {
+            return false;
+        }
+        self.0.push(request);
+        true
     }
 
     pub fn queue_broadcast_others(
@@ -663,53 +959,153 @@ impl RoomScriptRequests {
                     Some(RoomScriptRequest {
                         wire,
                         entity: body.entity,
+                        instigator: None,
+                        message_sender: None,
                         effect,
+                        projectile_amplification: None,
                     })
                 } else {
                     RoomScriptRequest::for_target(frame, wire, effect)
                 }
             })
             .collect();
-        if staged.len() > MAX_BODY_SCRIPT_REQUESTS.saturating_sub(self.0.len()) {
+        if staged.len() > MAX_BODY_SCRIPT_REQUESTS.saturating_sub(self.work_len()) {
             return false;
         }
         self.0.extend(staged);
         true
     }
 
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub fn queue_spawn_pet(
         &mut self,
         frame: &RoomSpatialFrame,
         owner: u32,
         pet_id: u32,
+        pet_owner: Option<u32>,
         definition: u64,
         attach: Option<u32>,
         position: Vec3,
         yaw: i32,
         max_health: Option<f64>,
         local_offset: Option<Vec3>,
+        native_pose: Option<crate::world::Movement>,
     ) -> bool {
-        if definition == 0 || !position.iter().all(|c| c.is_finite()) {
+        self.queue_spawn_pet_for_owner(
+            Some(frame),
+            owner,
+            pet_id,
+            pet_owner,
+            definition,
+            attach,
+            position,
+            yaw,
+            max_health,
+            local_offset,
+            native_pose,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn queue_spawn_pet_for_owner(
+        &mut self,
+        frame: Option<&RoomSpatialFrame>,
+        owner: u32,
+        pet_id: u32,
+        pet_owner: Option<u32>,
+        definition: u64,
+        attach: Option<u32>,
+        position: Vec3,
+        yaw: i32,
+        max_health: Option<f64>,
+        local_offset: Option<Vec3>,
+        native_pose: Option<crate::world::Movement>,
+    ) -> bool {
+        if definition == 0
+            || !position.iter().all(|c| c.is_finite())
+            || self.work_len() >= MAX_BODY_SCRIPT_REQUESTS
+        {
             return false;
         }
-        self.queue(
-            frame,
-            owner,
-            ScriptEffect::SpawnPet {
-                pet_id,
-                definition,
-                attach,
-                position,
-                yaw,
-                max_health,
-                local_offset,
-            },
-        )
+        let effect = ScriptEffect::SpawnPet {
+            pet_id,
+            pet_owner,
+            pending_plays: Vec::new(),
+            definition,
+            attach,
+            position,
+            yaw,
+            max_health,
+            local_offset,
+            native_pose,
+        };
+        if let Some(frame) = frame {
+            if frame.script_targets.contains_key(&owner) {
+                return self.queue(frame, owner, effect);
+            }
+        }
+        self.0.push(RoomScriptRequest {
+            wire: owner,
+            entity: Entity::PLACEHOLDER,
+            instigator: None,
+            message_sender: None,
+            effect,
+            projectile_amplification: None,
+        });
+        true
+    }
+
+    pub fn queue_pending_pet_play(
+        &mut self,
+        caller: crate::script_init::Site,
+        target: u32,
+        request: crate::script_init::PlayScript,
+    ) -> bool {
+        if self.work_len() >= MAX_BODY_SCRIPT_REQUESTS || request.source != caller.entity {
+            return false;
+        }
+        if let Some(RoomScriptRequest {
+            effect: ScriptEffect::SpawnPet { pending_plays, .. },
+            ..
+        }) = self
+            .0
+            .iter_mut()
+            .rev()
+            .take_while(|item| {
+                item.wire == caller.entity
+                    && matches!(
+                        &item.effect,
+                        ScriptEffect::SpawnPet { pet_id, .. } if *pet_id == target
+                    )
+                    || matches!(
+                        &item.effect,
+                        ScriptEffect::AssignTeam { entity, .. } if *entity == target
+                    )
+            })
+            .find(|item| {
+                item.wire == caller.entity
+                    && matches!(&item.effect, ScriptEffect::SpawnPet { pet_id, .. } if *pet_id == target)
+            })
+        {
+            pending_plays.push((caller, request, Entity::PLACEHOLDER));
+            return true;
+        }
+        false
     }
 
     pub fn queue_despawn_pet(&mut self, frame: &RoomSpatialFrame, owner: u32, pet_id: u32) -> bool {
         self.queue(frame, owner, ScriptEffect::DespawnPet { pet_id })
+    }
+
+    pub fn queue_assign_team(
+        &mut self,
+        frame: &RoomSpatialFrame,
+        owner: u32,
+        entity: u32,
+        team: i8,
+    ) -> bool {
+        self.queue(frame, owner, ScriptEffect::AssignTeam { entity, team })
     }
 
     pub fn queue_stun(&mut self, frame: &RoomSpatialFrame, target: u32, ticks: u32) -> bool {
@@ -729,7 +1125,7 @@ impl RoomScriptRequests {
     }
 
     fn queue(&mut self, frame: &RoomSpatialFrame, wire: u32, effect: ScriptEffect) -> bool {
-        if self.0.len() >= MAX_BODY_SCRIPT_REQUESTS {
+        if self.work_len() >= MAX_BODY_SCRIPT_REQUESTS {
             return false;
         }
         let Some(request) = RoomScriptRequest::for_target(frame, wire, effect) else {
@@ -739,11 +1135,101 @@ impl RoomScriptRequests {
         true
     }
 
+    pub(crate) fn capture_last_projectile_context_for_owner(
+        &mut self,
+        frame: &RoomSpatialFrame,
+        context: Option<Arc<crate::game_hitscan::RayAmplification>>,
+        combat_owner: Option<u32>,
+    ) {
+        let instigator = combat_owner.and_then(|owner| {
+            frame.script_targets.get(&owner).map(|t| SampledBody {
+                wire: owner,
+                entity: t.entity,
+            })
+        });
+        self.capture_last_projectile_context(context, instigator);
+    }
+
+    pub(in crate::game_combat) fn capture_last_projectile_context(
+        &mut self,
+        context: Option<Arc<crate::game_hitscan::RayAmplification>>,
+        instigator: Option<SampledBody>,
+    ) {
+        if let Some(request) = self.0.last_mut() {
+            if let Some(instigator) = instigator {
+                request.instigator = Some(instigator);
+            }
+            request.projectile_amplification = context;
+        }
+    }
+
     pub fn take(&mut self) -> Vec<RoomScriptRequest> {
         std::mem::take(&mut self.0)
     }
 }
 
+impl super::RoomSimulation {
+    pub(super) fn apply_assign_team(&mut self, wire: u32, team: i8) {
+        let ecs = self
+            .actors_index()
+            .pet_entities
+            .get(&wire)
+            .or_else(|| self.actors_index().deployable_entities.get(&wire))
+            .copied();
+        let Some(ecs) = ecs else { return };
+        let comp26 = if team >= 0 {
+            crate::match_scene::team_filter_component(team as u8, 0).ok()
+        } else {
+            Some(crate::world::Component {
+                index: 26,
+                fields: vec![Some(crate::world::ComponentValue::Id(0))],
+            })
+        };
+        let eff_team = if team >= 0 { team as u8 } else { u8::MAX };
+        if let Some(mut pet) = self.world.get_mut::<super::deployables::RoomPet>(ecs) {
+            pet.team = eff_team;
+        }
+        if let Some(mut dep) = self
+            .world
+            .get_mut::<super::deployables::RoomDeployable>(ecs)
+        {
+            dep.team = eff_team;
+        }
+        if let Some(mut sub) =
+            self.world
+                .get_mut::<crate::room_script_world::components::ScriptSubjectComponent>(ecs)
+        {
+            sub.team = (team >= 0).then_some(team as u8);
+        }
+        if let Some(comp) = comp26 {
+            let mut patched_create = false;
+            for update in &mut self.events_mut().created {
+                if update.entity == wire {
+                    if let Some(crate::world::Operation::Create(create)) = &mut update.operation {
+                        if let Some(existing) = create.components.iter_mut().find(|c| c.index == 26)
+                        {
+                            *existing = comp.clone();
+                        } else {
+                            create.components.push(comp.clone());
+                        }
+                        patched_create = true;
+                        break;
+                    }
+                }
+            }
+            if !patched_create {
+                self.events_mut()
+                    .scripted_health
+                    .push(crate::world::EntityUpdate {
+                        entity: wire,
+                        operation: Some(crate::world::Operation::Update(vec![comp])),
+                        ..Default::default()
+                    });
+            }
+        }
+    }
+}
+
 mod apply;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

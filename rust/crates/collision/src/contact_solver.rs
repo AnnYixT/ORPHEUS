@@ -24,6 +24,19 @@ pub struct ContactPlane {
 pub(crate) struct Constraint {
     pub(crate) plane: ContactPlane,
     pub(crate) impulse: f32,
+    pub(crate) cap: f32,
+    pub(crate) soft: bool,
+}
+
+impl Constraint {
+    pub(crate) fn soft(plane: ContactPlane, cap: f32) -> Self {
+        Self {
+            plane,
+            impulse: 0.0,
+            cap,
+            soft: true,
+        }
+    }
 }
 
 impl From<ContactPlane> for Constraint {
@@ -31,6 +44,8 @@ impl From<ContactPlane> for Constraint {
         Self {
             plane,
             impulse: 0.0,
+            cap: f32::MAX,
+            soft: false,
         }
     }
 }
@@ -45,7 +60,7 @@ pub(crate) fn project_target(target: Vec3, constraints: &mut [Constraint]) -> (V
         for constraint in &mut *constraints {
             let ContactPlane { normal, offset } = constraint.plane;
             let gap = dot(normal, position) - offset;
-            let value = minps(-(gap + TOUCH) + constraint.impulse, f32::MAX);
+            let value = minps(-(gap + TOUCH) + constraint.impulse, constraint.cap);
             let impulse = maxps(0.0, value);
             let delta = impulse - constraint.impulse;
             constraint.impulse = impulse;

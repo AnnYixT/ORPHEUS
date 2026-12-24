@@ -1,6 +1,84 @@
 use super::*;
+use crate::script_init::RailArrival;
 
 impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
+    pub(in crate::script_init) fn rail_arrival(
+        &mut self,
+        command: Site,
+        arrival: RailArrival,
+    ) -> Result<bool, InitFault> {
+        let snapshot = &self.machine.snapshot;
+        if snapshot.entity != command.entity
+            || snapshot
+                .instances
+                .get(&command.instance)
+                .map(|root| root.graph)
+                != Some(command.graph)
+            || !script_expr::valid_entity(arrival.target)
+            || !(0.0..=1.0).contains(&arrival.progress)
+        {
+            return Ok(false);
+        }
+        let id = command.instance;
+        let Some(node) = command.node.and_then(|pos| self.graph(id).node(pos)) else {
+            return Ok(false);
+        };
+        let Some(raw) = node.state else {
+            return Ok(false);
+        };
+        let key = StateKey { instance: id, raw };
+        if !self.state(key).is_some_and(|state| {
+            state.active && !state.ending && state.kind == StateKind::RailDrive
+        }) {
+            return Ok(false);
+        }
+
+        for (binding, value) in [
+            ("m_A3D27CCA", Value::Float(arrival.progress)),
+            ("m_330800D9", Value::Entity(arrival.target)),
+        ] {
+            if let Ok(Some(output)) = script_expr::lvalue(field(&node.fields, binding)) {
+                self.write(source_key(id, output), value)?;
+            }
+        }
+        self.follow(id, node, "m_625C2727", Some(key), 0)?;
+        if arrival.finished {
+            self.end(key, true, 0)?;
+        }
+        Ok(true)
+    }
+
+    pub(in crate::script_init) fn refresh_rail_speed(&mut self, key: StateKey, node: &Node) {
+        let speed = self
+            .evaluate(
+                key.instance,
+                node,
+                field(&node.fields, "m_speed"),
+                Some(key),
+            )
+            .and_then(pool_number)
+            .filter(|speed| speed.is_finite());
+        if speed.is_none() {
+            self.report(
+                self.site(key.instance, node),
+                Issue::UnsupportedField("rail speed"),
+            );
+        }
+        self.publish_rail_speed(key, node, speed);
+    }
+
+    pub(in crate::script_init) fn publish_rail_speed(
+        &mut self,
+        key: StateKey,
+        node: &Node,
+        speed: Option<f64>,
+    ) {
+        let site = self.site(key.instance, node);
+        if !self.world.set_rail_speed(site, self.machine.now_ms, speed) {
+            self.report(site, Issue::UnsupportedField("rail speed command"));
+        }
+    }
+
     pub(in crate::script_init) fn refresh_movement_modifier(
         &mut self,
         key: StateKey,
@@ -318,7 +396,10 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             && self.collect_shockwave(key, node, 0.0)?
         {
             if let Some(state) = self.state_mut(key) {
-                state.kind = StateKind::Shockwave { managed: true };
+                state.kind = StateKind::Shockwave {
+                    managed: true,
+                    traveled: 0.0,
+                };
             }
             self.register_tick(key, self.machine.now_ms);
         } else if self.world.admits_generic_player_runtime(site) {
@@ -400,7 +481,10 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             }
         }
         if self.collect_shockwave(key, node, 0.0)? {
-            self.state_mut(key).expect("wave state").kind = StateKind::Shockwave { managed: true };
+            self.state_mut(key).expect("wave state").kind = StateKind::Shockwave {
+                managed: true,
+                traveled: 0.0,
+            };
             self.register_tick(key, self.machine.now_ms);
         } else {
             self.report(site, Issue::UnsupportedField("ground wave room sample"));
@@ -493,6 +577,12 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                 let elapsed = self.machine.now_ms.saturating_sub(state.start_ms);
                 let reach = wave.reach(elapsed);
                 let finished = reach >= wave.distance;
+                if let Some(state) = self.state_mut(key) {
+                    state.kind = StateKind::Shockwave {
+                        managed: true,
+                        traveled: reach as f32,
+                    };
+                }
                 if !self.collect_shockwave(key, node, reach)? {
                     self.report(
                         self.site(key.instance, node),
@@ -543,6 +633,21 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                     .is_some_and(|value| truthy(&value))
         };
         if enabled {
+            let ready_field = field(&node.fields, "m_B02B1FD7");
+            let ready = if generic && ready_field.is_null() {
+                true
+            } else {
+                self.evaluate(key.instance, node, ready_field, None)
+                    .is_some_and(|value| truthy(&value))
+            };
+            if ready {
+                if let Some(StateKind::PlacementSelector { sampled, .. }) =
+                    self.state_mut(key).map(|state| &mut state.kind)
+                {
+                    *sampled = true;
+                }
+                let _ = self.sample_placement_selector(key, node, site)?;
+            }
             self.register_tick(key, self.machine.now_ms);
         }
         Ok(())
@@ -579,10 +684,20 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         {
             *sampled = true;
         }
+        self.sample_placement_selector(key, node, site)?;
+        Ok(())
+    }
+
+    pub(in crate::script_init) fn sample_placement_selector(
+        &mut self,
+        key: StateKey,
+        node: &Node,
+        site: Site,
+    ) -> Result<Option<bool>, InitFault> {
         let point = match self.world.select_landing(site) {
             crate::script_init::LandingSelection::Unhandled => {
                 self.report(site, Issue::UnsupportedField("landing selection"));
-                return Ok(());
+                return Ok(None);
             }
             crate::script_init::LandingSelection::Invalid => None,
             crate::script_init::LandingSelection::Point(point) => Some(point),
@@ -596,25 +711,114 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                     self.write(source_key(key.instance, target), Value::Entity(0))?;
                 }
             }
-            if let Some(target) = script_expr::lvalue(field(&node.fields, "m_30710B76"))
+            for field_name in ["m_30710B76", "m_3E0AE839"] {
+                if let Some(target) = script_expr::lvalue(field(&node.fields, field_name))
+                    .ok()
+                    .flatten()
+                {
+                    self.write(source_key(key.instance, target), Value::Vector(point))?;
+                }
+            }
+        }
+        for field_name in ["m_C3240FFC", "m_2339572B", "m_E21062B4"] {
+            if let Some(target) = script_expr::lvalue(field(&node.fields, field_name))
                 .ok()
                 .flatten()
             {
-                self.write(source_key(key.instance, target), Value::Vector(point))?;
+                self.write(
+                    source_key(key.instance, target),
+                    Value::Bool(point.is_some()),
+                )?;
             }
-        }
-        if let Some(target) = script_expr::lvalue(field(&node.fields, "m_C3240FFC"))
-            .ok()
-            .flatten()
-        {
-            self.write(
-                source_key(key.instance, target),
-                Value::Bool(point.is_some()),
-            )?;
         }
         if point.is_some() {
             self.post(key.instance, Event::CheckTransitions(key.raw))?;
         }
+        Ok(Some(point.is_some()))
+    }
+
+    pub(in crate::script_init) fn confirm_placement_selector(
+        &mut self,
+        key: StateKey,
+        node: &Node,
+        depth: usize,
+    ) -> Result<(), InitFault> {
+        let site = self.site(key.instance, node);
+        let Some(valid) = self.sample_placement_selector(key, node, site)? else {
+            return Ok(());
+        };
+        if let Some(StateKind::PlacementSelector { confirmed, .. }) =
+            self.state_mut(key).map(|state| &mut state.kind)
+        {
+            *confirmed = valid;
+        }
+        self.follow(
+            key.instance,
+            node,
+            if valid { "m_F6955E81" } else { "m_425337C6" },
+            Some(key),
+            depth,
+        )?;
+        if valid {
+            self.confirm_placement_probe(key, node, site)?;
+        }
+        Ok(())
+    }
+
+    /// In 104319 a confirmed placement is reported by the shared placement probe
+    /// (`0x1DD3`, graph `0x185D` node 52), which sends `0x0BFE` to its creator with
+    /// the placement point (`0x4E7`) and facing (`0x6F`). The probe entity is not
+    /// created here, so deliver its confirmation to graphs that listen for it.
+    fn confirm_placement_probe(
+        &mut self,
+        key: StateKey,
+        node: &Node,
+        site: Site,
+    ) -> Result<(), InitFault> {
+        const PLACEMENT_CONFIRMED: u64 = 0x0240_0000_0000_0bfe;
+        const POINT: u32 = 0x04e7;
+        const FACING: u32 = 0x006f;
+        let listens = self.graph(key.instance).nodes.iter().any(|entry| {
+            entry.class == "STUStatescriptEntryGameMessage"
+                && entry.game_message_id() == Some(PLACEMENT_CONFIRMED)
+        });
+        if !listens {
+            return Ok(());
+        }
+        let Some(Value::Vector(point)) = script_expr::lvalue(field(&node.fields, "m_30710B76"))
+            .ok()
+            .flatten()
+            .map(|target| self.machine.value(source_key(key.instance, target), None))
+        else {
+            return Ok(());
+        };
+        let origin = self.world.position(site.entity).unwrap_or(point);
+        let (dx, dz) = (point[0] - origin[0], point[2] - origin[2]);
+        let length = dx.hypot(dz);
+        let facing = if length > 1e-6 {
+            [dx / length, 0.0, dz / length]
+        } else {
+            self.world
+                .forward(site.entity)
+                .map(|f| {
+                    let l = f[0].hypot(f[2]);
+                    if l > 1e-6 {
+                        [f[0] / l, 0.0, f[2] / l]
+                    } else {
+                        [0.0, 0.0, 1.0]
+                    }
+                })
+                .unwrap_or([0.0, 0.0, 1.0])
+        };
+        let mut parameters = crate::script_wire::Variables::new();
+        parameters.insert(POINT, Value::Vector(point));
+        parameters.insert(FACING, Value::Vector(facing));
+        self.machine.queue_local_game_message(
+            self.graphs,
+            PLACEMENT_CONFIRMED,
+            parameters,
+            Default::default(),
+        )?;
         Ok(())
     }
 
@@ -637,7 +841,8 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         let site = self.site(key.instance, node);
         let generic_player = self.world.admits_generic_player_runtime(site);
         let speed_config = field(&node.fields, "m_speed");
-        if speed_config.is_null()
+        let duration_config = field(&node.fields, "m_5BEFF040");
+        if (speed_config.is_null() && duration_config.is_null())
             || (!generic_player && field(&node.fields, "m_B060F688").as_u64() != Some(0))
         {
             return Ok(());
@@ -651,20 +856,33 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         key: StateKey,
         node: &Node,
     ) -> Result<(), InitFault> {
-        // An unavailable operand must not keep driving the previous request.
+        // native 104319 registration 158D49B binds 5BEFF040 to +150;
+        // D3404F derives target speed as distance / duration.
+        let duration_config = field(&node.fields, "m_5BEFF040");
+        let duration = if duration_config.is_null() {
+            None
+        } else {
+            self.evaluate(key.instance, node, duration_config, None)
+                .and_then(pool_number)
+                .filter(|seconds| seconds.is_finite() && *seconds > 1e-6)
+        };
+        let tracking = self
+            .evaluate(key.instance, node, field(&node.fields, "m_84D349FB"), None)
+            .is_some_and(|value| script_expr::truthy(&value));
+        if duration.is_some()
+            && !tracking
+            && self
+                .state(key)
+                .is_some_and(|state| state.move_request().is_some())
+        {
+            // D31180 latches the initial controller when 84D349FB is false.
+            return Ok(());
+        }
+        // an unavailable operand must not keep driving the previous request.
         if let Some(state) = self.state_mut(key) {
             state.kind = StateKind::MoveTo { movement: None };
         }
         let speed_config = field(&node.fields, "m_speed");
-        let constraint = field(&node.fields, "m_5BEFF040");
-        if !constraint.is_null()
-            && !matches!(
-                self.evaluate(key.instance, node, constraint, None),
-                None | Some(Value::Null | Value::Integer(0) | Value::Float(0.0))
-            )
-        {
-            return Ok(());
-        }
         let bone_config = field(&node.fields, "m_destinationBone");
         let bone = if bone_config.is_null() {
             0
@@ -704,7 +922,7 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         } else {
             return Ok(());
         };
-        let destination = match entity {
+        let mut destination = match entity {
             Some(actor) => {
                 let Some(point) = self.world.body_bone_point(actor, bone, point) else {
                     return Ok(());
@@ -714,34 +932,38 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             None if bone == 0 => point,
             None => return Ok(()),
         };
-        let speed = match self.evaluate(key.instance, node, speed_config, None) {
-            Some(Value::Integer(n)) => n as f64,
-            Some(Value::Float(f)) => f,
-            _ => return Ok(()),
+        if entity.is_none() && bone == 0 {
+            super::kinematics_status::apply_move_to_surface_offset(
+                self,
+                key,
+                node,
+                &mut destination,
+            );
+        }
+        let speed = if let Some(seconds) = duration {
+            let site = self.site(key.instance, node);
+            let Some(position) = self.world.position(site.entity) else {
+                return Ok(());
+            };
+            if entity.is_none() && bone == 0 {
+                super::kinematics_status::adjust_timed_move_destination(position, &mut destination);
+            }
+            let distance = destination
+                .into_iter()
+                .zip(position)
+                .map(|(target, current)| (target - current).powi(2))
+                .sum::<f64>()
+                .sqrt();
+            f64::from((distance as f32) / (seconds as f32))
+        } else {
+            match self.evaluate(key.instance, node, speed_config, None) {
+                Some(Value::Integer(n)) => n as f64,
+                Some(Value::Float(f)) => f,
+                _ => return Ok(()),
+            }
         };
         self.set_move_request(key, destination, speed);
         Ok(())
-    }
-
-    pub(in crate::script_init) fn set_move_request(
-        &mut self,
-        key: StateKey,
-        destination: [f64; 3],
-        speed: f64,
-    ) {
-        let max_axis = MAX_MOVEMENT_AXIS;
-        if speed > 0.0
-            && speed <= max_axis
-            && destination
-                .iter()
-                .all(|&axis| (-max_axis..=max_axis).contains(&axis))
-        {
-            if let Some(state) = self.state_mut(key) {
-                state.kind = StateKind::MoveTo {
-                    movement: Some((destination, speed)),
-                };
-            }
-        }
     }
 
     #[inline(never)]
@@ -757,22 +979,26 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
             self.evaluate(id, node, field(&node.fields, "m_entityDefinition"), caller)
         {
             if definition >> 48 == 0x0400 && definition & 0x0000_ffff_ffff_ffff != 0 {
-                let attach =
-                    match self.evaluate(id, node, field(&node.fields, "m_AA26E7DD"), caller) {
-                        Some(Value::Entity(entity)) if script_expr::valid_entity(entity) => {
-                            Some(entity)
-                        }
-                        _ => None,
-                    };
-                let position =
-                    match self.evaluate(id, node, field(&node.fields, "m_position"), caller) {
-                        Some(Value::Vector(pos)) if pos.iter().all(|c| c.is_finite()) => Some(pos),
-                        Some(Value::Entity(entity)) if script_expr::valid_entity(entity) => {
-                            self.world.position(entity)
-                        }
-                        _ => None,
-                    };
-                let bone_attached = !field(&node.fields, "m_888BCD8B").is_null();
+                let Some(pet_owner) = self.authored_pet_owner(id, node)? else {
+                    return Ok(());
+                };
+                let parent = if configured(node, "m_822A9EA3") {
+                    field(&node.fields, "m_822A9EA3")
+                } else if !field(&node.fields, "m_888BCD8B").is_null() {
+                    field(&node.fields, "m_AA26E7DD")
+                } else {
+                    &Json::Null
+                };
+                let attach = match self.evaluate(id, node, parent, caller) {
+                    Some(Value::Entity(entity)) if script_expr::valid_entity(entity) => {
+                        Some(entity)
+                    }
+                    _ => None,
+                };
+                let (position, direction, up) = self.pet_transform(id, node, caller);
+                let bone = self.pet_bone(id, node, caller);
+                let bone_attached =
+                    attach.is_some() && !field(&node.fields, "m_888BCD8B").is_null();
                 let possessable = matches!(
                     self.evaluate(id, node, field(&node.fields, "m_E5312022"), caller),
                     Some(Value::Bool(true)) | Some(Value::Integer(1))
@@ -780,9 +1006,13 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                 if let Some(pet_id) = self.world.spawn_pet(
                     site,
                     crate::script_init::PetSpawn {
+                        pet_owner,
                         definition,
                         attach,
                         position,
+                        direction,
+                        up,
+                        bone,
                         bone_attached,
                         possessable,
                     },
@@ -808,12 +1038,47 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
     ) -> Result<(), InitFault> {
         let id = key.instance;
         let site = self.site(id, node);
+        let entity_sample = self.world.entity_array_sample(site, self.machine.now_ms);
+        if entity_sample == Some(false) {
+            return Ok(());
+        }
         let Ok(Some(output)) = script_expr::lvalue(field(&node.fields, "m_F2805C84")) else {
             return Ok(());
         };
-        let source = self
-            .evaluate(id, node, field(&node.fields, "m_814F8EC3"), Some(key))
-            .unwrap_or(Value::Null);
+        let input = field(&node.fields, "m_814F8EC3");
+        let placement_collection = self.world.samples_room_publications()
+            && script_expr::native_fields(
+                input,
+                &["m_filter", "m_9C7BD8B8", "m_B486603E", "m_8B2A4DF3"],
+            )
+            && field(input, "$").as_str() == Some("STU_EB216A0B")
+            && ["m_filter", "m_B486603E", "m_8B2A4DF3"]
+                .iter()
+                .all(|name| field(input, name).is_null());
+        let source = if placement_collection {
+            let operand = field(input, "m_9C7BD8B8");
+            let mut entities = Vec::new();
+            if let Some(Value::Array(tags)) = self.evaluate(id, node, operand, Some(key)) {
+                let mut seen = std::collections::BTreeSet::new();
+                for tag in tags {
+                    if let Value::Asset(tag) = tag {
+                        if let Some(targets) = self.world.tagged_placements(site, tag) {
+                            entities.extend(
+                                targets
+                                    .iter()
+                                    .copied()
+                                    .filter(|entity| seen.insert(*entity))
+                                    .map(Value::Entity),
+                            );
+                        }
+                    }
+                }
+            }
+            Value::Array(entities)
+        } else {
+            self.evaluate(id, node, input, Some(key))
+                .unwrap_or(Value::Null)
+        };
         let items = match source {
             Value::Array(items) => items,
             Value::Null => Vec::new(),
@@ -829,20 +1094,66 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         };
         let team_mode = filter.get("m_66747E7D").and_then(Json::as_u64).unwrap_or(0);
         let hostile_flag = filter.get("m_89831602").and_then(Json::as_u64).unwrap_or(0);
+        let required = field(filter, "m_9C7BD8B8");
+        let placement_filter = self.world.samples_room_publications() && !required.is_null();
+        let tag = if placement_filter {
+            match self.evaluate(id, node, required, Some(key)) {
+                Some(Value::Asset(tag)) if tag >> 48 == 0x0d60 => Some(tag),
+                _ => None,
+            }
+        } else {
+            None
+        };
         let own_team = self.world.entity_team(site, site.entity);
+        let masks = script_expr::entity_masks(filter);
+        let condition = field(filter, "m_condition");
         let mut filtered = Vec::with_capacity(items.len());
         for item in items {
             let keep = match item {
                 Value::Entity(entity) if script_expr::valid_entity(entity) => {
-                    if !self.world.entity_alive(site, entity) {
+                    if placement_collection {
+                        true
+                    } else if placement_filter {
+                        tag.is_some_and(|tag| {
+                            self.world.has_target_tag(site, entity, tag) == Some(true)
+                        })
+                    } else if entity_sample == Some(true) {
+                        self.spend("entity array candidate")?;
+                        let matches_masks = self
+                            .world
+                            .entity_filter_flags(site, entity)
+                            .is_some_and(|flags| {
+                                masks.is_some_and(|masks| {
+                                    script_expr::matches_entity_masks(masks, flags)
+                                })
+                            });
+                        matches_masks
+                            && (condition.is_null() || {
+                                let previous = self.parameters.replace(Arc::new(Variables::from(
+                                    [(8, Value::Entity(entity))],
+                                )));
+                                let result = self.evaluate(id, node, condition, Some(key));
+                                self.parameters = previous;
+                                result.is_some_and(|value| truthy(&value))
+                            })
+                    } else if !self.world.entity_alive(site, entity) {
                         false
                     } else {
                         let target_team = self.world.entity_team(site, entity);
-                        match (team_mode, hostile_flag) {
+                        let team_ok = match (team_mode, hostile_flag) {
                             (1, 0) => own_team.is_some() && target_team == own_team,
                             (2, _) | (_, 1) => own_team.is_none() || target_team != own_team,
                             _ => true,
-                        }
+                        };
+                        team_ok
+                            && (condition.is_null() || {
+                                let previous = self.parameters.replace(Arc::new(Variables::from(
+                                    [(8, Value::Entity(entity))],
+                                )));
+                                let result = self.evaluate(id, node, condition, Some(key));
+                                self.parameters = previous;
+                                result.is_some_and(|value| truthy(&value))
+                            })
                     }
                 }
                 Value::Entity(_) | Value::Null => false,
@@ -870,26 +1181,14 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
         let site = self.site(id, node);
         let stat = asset_guid(field(&node.fields, "m_60703B1E")).unwrap_or(0);
         let multiplicative = field(&node.fields, "m_41B10FF2").as_u64() == Some(1);
-        let mut value = self
+        let value = self
             .evaluate(id, node, field(&node.fields, "m_50530EAB"), None)
             .and_then(pool_number)
             .filter(|v| v.is_finite())
             .unwrap_or(if multiplicative { 1.0 } else { 0.0 });
-        if multiplicative
-            && value == 0.0
-            && field(&node.fields, "m_50530EAB")
-                .get("$")
-                .and_then(Json::as_str)
-                == Some("STUConfigVarExpression")
-        {
-            // Custom-game damage/healing multipliers evaluate `var * ruleset[...]`.
-            // Unset ruleset scalars default to 1.0 rather than zeroing all combat
-            // damage and healing.
-            value = 1.0;
-        }
-        let cc_immune = self
-            .evaluate(id, node, field(&node.fields, "m_941C56C2"), None)
-            .is_some_and(|v| truthy(&v));
+        // `m_941C56C2` marks 50%-capped DR filters (Nano Boost, Take a Breather, Ironclad,
+        // Fortify), not CC immunity. True CC immunity comes from `STU_C5D842D8`.
+        let cc_immune = false;
         if self.world.set_combat_mod(
             site,
             Some(crate::script_init::CombatModEntry {
@@ -897,42 +1196,13 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
                 multiplicative,
                 value,
                 cc_immune,
+                critical_profile: None,
             }),
         ) {
             if let Some(state) = self.state_mut(key) {
                 state.kind = StateKind::CombatModFilter { registered: true };
             }
         }
-        Ok(())
-    }
-
-    #[inline(never)]
-    pub(in crate::script_init) fn begin_deflect(
-        &mut self,
-        key: StateKey,
-        node: &Node,
-    ) -> Result<(), InitFault> {
-        let id = key.instance;
-        let site = self.site(id, node);
-        let reflect = field(&node.fields, "m_82DA44E0").as_u64() == Some(1);
-        let half_angle_deg = self
-            .evaluate(id, node, field(&node.fields, "m_025D0C39"), None)
-            .and_then(pool_number)
-            .filter(|a| a.is_finite() && *a > 0.0 && *a <= 180.0)
-            .unwrap_or(90.0);
-        if let Some(state) = self.state_mut(key) {
-            state.kind = StateKind::DeflectProjectiles {
-                reflect,
-                half_angle_deg,
-            };
-        }
-        let _ = self.world.set_deflect_state(
-            site,
-            Some(crate::script_init::DeflectState {
-                reflect,
-                half_angle_deg,
-            }),
-        );
         Ok(())
     }
 
@@ -992,95 +1262,6 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
     }
 
     #[inline(never)]
-    pub(in crate::script_init) fn refresh_target_aura(
-        &mut self,
-        key: StateKey,
-        node: &Node,
-        elapsed_ms: u64,
-    ) -> Result<(), InitFault> {
-        let id = key.instance;
-        let site = self.site(id, node);
-        let effect =
-            asset_guid(field(field(&node.fields, "m_A76A8CF6"), "m_A76A8CF6")).unwrap_or(0);
-        if let Some(state) = self.state_mut(key) {
-            state.kind = StateKind::TargetAura { effect };
-        }
-        let target_field = field(&node.fields, "m_targets");
-        let target_val = if target_field.is_null() {
-            Value::Entity(site.entity)
-        } else {
-            self.evaluate(id, node, target_field, None)
-                .unwrap_or(Value::Null)
-        };
-        let mut targets = Vec::new();
-        match target_val {
-            Value::Entity(e) if script_expr::valid_entity(e) => targets.push(e),
-            Value::Array(items) => {
-                for item in items {
-                    if let Value::Entity(e) = item {
-                        if script_expr::valid_entity(e) {
-                            targets.push(e);
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
-        let param = array_field(&node.fields, "m_params")
-            .first()
-            .and_then(|row| self.evaluate(id, node, field(row, "m_value"), None))
-            .and_then(pool_number)
-            .filter(|v| v.is_finite());
-        let _ = self
-            .world
-            .set_target_aura(site, &targets, effect, param, elapsed_ms);
-        Ok(())
-    }
-
-    #[inline(never)]
-    pub(in crate::script_init) fn begin_target_subscript(
-        &mut self,
-        key: StateKey,
-        node: &Node,
-    ) -> Result<(), InitFault> {
-        let id = key.instance;
-        let graph_guid =
-            asset_guid(field(field(&node.fields, "m_script"), "m_graph")).or_else(|| {
-                asset_guid(field(
-                    field(field(&node.fields, "m_69F4B52C"), "m_6525E98B"),
-                    "m_graph",
-                ))
-            });
-        let Some(guid) = graph_guid else {
-            return Ok(());
-        };
-        let graph = u32::from(guid as u16);
-        if self.graphs.graph(graph).is_none() {
-            return Ok(());
-        }
-        let scope = self.instance_scope(id);
-        let Ok(child) = self.machine.next_instance_id(scope.is_isolated()) else {
-            return Ok(());
-        };
-        if self
-            .create(
-                child,
-                graph,
-                Some((id, key.raw)),
-                Variables::new(),
-                crate::script_init::Startup::Ordinary,
-                scope,
-            )
-            .is_ok()
-        {
-            if let Some(state) = self.state_mut(key) {
-                state.kind = StateKind::TargetSubScript { child: Some(child) };
-            }
-        }
-        Ok(())
-    }
-
-    #[inline(never)]
     pub(in crate::script_init) fn tick_constant_accel(
         &mut self,
         key: StateKey,
@@ -1119,7 +1300,7 @@ impl<'graph, 'world, 'machine> Vm<'graph, 'world, 'machine> {
     }
 
     #[inline(never)]
-    pub(in crate::script_init) fn tick_wall_climb(
+    pub(in crate::script_init) fn tick_wall_ride_legacy(
         &mut self,
         key: StateKey,
         node: &Node,

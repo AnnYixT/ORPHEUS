@@ -162,6 +162,10 @@ pub(super) struct RoomSpatialStateResource {
     pub(super) movement_contacts: Option<MovementContacts>,
     #[cfg(any(test, feature = "inspector", feature = "test-support"))]
     pub(super) debug_rays: Arc<crate::game_debug::DebugRayHistory>,
+    #[cfg(any(test, feature = "inspector", feature = "test-support"))]
+    pub(super) debug_explosions: Arc<crate::game_debug::DebugExplosionHistory>,
+    #[cfg(any(test, feature = "inspector", feature = "test-support"))]
+    pub(super) debug_defense_events: Arc<crate::game_debug::DebugDefenseEventHistory>,
 }
 
 /// Per-tick event and replication outboxes drained by the room worker.
@@ -189,6 +193,8 @@ pub(crate) struct RoomEventsOutboxResource {
 pub(super) struct RoomServicesResource {
     pub(super) health_events: RoomHealthEvents,
     pub(super) projectile_reports: RoomProjectileReports,
+    pub(super) projectile_fields: Vec<super::projectile_fields::ActiveField>,
+    pub(super) next_continuation_projectile: u64,
     pub(super) scoreboard: MatchScoreboard,
     pub(super) replay: HighlightRecorder,
     pub(super) voice_chat: VoiceChatRouter,
@@ -208,4 +214,6 @@ pub(super) struct RoomServicesResource {
     #[cfg(feature = "lua-mods")]
     pub(super) mod_state: crate::game_combat::mod_bridge::RoomModState,
     pub(super) practice_target_bot: Option<PracticeTargetBotState>,
+    #[cfg(test)]
+    pub(super) combat_impulse_trace: Vec<(u32, u32, crate::static_ray::Vec3)>,
 }

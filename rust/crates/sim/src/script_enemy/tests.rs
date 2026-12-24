@@ -553,6 +553,8 @@ fn shared_flashbang_velocity_action_contract() {
                     (active_frame, VelocityChange::HorizontalCap(high)),
                 );
             assert!(!world.cap_horizontal_velocity(site, source_frame, high));
+            assert!(!world.edit_velocity(site, source_frame, Value::Float(high), true));
+            assert!(!world.apply_velocity_impulse(site, source_frame, 12.0, [1.0, 2.0, 3.0]));
             assert_eq!(
                 world
                     .world

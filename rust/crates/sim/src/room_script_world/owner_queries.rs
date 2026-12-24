@@ -129,7 +129,13 @@ impl RoomScriptWorld<'_> {
         applied
     }
 
-    pub(super) fn owner_queue_blink(&mut self, site: Site, frame: u32, distance: f64) -> bool {
+    pub(super) fn owner_queue_blink(
+        &mut self,
+        site: Site,
+        frame: u32,
+        distance: f64,
+        duration_secs: f64,
+    ) -> bool {
         if !self.is_owner_site(site)
             || self
                 .vitals_comp()
@@ -145,7 +151,8 @@ impl RoomScriptWorld<'_> {
         let yaw = f64::from(yaw_raw) * std::f64::consts::TAU / 65_536.0;
         let (sin, cos) = yaw.sin_cos();
         let forward = [sin, 0.0, cos];
-        let right = [cos, 0.0, -sin];
+        // Match physics/src/mover_kinematics.rs:184-185 right-strafe sign.
+        let right = [-cos, 0.0, sin];
         let [t_right, t_forward] = throttles.map(f64::from);
         let dir = if t_right != 0.0 || t_forward != 0.0 {
             let raw = [
@@ -163,11 +170,19 @@ impl RoomScriptWorld<'_> {
             forward
         };
         let delta = [dir[0] * distance, 0.0, dir[2] * distance];
+        let _ = duration_secs;
         let Some(displacement) = SweptDisplacement::new(delta) else {
             return false;
         };
-        self.owner_queue_scripted_motion(site, frame, ScriptedMotion::Sweep(displacement))
-            == Some(true)
+        let queued =
+            self.owner_queue_scripted_motion(site, frame, ScriptedMotion::Sweep(displacement))
+                == Some(true);
+        if queued {
+            if let Some(pose) = self.pose_mut() {
+                pose.blink_sweep = None;
+            }
+        }
+        queued
     }
 
     pub(super) fn owner_queue_scripted_motion(
@@ -261,10 +276,11 @@ impl RoomScriptWorld<'_> {
                     .tags_mods()
                     .is_some_and(|t| t.pet_positions.contains_key(&entity))
                 || self.spatial_frame().is_some_and(|frame| {
-                    frame
-                        .candidates()
-                        .iter()
-                        .any(|candidate| candidate.entity == entity)
+                    frame.has_script_target(entity)
+                        || frame
+                            .candidates()
+                            .iter()
+                            .any(|candidate| candidate.entity == entity)
                 }))
         {
             return Some(true);
@@ -426,9 +442,14 @@ impl RoomScriptWorld<'_> {
         if !self.is_owner_site(site) {
             return None;
         }
-        let pose = &self.pose()?.movement;
+        let pose_comp = self.pose()?;
+        let pose = &pose_comp.movement;
         Some(MovementSample {
-            flags: sample_movement_flags(pose)?,
+            flags: sample_movement_flags(pose)?
+                | (u16::from(
+                    !pose_comp.wall_contacts.is_empty()
+                        || (pose.flags & crate::mover_posture::TOUCHING) != 0,
+                ) << 8),
             air_ticks: pose.air_ticks,
             pose_frame: pose.frame,
         })
@@ -574,6 +595,7 @@ impl RoomScriptWorld<'_> {
         end_offset: Option<[f64; 3]>,
         local_space: bool,
         radius: f64,
+        sight_origin: Option<[f64; 3]>,
         visible: bool,
         filter: &Json,
     ) -> Option<Vec<TrackedTarget>> {
@@ -620,6 +642,8 @@ impl RoomScriptWorld<'_> {
         let own_team = crate::match_scene::team_from_spawn_filter(sub.body_filter);
         let team_mode = filter.get("m_66747E7D").and_then(Json::as_u64).unwrap_or(0);
         let hostile_flag = filter.get("m_89831602").and_then(Json::as_u64).unwrap_or(0);
+        let has_tag_filter = !filter.get("m_8B2A4DF3").is_none_or(Json::is_null);
+        let excludes_self = filter.get("m_27CF71D5").and_then(Json::as_u64) == Some(1);
         let relation = match (team_mode, hostile_flag) {
             (1, 0) => 1u64,
             (2, _) | (_, 1) => 2u64,
@@ -635,12 +659,15 @@ impl RoomScriptWorld<'_> {
                     candidate.entity != sub.entity
                         && (own_team.is_none() || candidate.team != own_team)
                 }
-                _ => candidate.entity != sub.entity,
+                _ if has_tag_filter => own_team.is_some() && candidate.team == own_team,
+                _ => !excludes_self || candidate.entity != sub.entity,
             })
         {
             let target = frame.actor_target_pose(candidate.entity, candidate.position);
             let distance = target.surface_distance(start, end);
-            if distance <= radius && (!visible || frame.aim_point_visible(start, target)) {
+            if distance <= radius
+                && (!visible || frame.aim_point_visible(sight_origin.unwrap_or(start), target))
+            {
                 matches.push((distance, candidate.entity));
             }
         }
@@ -1043,6 +1070,22 @@ impl RoomScriptWorld<'_> {
             return false;
         }
         if delta > 0.0 {
+            if let Some(source) = instigator.filter(|source| {
+                // Entity kind zero addresses authored placements. Actor IDs use
+                // the same high bit with a different wire kind.
+                const ENTITY_KIND_MASK: u32 = 0xe000_0000;
+                source & ENTITY_KIND_MASK == crate::room_primitives::MAP_ENTITY_BIT
+                    && *source != crate::room_primitives::MAP_ENTITY_BIT
+            }) {
+                let frame = self.env().spatial_frame.clone();
+                return frame.as_deref().is_some_and(|frame| {
+                    self.requests_mut().is_some_and(|outbox| {
+                        outbox
+                            .script_requests
+                            .queue_health_from(frame, target, delta, Some(source))
+                    })
+                });
+            }
             return self.ecs_queue_health_change(site, target, delta);
         }
         false
@@ -1057,7 +1100,9 @@ impl RoomScriptWorld<'_> {
             return source.target.script_state.read(id);
         }
         let sub = self.subject_comp()?;
-        if entity == sub.controller && self.spatial_frame().is_some() {
+        // The current controller is bound before the owner's first spatial
+        // sample. This host has no separate controller variable store yet.
+        if entity == sub.controller && entity != sub.entity && valid_entity(entity) {
             return Some(Value::Null);
         }
         if entity != GAME_MODE_ENTITY {
@@ -1082,7 +1127,7 @@ impl RoomScriptWorld<'_> {
                 .spatial_frame()
                 .is_some_and(|frame| frame.actor_pose(entity).is_some())
             {
-                if matches!(id, 478 | 8193) {
+                if id == 8193 {
                     return Some(Value::Float(250.0));
                 }
                 return Some(Value::Null);

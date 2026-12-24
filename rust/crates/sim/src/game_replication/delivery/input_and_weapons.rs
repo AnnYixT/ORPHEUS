@@ -1,48 +1,29 @@
 use super::*;
 
 impl WorldDelivery {
-    pub fn present_bot_controllers(&mut self, scene: &PreparedScene) -> io::Result<()> {
-        if !self.world_started() {
-            return Ok(());
-        }
-        for bot in scene.simulation().seated_bots() {
-            let Some(&state) = self.bot_controllers.get(&bot.controller) else {
-                self.bot_controllers
-                    .insert(bot.controller, BotControllerState::default());
-                self.push(Record {
-                    update: bot_controller_create(bot.controller, bot.slot, bot.team)?,
-                    delivery: Delivery::BotControllerCreate,
-                });
-                continue;
-            };
-            if state.created
-                && self.created.contains(&bot.body)
-                && self.tracks_current_bot(bot.body)
-                && state.possessed != Some(bot.body)
-            {
-                if let Some(entry) = self.bot_controllers.get_mut(&bot.controller) {
-                    entry.possessed = Some(bot.body);
-                }
-                self.push(Record {
-                    update: bot_controller_possession(bot.controller, bot.body, bot.hero),
-                    delivery: Delivery::BotPossession { body: bot.body },
-                });
-            }
-        }
-        Ok(())
-    }
-
     pub(in crate::game_replication) fn present_scene_script(
         &mut self,
         projection: crate::script_snapshot_wire::SceneProjection<'_>,
     ) -> io::Result<()> {
-        self.present_scene_script_with_dead(projection, false)
+        self.present_scene_script_with_dead(projection, false, None)
     }
 
     pub(in crate::game_replication) fn present_scene_script_with_dead(
         &mut self,
         projection: crate::script_snapshot_wire::SceneProjection<'_>,
         bot_dead: bool,
+        selected: Option<&[u16]>,
+    ) -> io::Result<()> {
+        self.present_scene_script_filtered(projection, bot_dead, selected, None, false)
+    }
+
+    pub(in crate::game_replication) fn present_scene_script_filtered(
+        &mut self,
+        projection: crate::script_snapshot_wire::SceneProjection<'_>,
+        bot_dead: bool,
+        selected: Option<&[u16]>,
+        hidden: Option<&[u16]>,
+        nameplate_visible: bool,
     ) -> io::Result<()> {
         let entity = projection.snapshot.entity;
         if self.gate != Some(entity)
@@ -64,6 +45,21 @@ impl WorldDelivery {
                 .values()
                 .any(|state| state.possessed_acked == Some(entity));
         let can_introduce = self.mode_ready() && !bot_dead && controller_ready;
+        // Snapshot for this viewer's acknowledged deployed-actor identities
+        // before the per-entity stream borrow: references to the room's
+        // actor wires are viewer-local, exactly as in the owner projection.
+        let remap = self.mine_identity_remap();
+        let clean_identities: BTreeSet<(u32, u32)> = remap.iter().copied().collect();
+        let resolve = move |wire: u32| -> u32 {
+            if crate::game_combat::mine_room::is_deployed_identity(wire) {
+                remap
+                    .iter()
+                    .find(|(server, _)| *server == wire)
+                    .map_or(0, |(_, viewer)| *viewer)
+            } else {
+                wire
+            }
+        };
         let stream = self
             .scene_views
             .entry(entity)
@@ -93,34 +89,66 @@ impl WorldDelivery {
         let encoder = projection.encoder;
         let revision = projection.snapshot.revision;
         let can_cache_clean = !projection.snapshot.has_time_sensitive_projection()
+            && hidden.is_none_or(|h| h.is_empty())
+            && !nameplate_visible
             && (!bot || !self.observed_projectiles.has_active_volleys_for(entity));
-        if can_cache_clean && stream.observer_matches_clean(revision, bot_dead, can_introduce) {
+        if can_cache_clean
+            && stream.observer_matches_clean(revision, bot_dead, can_introduce)
+            && self.observer_clean_identities.get(&entity) == Some(&clean_identities)
+        {
             return Ok(());
         }
         let chunk = if let Some((_, base)) = stream.base() {
-            let mut snapshot = encoder
-                .project_next(projection.snapshot, base)
-                .map_err(invalid)?;
+            let mut snapshot = match selected {
+                Some(ids) => encoder.scene_instances(projection.snapshot, ids, Some(base)),
+                None => encoder.project_next(projection.snapshot, base),
+            }
+            .map_err(invalid)?;
             if bot {
                 snapshot.stage_practice_nameplates((!bot_dead).then_some(base), can_introduce);
+                snapshot.set_practice_nameplate_visible(nameplate_visible);
+            }
+            if let Some(hidden_ids) = hidden {
+                snapshot.remove_instances(hidden_ids);
             }
             self.observed_projectiles.retain_volleys(&mut snapshot);
+            snapshot.map_entity_references(|id| self.projectile_references.resolve(id));
+            snapshot.resolve_entity_values(&resolve);
             let delta = encoder
                 .queue_delta(stream, &snapshot, DeltaKind::Observer { resend: true }, 16)
                 .map_err(invalid)?;
             if delta.is_none() && can_cache_clean {
                 stream.mark_observer_clean(revision, bot_dead, can_introduce);
+                self.observer_clean_identities
+                    .insert(entity, clean_identities.clone());
+            } else {
+                self.observer_clean_identities.remove(&entity);
             }
             delta
         } else {
-            let mut snapshot = encoder
-                .project(projection.snapshot, View::Observer)
-                .map_err(invalid)?;
+            let mut snapshot = match selected {
+                Some(ids) => encoder.scene_instances(projection.snapshot, ids, None),
+                None => encoder.project(projection.snapshot, View::Observer),
+            }
+            .map_err(invalid)?;
             if bot {
                 snapshot.stage_practice_nameplates(None, false);
+                snapshot.set_practice_nameplate_visible(nameplate_visible);
+            }
+            if let Some(hidden_ids) = hidden {
+                snapshot.remove_instances(hidden_ids);
             }
             self.observed_projectiles.retain_volleys(&mut snapshot);
-            Some(encoder.queue_full(stream, &snapshot).map_err(invalid)?)
+            snapshot.map_entity_references(|id| self.projectile_references.resolve(id));
+            snapshot.resolve_entity_values(&resolve);
+            self.observer_clean_identities.remove(&entity);
+            let is_late_join = self.initial_baseline_entities.remove(&entity);
+            let full = if is_late_join {
+                encoder.queue_full(stream, &snapshot)
+            } else {
+                encoder.queue_full_replaying_callouts(stream, &snapshot)
+            };
+            Some(full.map_err(invalid)?)
         };
         if let Some(chunk) = chunk {
             ensure_script_chunk_fits(
@@ -129,6 +157,20 @@ impl WorldDelivery {
             )?;
             if bot && bot_dead {
                 self.retiring_nameplate_chunks.insert((entity, chunk.last));
+            }
+            #[cfg(feature = "inspector")]
+            if crate::owner_trace::playtest_enabled() {
+                let graphs: Vec<_> = projection
+                    .snapshot
+                    .instances
+                    .values()
+                    .take(32)
+                    .map(|v| v.graph)
+                    .collect();
+                crate::owner_trace::playtest(format_args!(
+                    "scene-script event=queued owner={:08x} entity={entity:08x} last={} revision={revision} graphs={graphs:?} selected={selected:?}",
+                    self.owner, chunk.last
+                ));
             }
             self.push(Record {
                 update: chunk.update,
@@ -243,6 +285,40 @@ impl WorldDelivery {
             && self.controller.latest_data() != 0
             && self.created.contains(&self.owner)
             && !self.team_updates.contains_key(&self.owner)
+            && self.team_controller_refresh.is_none()
+    }
+
+    pub(in crate::game_replication) fn defer_hero_pick(
+        &mut self,
+        heroes: &crate::game_heroes::HeroCatalog,
+        received: Duration,
+        message: Message,
+    ) {
+        if !self.world_started() || self.viewer_team == crate::room_primitives::SPECTATOR_TEAM {
+            return;
+        }
+        let Some(request) =
+            ClientGameMessage::read(&message).filter(|msg| msg.entity == self.owner)
+        else {
+            return;
+        };
+        match request.hero_select(heroes) {
+            Some(HeroSelectRequest::Pick(Some(_))) => {
+                self.deferred_hero_pick = Some((received, message));
+            }
+            Some(HeroSelectRequest::ReopenAssembly) => self.deferred_hero_pick = None,
+            _ => {}
+        }
+    }
+
+    pub(in crate::game_replication) fn queue_deferred_hero_pick(&mut self, tick: u32) {
+        if let Some((received, message)) = self.deferred_hero_pick.take() {
+            self.input.push(InputWork::Message {
+                message,
+                tick,
+                received,
+            });
+        }
     }
 
     pub(in crate::game_replication) fn game_message(
@@ -254,14 +330,21 @@ impl WorldDelivery {
         quanta: u32,
         message: &Message,
     ) -> io::Result<()> {
-        if !self.can_handle_game_message() || viewer.team == crate::room_primitives::SPECTATOR_TEAM
-        {
+        if !self.can_handle_game_message() {
+            self.defer_hero_pick(scene.heroes(), now, message.clone());
+            return Ok(());
+        }
+        if viewer.team == crate::room_primitives::SPECTATOR_TEAM {
             return Ok(());
         }
         let Some(message) = ClientGameMessage::read(message) else {
             return Ok(());
         };
+        let is_target_console = scene.map().hero_target_console.is_some_and(|c| {
+            message.entity == (crate::room_primitives::MAP_ENTITY_BIT | c.placeable)
+        });
         if message.entity != self.owner
+            && !is_target_console
             && !self
                 .body
                 .is_some_and(|body| body.id.entity == message.entity)
@@ -301,11 +384,24 @@ impl WorldDelivery {
                 {
                     return Ok(());
                 }
+                self.assembly_selection_reset = false;
                 let assembling = scene.selected_phase() == Some(MatchPhase::Assemble);
                 if scene.holds_assembly_spawn(viewer.team) {
                     self.assembly_choice = Some(hero.guid);
                     self.assembly_confirmed = assembling;
                     return self.queue_controller(scene, tick, true, Some(hero.guid));
+                }
+                if !assembling
+                    && scene.hero_select_zoned()
+                    && self.body.is_some_and(|body| {
+                        scene
+                            .simulation()
+                            .player_body(body.id)
+                            .is_some_and(PlayerBodyState::alive)
+                            && !scene.player_in_spawn_room(body.id.entity)
+                    })
+                {
+                    return Ok(());
                 }
                 if assembling && scene.has_objective_presenter() {
                     self.assembly_choice = Some(hero.guid);
@@ -375,13 +471,19 @@ impl WorldDelivery {
                 let open = self.body.is_none()
                     || self.assembly_confirmed
                     || scene.holds_assembly_spawn(viewer.team)
-                    || if scene.map().map_guid == crate::game_content::PRACTICE_RANGE_MAP {
+                    || if scene.hero_select_zoned() {
                         in_spawn_room && wanted.unwrap_or(!self.select_open)
                     } else {
                         wanted.unwrap_or(!self.select_open)
                     };
-                let hero = self.assembly_choice.or(self.body.map(|body| body.hero));
-                self.queue_controller(scene, tick, open, hero)?;
+                if self.select_lock_wanted(scene)
+                    && !open
+                    && !self.select_open
+                    && self.controller_select_locked
+                {
+                    return Ok(());
+                }
+                self.queue_controller(scene, tick, open, self.assembly_controller_hero())?;
             }
             Some(HeroSelectAction::OpenTargetHero) if self.near_practice_console(scene) => {
                 self.practice_target_picker_open = true;
@@ -459,11 +561,40 @@ impl WorldDelivery {
             return;
         }
         if self.can_handle_game_message() {
+            self.queue_deferred_hero_pick(tick);
             self.input.push(InputWork::Message {
                 message,
                 tick,
                 received,
             });
+        }
+    }
+
+    pub fn queue_game_message_with_heroes(
+        &mut self,
+        heroes: &crate::game_heroes::HeroCatalog,
+        tick: u32,
+        received: Duration,
+        message: Message,
+    ) {
+        if let Some(report) = ClientGameMessage::read(&message).and_then(ClientWheelUse::read) {
+            if let Some(body) = self
+                .active_body_id()
+                .filter(|&id| id.entity == report.entity && self.owner_body_ready(id))
+            {
+                self.input.push(InputWork::WheelUse { body, report });
+            }
+            return;
+        }
+        if self.can_handle_game_message() {
+            self.queue_deferred_hero_pick(tick);
+            self.input.push(InputWork::Message {
+                message,
+                tick,
+                received,
+            });
+        } else {
+            self.defer_hero_pick(heroes, received, message);
         }
     }
 
@@ -616,10 +747,52 @@ impl WorldDelivery {
         if !self.can_handle_game_message() {
             return Ok(());
         }
-        let mut live = Vec::new();
-        for mine in simulation.live_mines() {
-            live.push(mine.entity);
-            if self.mine_seen.contains_key(&mine.entity) {
+        let mines = simulation.live_mines();
+        let gone: Vec<_> = self
+            .mine_seen
+            .values()
+            .copied()
+            .filter(|view| {
+                !mines
+                    .iter()
+                    .any(|mine| mine.entity == view.actor && mine.generation == view.generation)
+            })
+            .collect();
+        for view in gone {
+            self.mine_seen.remove(&view.actor);
+            self.scene_views.remove(&view.wire);
+            self.created.remove(&view.wire);
+            if view.create_sent {
+                self.mine_retiring.insert(view.wire, view);
+                self.push(Record {
+                    update: EntityUpdate {
+                        entity: view.wire,
+                        operation: Some(Operation::Destroy),
+                        ..EntityUpdate::default()
+                    },
+                    delivery: Delivery::MineActor {
+                        view,
+                        destroy: true,
+                    },
+                });
+            }
+        }
+        self.remove_stale();
+        let live: Vec<_> = mines.iter().map(|mine| mine.entity).collect();
+        for mine in mines {
+            if let Some(&view) = self.mine_seen.get(&mine.entity) {
+                let wire = view.wire;
+                // The create has been acknowledged when the viewer's created
+                // set names the wire it saw; the authored idle baseline then
+                // follows once on that wire's scene stream.
+                if self.created.contains(&wire) && !self.scene_views.contains_key(&wire) {
+                    if let Some(baseline) = simulation.mine_baseline(mine.entity) {
+                        if let Some((graphs, codecs)) = simulation.script_graphs_and_codecs() {
+                            let encoder = SnapshotEncoder::new(graphs, codecs);
+                            self.present_mine_baseline(view, &baseline, &encoder)?;
+                        }
+                    }
+                }
                 continue;
             }
             let entity = if let Some(&(token, wire)) = self.mine_owner_handoffs.get(&mine.entity) {
@@ -640,10 +813,30 @@ impl WorldDelivery {
             } else {
                 mine.entity
             };
+            if self.mine_retiring.contains_key(&entity)
+                || self.mine_seen.values().any(|view| view.wire == entity)
+            {
+                continue;
+            }
+            let view = MineView {
+                actor: mine.entity,
+                generation: mine.generation,
+                wire: entity,
+                create_sent: false,
+                records_in_flight: 0,
+            };
             let team = crate::match_scene::team_bit(mine.team)
                 .map_err(|error| invalid(error.to_string()))?;
             let mut create = Create::new(mine.definition, Vec::new());
-            create.skin = mine.skin;
+            let supports_skin = simulation.script_graphs().is_some_and(|g| {
+                g.entity_create_components(mine.definition)
+                    .has_skin_override
+            });
+            create.skin = if supports_skin {
+                mine.skin
+            } else {
+                SkinTheme::default()
+            };
             create.position = mine.position.map(|axis| axis as f32);
             let (yaw, body_pitch) = crate::game_combat::mine_room::surface_angles(mine.normal);
             create.movement = Some(Movement {
@@ -652,13 +845,17 @@ impl WorldDelivery {
                 body_pitch,
                 ..Movement::default()
             });
+            create.frame_lead = Some(0);
             self.push(Record {
                 update: EntityUpdate {
                     entity,
                     operation: Some(Operation::Create(Box::new(create))),
                     ..EntityUpdate::default()
                 },
-                delivery: Delivery::MineActor,
+                delivery: Delivery::MineActor {
+                    view,
+                    destroy: false,
+                },
             });
             self.push(Record {
                 update: EntityUpdate {
@@ -669,26 +866,12 @@ impl WorldDelivery {
                     }])),
                     ..EntityUpdate::default()
                 },
-                delivery: Delivery::MineActor,
-            });
-            self.mine_seen.insert(mine.entity, entity);
-        }
-        let gone = self
-            .mine_seen
-            .keys()
-            .copied()
-            .filter(|entity| !live.contains(entity))
-            .collect::<Vec<_>>();
-        for entity in gone {
-            let entity = self.mine_seen.remove(&entity).expect("seen mine");
-            self.push(Record {
-                update: EntityUpdate {
-                    entity,
-                    operation: Some(Operation::Destroy),
-                    ..EntityUpdate::default()
+                delivery: Delivery::MineActor {
+                    view,
+                    destroy: false,
                 },
-                delivery: Delivery::MineActor,
             });
+            self.mine_seen.insert(mine.entity, view);
         }
         self.mine_owner_handoffs
             .retain(|actor, _| live.contains(actor));
@@ -778,12 +961,19 @@ impl WorldDelivery {
             let entity = self.next_biotic_view;
             self.next_biotic_view += 1;
             let mut create = Create::new(BIOTIC_FIELD_ENTITY, Vec::new());
-            create.skin.guid = body.skin.guid;
+            let supports_skin = simulation.script_graphs().is_some_and(|g| {
+                g.entity_create_components(BIOTIC_FIELD_ENTITY)
+                    .has_skin_override
+            });
+            if supports_skin {
+                create.skin.guid = body.skin.guid;
+            }
             create.movement_parent = Some(parent);
             create.movement = Some(Movement {
                 flags: KEEP_MOVEMENT_ROTATION,
                 ..Movement::default()
             });
+            create.frame_lead = Some(0);
             self.biotic_views.insert(
                 entity,
                 BioticView {
@@ -838,9 +1028,18 @@ impl WorldDelivery {
                     token,
                     travelled,
                     impact,
+                    point,
+                    authoritative_explosion,
                 } => {
                     let travelled = (travelled / TICK_PERIOD.as_secs_f64()).ceil() as u32;
-                    projectiles.flight_ended(token, travelled, tick, impact);
+                    projectiles.flight_ended_at_with_explosion(
+                        token,
+                        travelled,
+                        tick,
+                        impact,
+                        point.map(|point| point.map(|axis| axis as f32)),
+                        authoritative_explosion,
+                    );
                 }
                 FlightOutcome::Failed(token) => projectiles.cancel(token, &mut deliveries),
                 FlightOutcome::Handoff(token, actor) => {
@@ -863,7 +1062,24 @@ impl WorldDelivery {
             return Ok(());
         }
         for delivery in deliveries {
-            let update = delivery.update().map_err(invalid)?;
+            let update = match delivery {
+                ProjectileDelivery::Confirm {
+                    entity, definition, ..
+                } => {
+                    let (has_26, has_72) = self
+                        .body_script
+                        .as_ref()
+                        .and_then(|s| s.projectile_components.get(&definition).copied())
+                        .unwrap_or((false, false));
+                    crate::projectile_wire::confirmation_with_team(
+                        entity,
+                        definition,
+                        has_26.then_some(self.viewer_team),
+                        has_72.then_some(id.entity),
+                    )
+                }
+                other => other.update().map_err(invalid)?,
+            };
             let delivery = match delivery {
                 ProjectileDelivery::Confirm { token, .. } => {
                     self.projectile_destroys.remove(&update.entity);
@@ -1002,6 +1218,17 @@ impl WorldDelivery {
                 command.buttons |= injected;
             }
         }
+        let command = match self.drive_temporary_control(scene, command, frame_us, budget) {
+            Ok(cmd) => cmd,
+            Err(error) => {
+                orpheus_core::log_warn!(
+                    "remote_control",
+                    "temporary control step failed for owner {:08X}: {error}",
+                    self.owner
+                );
+                command
+            }
+        };
         let needs_deadeye = scene.simulation().player_body(id).and_then(|state| {
             state
                 .runtime
@@ -1040,9 +1267,10 @@ impl WorldDelivery {
         let mut used = 0;
         let mut fault = None;
         let team = state.team;
-        let blockers = motion_frame.as_ref().map_or_else(Vec::new, |frame| {
-            self.owner_movement_blockers(frame, id.entity, team)
-        });
+        let (solid_walls, soft_actors) = motion_frame.as_ref().map_or_else(
+            || (Vec::new(), Vec::new()),
+            |frame| self.owner_separated_blockers(frame, id.entity, team),
+        );
         let world_started = self.world_started();
         let created = &self.created;
         let pending_respawn = &self.pending_respawn_presentation;
@@ -1097,12 +1325,13 @@ impl WorldDelivery {
         }
         let mut posed_buttons: Vec<u32> = Vec::new();
         let dt = f64::from(frame_us) * movement_scale / 1_000_000.0;
-        let stepped = mover.step_pending(
+        let stepped = mover.step_pending_separated(
             rays,
             &mut pending.poses,
             dt,
             budget - used,
-            || &blockers,
+            &solid_walls,
+            &soft_actors,
             |mover, command| {
                 if alive {
                     posed_buttons.push(command.buttons);
@@ -1116,7 +1345,7 @@ impl WorldDelivery {
                             dt,
                             can_contact,
                         );
-                        mover.apply_ally_separation(separation, &blockers, dt);
+                        mover.apply_ally_separation(separation, &solid_walls, dt);
                     }
                 }
                 if script.is_none()
@@ -1174,6 +1403,8 @@ impl WorldDelivery {
                         mover.track_modifiers(command.frame, &BTreeMap::new());
                         mover.clear_pending_script_motion();
                         fault = Some((command.frame, BodyStep::Posed, error));
+                    } else {
+                        stage_scripted_motion(runtime, mover);
                     }
                 }
             },

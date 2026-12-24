@@ -1,6 +1,9 @@
 //! A room-tick snapshot for player and NPC capsule movement.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use crate::{
     contact_cache::CapsulePose, game_bots::Bot, mover::VelocityChange,
@@ -22,6 +25,8 @@ pub(super) struct MovementContacts {
 
 pub(crate) struct MovementContactFrame {
     actors: BTreeMap<u32, (Option<u8>, CapsulePose)>,
+    solid_walls: BTreeMap<u32, CapsulePose>,
+    attached: BTreeSet<(u32, u32)>,
 }
 
 impl MovementContactFrame {
@@ -36,12 +41,42 @@ impl MovementContactFrame {
         team: u8,
         mut visible: impl FnMut(u32) -> bool,
     ) -> Vec<CapsulePose> {
-        self.actors
+        let (walls, actors) = self.separated_blockers_where(source, team, &mut visible);
+        actors.into_iter().chain(walls).collect()
+    }
+
+    pub(crate) fn separated_blockers_where(
+        &self,
+        source: u32,
+        team: u8,
+        mut visible: impl FnMut(u32) -> bool,
+    ) -> (Vec<CapsulePose>, Vec<CapsulePose>) {
+        let solid_walls = self
+            .solid_walls
+            .iter()
+            .filter_map(|(&entity, &pose)| {
+                (entity != source
+                    && !self
+                        .attached
+                        .contains(&(source.min(entity), source.max(entity)))
+                    && visible(entity))
+                .then_some(pose)
+            })
+            .collect();
+        let soft_actors = self
+            .actors
             .iter()
             .filter_map(|(&entity, &(other_team, pose))| {
-                (entity != source && other_team != Some(team) && visible(entity)).then_some(pose)
+                (entity != source
+                    && other_team != Some(team)
+                    && !self
+                        .attached
+                        .contains(&(source.min(entity), source.max(entity)))
+                    && visible(entity))
+                .then_some(pose)
             })
-            .collect()
+            .collect();
+        (solid_walls, soft_actors)
     }
 
     pub(crate) fn ally_separation(&self, source: u32, team: u8, pose: CapsulePose) -> [f64; 2] {
@@ -118,6 +153,87 @@ impl MovementContactFrame {
 }
 
 impl RoomSimulation {
+    pub(super) fn advance_attached_bodies(
+        &mut self,
+        queries: &crate::scene_assets::BotQueries<'_>,
+        tick: u32,
+    ) -> Result<(), CombatError> {
+        let Some(spatial) = self
+            .spatial()
+            .spatial_frame
+            .as_ref()
+            .map(|(_, frame)| Arc::clone(frame))
+        else {
+            return Ok(());
+        };
+        let attachments = self.attached_bodies();
+        for (parent, child, bone) in attachments {
+            if self.actor_is_cc_immune(child, tick) {
+                continue;
+            }
+            let Some((parent_pos, angles)) = spatial.actor_pose(parent) else {
+                continue;
+            };
+            let parent_radius = spatial.actor_target_pose(parent, parent_pos).radius;
+            let Some((child_pos, _)) = spatial.actor_pose(child) else {
+                continue;
+            };
+            let child_pose = spatial.actor_target_pose(child, child_pos);
+            let direction = crate::game_hitscan::direction_for_angles(angles[0], 0);
+            let mut anchor =
+                crate::static_ray::along(parent_pos, direction, parent_radius + child_pose.radius);
+            if let Some(point) = self
+                .config()
+                .script_graphs
+                .as_ref()
+                .and_then(|(graphs, _)| spatial.actor_bone_point(graphs, parent, bone, [0.0; 3]))
+            {
+                let forward_offset = (point[0] - parent_pos[0]) * direction[0]
+                    + (point[2] - parent_pos[2]) * direction[2];
+                if forward_offset >= parent_radius {
+                    anchor = [
+                        point[0],
+                        (point[1] - child_pose.height * 0.5).max(parent_pos[1]),
+                        point[2],
+                    ];
+                }
+            }
+            self.sweep_actor_to(queries, child, anchor, tick)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn sweep_actor_to(
+        &mut self,
+        queries: &crate::scene_assets::BotQueries<'_>,
+        target: u32,
+        point: Vec3,
+        tick: u32,
+    ) -> Result<(), CombatError> {
+        use crate::script_init::{ScriptedMotion, SweptDisplacement};
+        let sweep = |from: Vec3| {
+            SweptDisplacement::new(std::array::from_fn(|i| point[i] - from[i]))
+                .map(ScriptedMotion::Sweep)
+        };
+        if let Some(id) = self.player_handle_for_wire(target) {
+            if let Some(player) = self.player_body_mut(id).filter(|player| player.alive()) {
+                let pose = player.mover.pose();
+                if let Some(motion) = sweep(pose.position) {
+                    player.mover.queue_scripted_motion(
+                        pose.frame.unwrap_or(player.frame).saturating_add(1),
+                        motion,
+                    );
+                }
+            }
+        } else if let Some(state) = self.state_mut(target)? {
+            queries.ensure_bot_mover(&mut state.bot);
+            if let Some(motion) = sweep(state.bot.position) {
+                state.bot.apply_scripted_motion(tick, motion);
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn queue_combat_impulse(
         &mut self,
         wire: u32,
@@ -128,6 +244,8 @@ impl RoomSimulation {
         if !change.valid() {
             return Ok(());
         }
+        #[cfg(test)]
+        let mut accepted = false;
         if let Some(id) = self.player_handle_for_wire(wire) {
             if self.actor_is_cc_immune(wire, tick) {
                 return Ok(());
@@ -139,7 +257,13 @@ impl RoomSimulation {
                 player
                     .mover
                     .queue_velocity_change(frame.saturating_add(1), change);
+                #[cfg(test)]
+                {
+                    accepted = true;
+                }
             }
+        } else if self.actor_is_cc_immune(wire, tick) {
+            return Ok(());
         } else if let Some(state) = self.state_mut(wire)? {
             if !state.bot.dead && state.vitals.death().is_none() {
                 let frame = tick.saturating_add(1);
@@ -151,9 +275,25 @@ impl RoomSimulation {
                 if !applied {
                     state.bot.queue_velocity_changes(vec![(frame, change)]);
                 }
+                #[cfg(test)]
+                {
+                    accepted = true;
+                }
             }
         }
+        #[cfg(test)]
+        if accepted && self.services().combat_impulse_trace.len() < 256 {
+            self.services_mut()
+                .combat_impulse_trace
+                .push((wire, tick, delta));
+        }
         Ok(())
+    }
+
+    #[cfg(test)]
+    #[allow(dead_code)] // used by Stage 3/4 combat impulse tests
+    pub(crate) fn take_combat_impulse_trace_for_test(&mut self) -> Vec<(u32, u32, Vec3)> {
+        std::mem::take(&mut self.services_mut().combat_impulse_trace)
     }
 
     pub(crate) fn enable_movement_contacts(
@@ -255,13 +395,27 @@ impl RoomSimulation {
                 actors.insert(wire, (team(state.team), state.mover.contact_capsule()));
             }
         }
-        // Solid blocking world structures (e.g. Mei Ice Wall pillars): team `None`
-        // so both allies and enemies are hard-blocked AND can stand on top of them.
+        // Solid blocking world structures (e.g. Mei Ice Wall pillars): stored
+        // separately from hostile character capsules so both allies and enemies
+        // are hard-blocked AND can stand on top of them.
+        let mut solid_walls = BTreeMap::new();
         for (wire, pose) in self.solid_wall_capsules() {
-            actors.insert(wire, (None, pose));
+            solid_walls.insert(wire, pose);
         }
+        let attached = self
+            .attached_bodies()
+            .into_iter()
+            .map(|(a, b, _)| (a.min(b), a.max(b)))
+            .collect();
         if let Some(contacts) = &mut self.spatial_mut().movement_contacts {
-            contacts.frame = Some((tick, Arc::new(MovementContactFrame { actors })));
+            contacts.frame = Some((
+                tick,
+                Arc::new(MovementContactFrame {
+                    actors,
+                    solid_walls,
+                    attached,
+                }),
+            ));
             contacts.captured_player_count = player_count;
             contacts.refresh_for_peer = false;
         }

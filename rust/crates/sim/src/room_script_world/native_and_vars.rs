@@ -3,7 +3,7 @@
 
 use serde_json::Value as Json;
 
-use super::RoomScriptWorld;
+use super::{RoomScriptWorld, components::RoomPlacementTeams};
 use crate::{
     entity_script_host::EntityScriptHost,
     game_combat::{BotState, PlayerBodyState, RoomActorsIndexResource},
@@ -39,11 +39,28 @@ impl RoomScriptWorld<'_> {
                 id,
             );
         }
+        if let Some(variables) = self
+            .world
+            .get_resource::<super::components::RoomPlacementScriptVariables>()
+            .and_then(|placements| placements.0.get(&entity))
+        {
+            return Some(variables.get(&id).cloned().unwrap_or(Value::Null));
+        }
         if entity == GAME_MODE_ENTITY {
+            if let Some(value) = self
+                .world
+                .get::<super::components::RoomPublicationModeInputs>(self.subject)
+                .and_then(|inputs| inputs.0.get(&id))
+            {
+                return Some(value.clone());
+            }
             return self
                 .graphs()
                 .mode_variables(self.mode())
                 .map(|variables| variables.get(&id).copied().map_or(Value::Null, Value::from));
+        }
+        if self.publication_subject().is_some() {
+            return self.spatial_frame()?.actor_variable(entity, id);
         }
         let sub = self.subject_comp()?;
         if entity != sub.entity {
@@ -66,6 +83,16 @@ impl RoomScriptWorld<'_> {
     }
 
     pub(super) fn ecs_native(&self, site: Site, config: &Json) -> Option<Value> {
+        if config.get("$").and_then(Json::as_str) == Some("STU_082FA44E") {
+            let param = config.get("m_DBF61E9A")?;
+            if param.get("$").and_then(Json::as_str) == Some("STU_D9BDAA46") {
+                let hex = param.get("m_DBF61E9A").and_then(Json::as_str)?;
+                let raw = hex.strip_prefix("0x").or_else(|| hex.strip_prefix("0X"))?;
+                let guid = u64::from_str_radix(raw, 16).ok()?;
+                return crate::body_ruleset::tuning_float(self.graphs(), guid).map(Value::Float);
+            }
+            return None;
+        }
         if self.npc_pair().is_some() {
             return self.npc_native(site, config);
         }
@@ -74,6 +101,29 @@ impl RoomScriptWorld<'_> {
         }
         if self.gate().is_some() {
             return EntityScriptHost::resolve_mode_entity_native(config, GAME_MODE_ENTITY);
+        }
+        if site.entity == GAME_MODE_ENTITY
+            && self
+                .publication_subject()
+                .is_some_and(|subject| subject.wire == site.entity)
+            && native_shape(config, "STU_9622CAD6", None)
+        {
+            return Some(Value::Entity(site.entity));
+        }
+        if self
+            .publication_subject()
+            .is_some_and(|subject| subject.wire == site.entity)
+            && (site.entity == GAME_MODE_ENTITY
+                || self
+                    .world
+                    .contains_resource::<super::components::RoomStartupScripts>()
+                || self
+                    .world
+                    .get::<super::components::RoomPublicationModeInputs>(self.subject)
+                    .is_some())
+            && native_shape(config, "STU_A3DEF368", None)
+        {
+            return Some(Value::Entity(GAME_MODE_ENTITY));
         }
         if let Some(enc) = self.encounter() {
             if native_shape(config, "STU_A3DEF368", None) {
@@ -177,7 +227,59 @@ impl RoomScriptWorld<'_> {
         false
     }
 
+    pub(super) fn ecs_entity_ruleset(&self, entity: u32, id: u32) -> Option<Value> {
+        if entity == GAME_MODE_ENTITY {
+            return self
+                .world
+                .get::<super::components::RoomPublicationRules>(self.subject)
+                .and_then(|rules| rules.0.get(&id).cloned())
+                .or_else(|| {
+                    match self
+                        .world
+                        .get_resource::<super::components::AreaModeRules>()
+                    {
+                        Some(rules) => rules.0.get(&id).cloned(),
+                        None => self.graphs().mode_ruleset_value(self.mode(), 0, id),
+                    }
+                });
+        }
+        let hero = self
+            .spatial_frame()
+            .and_then(|frame| frame.actor_hero(entity))
+            .or_else(|| {
+                self.subject_comp()
+                    .filter(|sub| sub.entity == entity)
+                    .map(|sub| sub.hero)
+            })
+            .filter(|&hero| hero != 0)?;
+        crate::body_ruleset::get(
+            self.graphs(),
+            self.mode(),
+            hero,
+            crate::body_ruleset::ActorKind::Player,
+            id,
+        )
+    }
+
     pub(super) fn ecs_ruleset(&self, id: u32) -> Option<Value> {
+        if let Some(value) = self
+            .world
+            .get::<super::components::RoomPublicationRules>(self.subject)
+            .and_then(|rules| rules.0.get(&id))
+        {
+            return Some(value.clone());
+        }
+        if self
+            .publication_subject()
+            .is_some_and(|s| s.wire == GAME_MODE_ENTITY)
+        {
+            if let Some(rules) = self
+                .world
+                .get_resource::<super::components::AreaModeRules>()
+            {
+                return rules.0.get(&id).cloned();
+            }
+        }
         if self.npc_pair().is_some() {
             return self.npc_ruleset(id);
         }
@@ -209,12 +311,12 @@ impl RoomScriptWorld<'_> {
         if self.npc_pair().is_some() {
             return self.npc_team_members(team);
         }
-        if let Some(enc) = self.encounter() {
-            return (team < 5).then_some(u32::from(team == enc.director_team));
+        if let Some(counts) = self.env().team_member_counts {
+            return counts.count(team);
         }
-        self.env()
-            .team_member_counts
-            .and_then(|counts| counts.count(team))
+        // A prepared encounter can run before the room has admitted any seats.
+        let enc = self.encounter()?;
+        (team < 5).then_some(u32::from(team == enc.director_team))
     }
 
     pub(super) fn ecs_participant_targets(&self, site: Site, filter: &Json) -> Option<Vec<u32>> {
@@ -327,42 +429,111 @@ impl RoomScriptWorld<'_> {
             return None;
         }
         if sub.owner != 0 {
-            if entity != sub.entity {
-                return None;
-            }
             return match relation {
-                EntityRelation::CreatorBody | EntityRelation::OwningController => Some(sub.owner),
+                EntityRelation::CreatorBody
+                | EntityRelation::ScriptReferenceEntity
+                | EntityRelation::ScriptOriginalSourceEntity
+                    if entity == sub.entity =>
+                {
+                    Some(sub.owner)
+                }
+                EntityRelation::Participant => {
+                    if !crate::script_expr::valid_entity(entity) {
+                        Some(0)
+                    } else if let Some(frame) = self.spatial_frame() {
+                        frame
+                            .actor_creator(entity)
+                            .or_else(|| frame.actor_owner(entity))
+                            .or(Some(entity))
+                    } else if entity == sub.entity && sub.owner != 0 {
+                        Some(sub.owner)
+                    } else {
+                        Some(entity)
+                    }
+                }
+                EntityRelation::OwningController if entity == sub.entity => Some(
+                    self.world
+                        .get::<super::components::AuthoredPetOwner>(self.subject)
+                        .map_or(sub.controller, |owner| owner.0),
+                ),
+                EntityRelation::CurrentPossessor | EntityRelation::AiControlEntity
+                    if entity == sub.entity =>
+                {
+                    Some(sub.controller)
+                }
+                EntityRelation::AiControlEntity if entity == sub.owner => Some(sub.controller),
+                EntityRelation::PossessedBody | EntityRelation::ControllerBodyField
+                    if entity == 0 =>
+                {
+                    Some(0)
+                }
+                EntityRelation::OwningController | EntityRelation::CurrentPossessor => {
+                    let frame = self.spatial_frame()?;
+                    if !crate::script_expr::valid_entity(entity)
+                        || frame.is_retired(entity)
+                        || frame.is_unowned_body(entity)
+                    {
+                        Some(0)
+                    } else {
+                        frame.actor_controller(entity)
+                    }
+                }
+                EntityRelation::PossessedBody => self.spatial_frame()?.controller_body(entity),
                 _ => None,
             };
         }
         match relation {
+            // An owned subject answers its creator relation from the owner
+            // the room mounted at startup; that fact is independent of the
+            // controller, which resolves through the arms below.
+            EntityRelation::CreatorBody if entity == sub.entity && sub.owner != 0 => {
+                Some(sub.owner)
+            }
+            EntityRelation::Participant => {
+                if !crate::script_expr::valid_entity(entity) {
+                    Some(0)
+                } else if let Some(frame) = self.spatial_frame() {
+                    frame
+                        .actor_creator(entity)
+                        .or_else(|| frame.actor_owner(entity))
+                        .or(Some(entity))
+                } else if entity == sub.entity && sub.owner != 0 {
+                    Some(sub.owner)
+                } else {
+                    Some(entity)
+                }
+            }
             EntityRelation::PossessedBody
                 if entity == sub.entity && sub.placement_graphs.contains(&site.graph) =>
             {
                 Some(sub.entity)
             }
-            EntityRelation::OwningController
-            | EntityRelation::CurrentPossessor
-            | EntityRelation::AiControlEntity
+            EntityRelation::OwningController | EntityRelation::CurrentPossessor
                 if entity == sub.entity =>
             {
                 Some(sub.controller)
             }
-            // A damage receiver can query the attacker, not only its own body.
-            EntityRelation::OwningController => {
+            // A damage receiver or status script can query an attacker's owning
+            // controller / current possessor, not only its own body.
+            EntityRelation::OwningController | EntityRelation::CurrentPossessor => {
                 let frame = self.spatial_frame()?;
-                if frame.is_retired(entity) || frame.is_unowned_body(entity) {
+                if !crate::script_expr::valid_entity(entity)
+                    || frame.is_retired(entity)
+                    || frame.is_unowned_body(entity)
+                {
                     Some(0)
                 } else {
                     frame.actor_controller(entity)
                 }
             }
+            EntityRelation::AiControlEntity if entity == sub.entity => Some(0),
             EntityRelation::PossessedBody | EntityRelation::ControllerBodyField if entity == 0 => {
                 Some(0)
             }
             EntityRelation::PossessedBody if sub.controller != 0 && entity == sub.controller => {
                 Some(sub.entity)
             }
+            EntityRelation::PossessedBody => self.spatial_frame()?.controller_body(entity),
             _ => None,
         }
     }
@@ -375,6 +546,37 @@ impl RoomScriptWorld<'_> {
     }
 
     pub(super) fn ecs_entity_team(&self, site: Site, entity: u32) -> Option<i8> {
+        if let Some(team) = self
+            .world
+            .get_resource::<RoomPlacementTeams>()
+            .and_then(|teams| teams.0.get(&entity))
+        {
+            return Some(*team);
+        }
+        if self
+            .publication_subject()
+            .is_some_and(|s| s.wire == site.entity)
+        {
+            if let Some(player) = self
+                .world
+                .get_resource::<RoomActorsIndexResource>()
+                .and_then(|index| index.players_by_owner.get(&entity))
+                .and_then(|handle| {
+                    self.world
+                        .get::<PlayerBodyState>(handle.entity)
+                        .filter(|state| state.id == handle.id)
+                })
+            {
+                return i8::try_from(player.team).ok();
+            }
+            return self
+                .spatial_frame()?
+                .candidates()
+                .iter()
+                .find(|candidate| candidate.entity == entity)
+                .and_then(|candidate| candidate.team)
+                .and_then(|team| i8::try_from(team).ok());
+        }
         if self.npc_pair().is_some() {
             return self.npc_entity_team(entity);
         }
@@ -409,6 +611,9 @@ impl RoomScriptWorld<'_> {
     }
 
     pub(super) fn ecs_entity_definition(&self, site: Site, entity: u32) -> Option<u64> {
+        if let Some(body) = super::dynamic_definitions::get(self.world, entity) {
+            return Some(body.definition);
+        }
         if self.npc_pair().is_some() {
             return self.npc_entity_definition(site, entity);
         }
@@ -416,8 +621,12 @@ impl RoomScriptWorld<'_> {
             return self.owner_entity_definition(site, entity);
         }
         let sub = self.subject_comp()?;
-        (site.entity == sub.entity && entity == sub.entity && sub.body_definition != 0)
-            .then_some(sub.body_definition)
+        if site.entity == sub.entity && entity == sub.entity && sub.body_definition != 0 {
+            return Some(sub.body_definition);
+        }
+        // Any other room identity answers from the frozen frame table (the
+        // creator's body definition for a deployed actor's hero query).
+        self.spatial_frame()?.actor_definition(entity)
     }
 
     pub(super) fn ecs_equipped_cosmetic(
@@ -488,8 +697,12 @@ impl RoomScriptWorld<'_> {
             .then_some(false)
     }
 
-    pub(super) fn ecs_for_code_transport(&self, _site: Site) -> Option<bool> {
-        self.subject_comp().is_some().then_some(false)
+    pub(super) fn ecs_for_code_transport(&self, site: Site) -> Option<bool> {
+        (self.subject_comp().is_some()
+            || self
+                .publication_subject()
+                .is_some_and(|subject| subject.wire == site.entity))
+        .then_some(false)
     }
 
     pub(super) fn ecs_body_on_fire(&self, site: Site, entity: u32) -> Option<OnFire> {
@@ -572,6 +785,9 @@ impl RoomScriptWorld<'_> {
     }
 
     pub(super) fn ecs_voice_category_service_available(&self, site: Site) -> Option<bool> {
+        if self.placed_voice_emitter(site).is_some() {
+            return Some(false);
+        }
         let sub = self.subject_comp()?;
         (crate::script_expr::valid_entity(sub.entity) && site.entity == sub.entity).then_some(false)
     }
@@ -628,6 +844,11 @@ impl RoomScriptWorld<'_> {
     }
 
     pub(super) fn ecs_combat_targets(&self, site: Site, config: &Json) -> Option<Vec<u32>> {
+        if config.get("$").and_then(Json::as_str) == Some("STU_EB216A0B")
+            && self.placement_sample(site).is_some()
+        {
+            return self.placement_session_actors(site);
+        }
         if self.npc_pair().is_some() {
             return self.npc_combat_targets(site, config);
         }
@@ -664,12 +885,54 @@ impl RoomScriptWorld<'_> {
         if self.npc_pair().is_some() {
             return self.npc_tagged_placements(site, tag);
         }
+        if self
+            .publication_subject()
+            .is_some_and(|s| s.wire == site.entity)
+        {
+            let areas = self
+                .world
+                .get_resource::<super::components::PlacementAreas>()?;
+            return Some(areas.1.get(&tag).map_or(&[], Vec::as_slice));
+        }
         None
+    }
+
+    pub(super) fn ecs_tagged_collection_placements(
+        &self,
+        site: Site,
+        tag: u64,
+    ) -> Option<Vec<u32>> {
+        let mut entities = self.ecs_tagged_placements(site, tag)?.to_vec();
+        if let Some(tagged) = self
+            .publication_subject()
+            .filter(|subject| subject.wire == site.entity)
+            .and_then(|_| {
+                self.world
+                    .get_resource::<super::components::RoomSpawnTags>()
+            })
+            .and_then(|spawns| spawns.0.get(&tag))
+        {
+            entities.extend_from_slice(tagged);
+            entities.sort_unstable();
+            entities.dedup();
+        }
+        Some(entities)
     }
 
     pub(super) fn ecs_entity_component92(&self, site: Site, entity: u32) -> Option<bool> {
         if self.npc_pair().is_some() {
             return self.npc_entity_component92(site, entity);
+        }
+        let subject = self.subject_comp()?;
+        if (self.is_owner_site(site) || (subject.owner != 0 && site.entity == subject.entity))
+            && entity == subject.controller
+            && entity != subject.entity
+            && crate::script_expr::valid_entity(entity)
+        {
+            return self
+                .graphs()
+                .entity_body(crate::match_scene::PLAYER_DEFINITION)?
+                .component92_present;
         }
         None
     }
@@ -691,21 +954,18 @@ impl RoomScriptWorld<'_> {
         if self.npc_pair().is_some() {
             return self.npc_write_foreign_entity_variable(site, target, variable, value);
         }
-        if self.is_owner_site(site) {
-            let Some(entity) = self.subject_comp().map(|s| s.entity) else {
-                return false;
-            };
-            if target == entity {
-                return false;
-            }
-            let frame = self.env().spatial_frame.clone();
-            return frame.as_deref().is_some_and(|frame| {
-                self.requests_mut().is_some_and(|o| {
-                    o.script_requests
-                        .queue_entity_variable_write(frame, target, variable, value)
-                })
-            });
+        let Some(entity) = self.subject_comp().map(|s| s.entity) else {
+            return false;
+        };
+        if site.entity != entity || target == entity {
+            return false;
         }
-        false
+        let frame = self.env().spatial_frame.clone();
+        frame.as_deref().is_some_and(|frame| {
+            self.requests_mut().is_some_and(|o| {
+                o.script_requests
+                    .queue_entity_variable_write(frame, target, variable, value)
+            })
+        })
     }
 }

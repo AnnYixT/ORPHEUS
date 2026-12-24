@@ -6,17 +6,18 @@ use crate::{
     bits::BitWriter,
     script_graph::{Graph, GraphStore, asset_guid, graph_asset_index},
     script_wire::{
-        Instance, InstanceVariableDelta, Layout, Value, Variables, WireError, owner_full,
-        owner_state_delta, owner_variable_delta, remote_full, subscript,
+        Binding, Bindings, Instance, InstanceVariableDelta, Layout, Value, Variables, WireError,
+        bound_owner_full, owner_state_delta_with_variables, owner_variable_delta,
+        owner_variable_delta_with_bindings, remote_full, subscript,
     },
 };
 
 const ALLOW_SELECT: u32 = 8419;
-const ASSEMBLING: u32 = 25377;
+pub(crate) const ASSEMBLING: u32 = 25377;
 const HIDE_ASSEMBLE: u32 = 8535;
 const OPEN_SELECT: u32 = 2438;
 const SELECT_SHOWN: u32 = 31435;
-const CURRENT_HERO: u32 = 940;
+pub(crate) const CURRENT_HERO: u32 = 940;
 const PICKED: u32 = 2114;
 const PICKED_HERO: u32 = 13161;
 const OBJECTIVE_TEXT: u32 = 8975;
@@ -43,6 +44,9 @@ struct SelectLock {
     switch: StateSlot,
     stack: StateSlot,
     host: Option<StateSlot>,
+    state_bits: u8,
+    priority: i8,
+    above: bool,
 }
 
 /// Loaded layouts keep filtered owner positions separate from raw parent state IDs.
@@ -67,6 +71,7 @@ pub struct Controller {
     screen_states: usize,
     assembling_sync: usize,
     select_lock: Option<SelectLock>,
+    switch_notice_slots: Option<(usize, usize, usize)>,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -116,6 +121,7 @@ impl Controller {
             screen_states: 0,
             assembling_sync: 0,
             select_lock: None,
+            switch_notice_slots: None,
         }
     }
 
@@ -148,6 +154,7 @@ impl Controller {
             screen_states: 0,
             assembling_sync: 0,
             select_lock: None,
+            switch_notice_slots: None,
         }
     }
 
@@ -272,6 +279,11 @@ impl Controller {
             .nth(allow)
             .expect("validated root allow slot")
             .0;
+        let switch_notice_slots = root
+            .presence_bit(4513)
+            .zip(root.presence_bit(4514))
+            .zip(root.presence_bit(4515))
+            .map(|((old_s, new_s), who_s)| (old_s, new_s, who_s));
         Ok(Self {
             root: layout(root)?,
             host: layout(host)?,
@@ -292,6 +304,7 @@ impl Controller {
             screen_states: screen.states.len(),
             assembling_sync,
             select_lock: select_lock(screen),
+            switch_notice_slots,
         })
     }
 
@@ -299,8 +312,65 @@ impl Controller {
         self.select_lock.is_some()
     }
 
+    pub fn switch_notice_slots(&self) -> Option<(usize, usize, usize)> {
+        self.switch_notice_slots
+    }
+
+    pub(crate) fn assembly_screen<'a>(
+        &self,
+        graphs: &'a GraphStore,
+        mode: u64,
+        team: u8,
+    ) -> Option<(u16, &'a Graph)> {
+        let controller = graphs.mode_scripts(mode)?.teams.get(&team)?.controller?;
+        let mut root = graphs.graph(controller)?;
+        if let Some((parent, state)) = self.parent {
+            if controller != u32::from(parent.graph) {
+                return None;
+            }
+            root = graphs.graph(graph_asset_index(
+                root.state(usize::from(state.index))?
+                    .subscript_graph_asset()?,
+            )?)?;
+        }
+        let host = graph_asset_index(
+            root.state(usize::from(self.start_host.index))?
+                .subscript_graph_asset()?,
+        )?;
+        let screen = graph_asset_index(
+            graphs
+                .graph(host)?
+                .state(usize::from(self.start_screen.index))?
+                .subscript_graph_asset()?,
+        )?;
+        (root.index == u32::from(self.root.graph)
+            && host == u32::from(self.host.graph)
+            && screen == u32::from(self.screen.graph))
+        .then_some((self.screen_id(), graphs.graph(screen)?))
+    }
+
     fn screen_id(&self) -> u16 {
         if self.parent.is_some() { 4 } else { 3 }
+    }
+
+    fn select_lock_bindings(&self, locked: bool) -> Bindings {
+        let mut bindings = Bindings::new();
+        if locked {
+            if let Some(lock) = self.select_lock {
+                bindings.insert(
+                    OPEN_SELECT,
+                    vec![Binding {
+                        instance: self.screen_id(),
+                        state: lock.stack.index,
+                        state_bits: lock.state_bits,
+                        slot: 0,
+                        priority: lock.priority,
+                        above: lock.above,
+                    }],
+                );
+            }
+        }
+        bindings
     }
 
     /// Owner delta that starts (`locked`) or stops the retail 288B picker lock.
@@ -321,11 +391,19 @@ impl Controller {
         if let Some(host) = lock.host {
             states.insert(usize::from(host.index), locked.then(BitWriter::new));
         }
-        owner_state_delta(
+        let mut entity = Variables::new();
+        entity.insert(OPEN_SELECT, Value::Bool(false));
+        if locked {
+            entity.insert(SELECT_SHOWN, Value::Bool(false));
+        }
+        let bindings = self.select_lock_bindings(locked);
+        owner_state_delta_with_variables(
             command_frame,
             self.screen_id(),
             self.screen_sync,
             self.screen_states,
+            &entity,
+            &bindings,
             &states,
         )
         .map(Some)
@@ -401,7 +479,12 @@ impl Controller {
         instances.extend(hud);
         instances.push(entry);
 
-        owner_full(command_frame, &instances, &selection_variables(input))
+        bound_owner_full(
+            command_frame,
+            &instances,
+            &selection_variables(input),
+            &self.select_lock_bindings(input.select_locked),
+        )
     }
 
     pub(crate) fn allow_select_delta(
@@ -431,9 +514,10 @@ impl Controller {
         update_assembling: bool,
     ) -> Result<BitWriter, WireError> {
         let value = Value::Bool(input.skins);
-        owner_variable_delta(
+        owner_variable_delta_with_bindings(
             command_frame,
             &selection_variables(input),
+            &self.select_lock_bindings(input.select_locked),
             Some(InstanceVariableDelta {
                 id: if self.parent.is_some() { 4 } else { 3 },
                 sync_slots: self.screen_sync,
@@ -601,6 +685,13 @@ fn select_lock(screen: &Graph) -> Option<SelectLock> {
                         .is_some_and(|node| node.is_networked())
                 })
                 .and_then(|raw| owner_slot(screen, raw).ok());
+            let prio = stack
+                .field("m_priority")
+                .and_then(|v| crate::script_expr::stack_priority(v).ok())
+                .unwrap_or(crate::script_expr::StackPriority {
+                    level: 0,
+                    above_equals: true,
+                });
             let (Ok(switch), Ok(stack)) = (
                 owner_slot(screen, u16::try_from(raw).ok()?),
                 owner_slot(screen, stack_raw),
@@ -611,6 +702,9 @@ fn select_lock(screen: &Graph) -> Option<SelectLock> {
                 switch,
                 stack,
                 host,
+                state_bits: screen.header.states_bits,
+                priority: prio.level,
+                above: prio.above_equals,
             });
         }
     }
@@ -819,6 +913,45 @@ mod tests {
         assert_eq!(
             pvp.controller_frame(0, open),
             Err(WireError::ZeroCommandFrame)
+        );
+    }
+
+    #[test]
+    fn select_lock_delta_and_selection_delta_bind_open_select_when_locked() {
+        let controller = Controller {
+            select_lock: Some(SelectLock {
+                switch: StateSlot { index: 10, wire: 1 },
+                stack: StateSlot { index: 11, wire: 2 },
+                host: Some(StateSlot { index: 12, wire: 3 }),
+                state_bits: 4,
+                priority: 10,
+                above: true,
+            }),
+            screen_sync: 4,
+            screen_states: 16,
+            ..Controller::fixture_for_test()
+        };
+        let locked_bindings = controller.select_lock_bindings(true);
+        assert_eq!(locked_bindings.len(), 1);
+        let rows = locked_bindings
+            .get(&OPEN_SELECT)
+            .expect("OPEN_SELECT binding present when locked");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].state, 11);
+        assert_eq!(rows[0].priority, 10);
+        assert!(rows[0].above);
+        assert!(controller.select_lock_bindings(false).is_empty());
+        assert!(
+            controller
+                .select_lock_delta(123456, true)
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            controller
+                .select_lock_delta(123456, false)
+                .unwrap()
+                .is_some()
         );
     }
 }

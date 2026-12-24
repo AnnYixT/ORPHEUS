@@ -250,6 +250,7 @@ impl World for WbTestWorld {
         _end_offset: Option<[f64; 3]>,
         _local_space: bool,
         _radius: f64,
+        _sight_origin: Option<[f64; 3]>,
         visible: bool,
         _filter: &Json,
     ) -> Option<Vec<orpheus::script_init::TrackedTarget>> {
