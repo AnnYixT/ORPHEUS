@@ -1089,6 +1089,7 @@ impl L3DuelSession {
         };
         let extra_args = [
             "--QuickLogin".to_owned(),
+            "--BNetEnabled".to_owned(),
             "--tank_windowResX=320".to_owned(),
             "--tank_windowResY=240".to_owned(),
             "--tank_windowPosX=-32000".to_owned(),

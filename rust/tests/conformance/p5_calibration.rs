@@ -378,6 +378,7 @@ return {
         relay_rpc_port = Some(srv.endpoints.rpc_port);
         let extra_args = vec![
             "--QuickLogin".to_owned(),
+            "--BNetEnabled".to_owned(),
             "--tank_windowResX=320".to_owned(),
             "--tank_windowResY=240".to_owned(),
             "--tank_windowPosX=-32000".to_owned(),
@@ -1322,6 +1323,7 @@ impl ActiveSession {
         };
         let extra_args = [
             "--QuickLogin".to_owned(),
+            "--BNetEnabled".to_owned(),
             "--tank_windowResX=320".to_owned(),
             "--tank_windowResY=240".to_owned(),
             "--tank_windowPosX=-32000".to_owned(),
