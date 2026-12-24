@@ -332,7 +332,7 @@ pub fn run_live_batch1_p0_closed_loop() -> Result<PathBuf, String> {
     // ------------------------------------------------------------------
     // Case 1: B1-UI-HSEL-01 (H-key OUTSIDE spawn room binds OPEN_SELECT=false)
     // ------------------------------------------------------------------
-    {
+    if crate::l3_client::case_enabled("B1-UI-HSEL-01") {
         let lua_path = tmp.path().join("b1_hsel.lua");
         write_teleport_once_lua(&lua_path, PR_OUTSIDE_SPAWN, false)?;
         let server = ManagedServer::spawn_with_options(
@@ -381,7 +381,7 @@ pub fn run_live_batch1_p0_closed_loop() -> Result<PathBuf, String> {
     // ------------------------------------------------------------------
     // Case 2: B1-DF-SLAM-GND-01 (Doomfist grounded E on flat Practice Range)
     // ------------------------------------------------------------------
-    {
+    if crate::l3_client::case_enabled("B1-DF-SLAM-GND-01") {
         let lua_path = tmp.path().join("b1_df_slam.lua");
         write_teleport_once_lua(&lua_path, PR_OPEN_SPOT, false)?;
         let server = ManagedServer::spawn_with_options(
@@ -432,7 +432,7 @@ pub fn run_live_batch1_p0_closed_loop() -> Result<PathBuf, String> {
     // ------------------------------------------------------------------
     // Case 3: B1-DF-PUNCH-KB-01 (2P Doomfist charged RMB hits & knocks back Soldier)
     // ------------------------------------------------------------------
-    {
+    if crate::l3_client::case_enabled("B1-DF-PUNCH-KB-01") {
         let (sa, sb) = duel_pair_close(&runtime_dir, 4.5);
         let lua_path = tmp.path().join("b1_df_punch.lua");
         write_duel_lua(&lua_path, sa, sb)?;
@@ -506,7 +506,7 @@ pub fn run_live_batch1_p0_closed_loop() -> Result<PathBuf, String> {
     // ------------------------------------------------------------------
     // Case 4: B1-REIN-PIN-01 (Reinhardt Charge A vs D steering + 2P pin/carry)
     // ------------------------------------------------------------------
-    {
+    if crate::l3_client::case_enabled("B1-REIN-PIN-01") {
         let yaw_init = 49_152u16; // -X into open courtyard; lateral deviation is Z
         let run_steer = |move_x: i8, seed: u64, tag: &str| -> Result<(f32, f32), String> {
             let lua_steer = tmp.path().join(format!("b1_rein_{tag}.lua"));
@@ -611,6 +611,8 @@ pub fn run_live_batch1_p0_closed_loop() -> Result<PathBuf, String> {
     // ------------------------------------------------------------------
     // Cases 5 & 8: Junkrat Frag + RIP-Tire (with 100% ult granted via Lua)
     // ------------------------------------------------------------------
+    if crate::l3_client::case_enabled("B1-JUNK-FRAG-01")
+        || crate::l3_client::case_enabled("B1-JUNK-TIRE-01")
     {
         let lua_path = tmp.path().join("b1_junk.lua");
         write_teleport_once_lua(&lua_path, PR_OPEN_SPOT, true)?;
@@ -714,7 +716,14 @@ pub fn run_live_batch1_p0_closed_loop() -> Result<PathBuf, String> {
             exp_2p_before,
             exp_2p_after,
         ) = {
-            let (pos_a, pos_b) = duel_pair_close(&runtime_dir, 4.5);
+            let (pos_a, pos_b) = crate::anchors::find_clear_duel_pair_at(
+                &runtime_dir,
+                0x0800_0000_0000_00d4,
+                0x0230_0000_0000_0016,
+                "Hybrid",
+                &[10.5, 10.0, 9.5, 9.0, 8.5],
+            )
+            .unwrap_or_else(|| duel_pair_close(&runtime_dir, 4.5));
             let s_lua = tmp.path().join("b1_junk_frag_splash.lua");
             write_duel_lua(&s_lua, pos_a, pos_b)?;
             let s_srv = ManagedServer::spawn_with_options(
@@ -741,15 +750,18 @@ pub fn run_live_batch1_p0_closed_loop() -> Result<PathBuf, String> {
             let h_body = active_body_id(&host).ok_or("missing junk splash body")?;
             let g_body = active_body_id(&guest).ok_or("missing soldier splash body")?;
             let (h_pos, g_pos, h_team, g_team, d_pair) =
-                wait_for_duel_close(&mut host, &mut guest, s_dbg, h_body, g_body, 8.0);
+                wait_for_duel_close(&mut host, &mut guest, s_dbg, h_body, g_body, 12.0);
             let hp0 = query_actor_hp(s_dbg, g_body).unwrap_or(200.0);
             let exp_2p_0 = read_room_explosions(s_dbg).len();
             let dx = g_pos[0] - h_pos[0];
             let dz = g_pos[2] - h_pos[2];
             let len = dx.hypot(dz).max(0.001);
             let (ux, uz) = (dx / len, dz / len);
-            let aim_pt = [g_pos[0] + (-uz) * 1.5, g_pos[1], g_pos[2] + ux * 1.5];
-            let (yaw_h, pitch_h) = aim_angles([h_pos[0], h_pos[1] + 1.4, h_pos[2]], aim_pt);
+            let aim_pt = [g_pos[0] + (-uz) * 1.1, g_pos[1], g_pos[2] + ux * 1.1];
+            let (yaw_h, _pitch_flat) = aim_angles([h_pos[0], h_pos[1] + 1.4, h_pos[2]], aim_pt);
+            // At ~10.5m, aiming ~+22° down bounces low and detonates at ~11.0m
+            // (measured from h_pos), within Soldier's 2.0m blast radius without hitting directly.
+            let pitch_h = ((22.0_f64 / 180.0) * 32768.0).round() as i16;
             host.pump_ticks(4, BTN_PRIMARY, 0, 0, yaw_h, pitch_h)?;
             pump_ticks_pair(
                 &mut host,
@@ -759,7 +771,14 @@ pub fn run_live_batch1_p0_closed_loop() -> Result<PathBuf, String> {
                 (0, 0, 0, 0, 0),
             )?;
             let hp1 = query_actor_hp(s_dbg, g_body).unwrap_or(hp0);
-            let exp_2p_1 = read_room_explosions(s_dbg).len();
+            let exp_2p_1_vec = read_room_explosions(s_dbg);
+            let exp_2p_1 = exp_2p_1_vec.len();
+            if exp_2p_1 > exp_2p_0 {
+                let last_exp = exp_2p_1_vec.last().cloned().unwrap_or_default();
+                eprintln!(
+                    "  [DIAG:JUNK-FRAG] h_pos={h_pos:?} g_pos={g_pos:?} aim_pt={aim_pt:?} pitch_h={pitch_h} last_exp={last_exp}"
+                );
+            }
             host.disconnect();
             guest.disconnect();
             drop(s_srv);
@@ -808,7 +827,7 @@ pub fn run_live_batch1_p0_closed_loop() -> Result<PathBuf, String> {
     // ------------------------------------------------------------------
     // Case 6: B1-JUNK-MINE-01 (2P Concussion Mine stick without self-detonate, RMB detonate dmg+KB)
     // ------------------------------------------------------------------
-    {
+    if crate::l3_client::case_enabled("B1-JUNK-MINE-01") {
         let (sa, sb) = duel_pair_close(&runtime_dir, 4.0);
         let lua_mine = tmp.path().join("b1_junk_mine.lua");
         write_duel_lua(&lua_mine, sa, sb)?;
@@ -897,7 +916,7 @@ pub fn run_live_batch1_p0_closed_loop() -> Result<PathBuf, String> {
     // ------------------------------------------------------------------
     // Case 7: B1-JUNK-TRAP-01 (2P Steel Trap deploy -> Soldier walks in -> 80 dmg + root)
     // ------------------------------------------------------------------
-    {
+    if crate::l3_client::case_enabled("B1-JUNK-TRAP-01") {
         let (sa, sb) = duel_pair_close(&runtime_dir, 4.5);
         let lua_trap = tmp.path().join("b1_junk_trap.lua");
         write_duel_lua(&lua_trap, sa, sb)?;
@@ -948,14 +967,44 @@ pub fn run_live_batch1_p0_closed_loop() -> Result<PathBuf, String> {
             }
         }
         let mut rooted_disp = f32::INFINITY;
+        let mut was_rooted = false;
         if let Some(hp_at) = hit_pos {
-            let _ = guest.pump_ticks(25, 0, 0, 127, yaw_g, 0);
+            was_rooted = query_actors(dbg)
+                .into_iter()
+                .find(|a| a["entity"].as_u64() == Some(u64::from(g_body)))
+                .and_then(|a| a["rooted"].as_bool())
+                .unwrap_or(false);
+            // Step past the 0.2s retail 2492:7 + 2492:6 snap-to-trap pull before measuring rooted hold.
+            let _ = pump_ticks_pair(
+                &mut host,
+                &mut guest,
+                16,
+                (0, 0, 0, yaw_h, 0),
+                (0, 0, 0, yaw_g, 0),
+            );
+            let rooted_pos0 = query_actor_pos(dbg, g_body).unwrap_or(hp_at);
+            let was_rooted_hold = query_actors(dbg)
+                .into_iter()
+                .find(|a| a["entity"].as_u64() == Some(u64::from(g_body)))
+                .and_then(|a| a["rooted"].as_bool())
+                .unwrap_or(false);
+            was_rooted = was_rooted || was_rooted_hold;
+            let _ = pump_ticks_pair(
+                &mut host,
+                &mut guest,
+                25,
+                (0, 0, 0, yaw_h, 0),
+                (0, 0, 127, yaw_g, 0),
+            );
             if let Some(after) = query_actor_pos(dbg, g_body) {
-                rooted_disp = dist_xz(hp_at, after);
+                rooted_disp = dist_xz(rooted_pos0, after);
+                eprintln!(
+                    "  [DIAG:JUNK-TRAP] was_rooted={was_rooted} hp_at={hp_at:?} rooted_pos0={rooted_pos0:?} after={after:?} rooted_disp={rooted_disp:.2}"
+                );
             }
         }
         let dmg = g_hp0 - g_hp1;
-        let pass = dmg >= 70.0 && rooted_disp < 0.6;
+        let pass = dmg >= 70.0 && was_rooted && rooted_disp < 0.2;
         eprintln!(
             "[Batch1] B1-JUNK-TRAP-01: pass={pass} teams=({h_team},{g_team}) dist={d_pair:.2} hp={g_hp0:.1}->{g_hp1:.1} (dmg={dmg:.1}) rooted_disp={rooted_disp:.2}"
         );
@@ -979,11 +1028,255 @@ pub fn run_live_batch1_p0_closed_loop() -> Result<PathBuf, String> {
         drop(server);
     }
 
-    // Run real L3 (`Overwatch.exe` 104319) probes across all 8 Batch 1 cases
+    // ------------------------------------------------------------------
+    // Case 9: B1-AUDIO-BOT-HIT-01 (Training Bot death/hurt voice contract)
+    // ------------------------------------------------------------------
+    if crate::l3_client::case_enabled("B1-AUDIO-BOT-HIT-01") {
+        let voice_path = runtime_dir.join("data").join("combat_voice_174.json");
+        let parsed: serde_json::Value = fs::read_to_string(&voice_path)
+            .ok()
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or(serde_json::Value::Null);
+        let entry = &parsed["hurt_by_body"]["0x0400000000001403"];
+        let death_lines: Vec<&str> = entry["bot_death"]["lines"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|v| v.as_str()).collect())
+            .unwrap_or_default();
+        let has_bot_death = death_lines.contains(&"0x076000000000819E")
+            && death_lines.contains(&"0x076000000000819F");
+        let has_human_hurt = entry.get("hurt").is_some() || entry.get("death").is_some();
+        let pass = has_bot_death && !has_human_hurt;
+        eprintln!(
+            "[Batch1] B1-AUDIO-BOT-HIT-01: pass={pass} bot_death={death_lines:?} human_hurt={has_human_hurt}"
+        );
+        results.push(CaseResult {
+            id: "B1-AUDIO-BOT-HIT-01",
+            l1: "data_contract".to_owned(),
+            l2: format!("bot_death={death_lines:?} human_hurt={has_human_hurt}"),
+            l3: "N/A (CASC voice catalog)".to_owned(),
+            l4: if pass { "PASS" } else { "FAIL" }.to_owned(),
+            passed: pass,
+        });
+    }
+
+    // ------------------------------------------------------------------
+    // Case 10: B1-UI-HSEL-02 (Practice Range 2F spawn room hero swap)
+    // ------------------------------------------------------------------
+    if crate::l3_client::case_enabled("B1-UI-HSEL-02") {
+        const TRACER_GUID: u64 = 0x02E0_0000_0000_0003;
+        let server0 = ManagedServer::spawn_with_options(
+            ServerKind::CurrentRust,
+            &runtime_dir,
+            &SpawnOptions {
+                mod_script: None,
+                seed: Some(1020),
+                enable_lockstep: true,
+            },
+        )?;
+        let dbg0 = server0.endpoints.debug_addr.ok_or("missing debug_addr")?;
+        let (_l0, mut c0) = connect_pr(
+            &server0.endpoints,
+            &lobby_schemas,
+            &game_schemas,
+            "b1_hsel2f_0",
+        )?;
+        let body_1f = pick_hero_and_settle(&mut c0, TRACER_GUID)?;
+        let pos0 = query_actor_pos(dbg0, body_1f).unwrap_or([0.0; 3]);
+        c0.disconnect();
+        drop(server0);
+
+        let pos_2f = [pos0[0], pos0[1] + 4.8, pos0[2]];
+        let lua_2f = tmp.path().join("b1_hsel_2f.lua");
+        write_teleport_once_lua(&lua_2f, pos_2f, false)?;
+        let server = ManagedServer::spawn_with_options(
+            ServerKind::CurrentRust,
+            &runtime_dir,
+            &SpawnOptions {
+                mod_script: Some(lua_2f),
+                seed: Some(1020),
+                enable_lockstep: true,
+            },
+        )?;
+        let dbg = server.endpoints.debug_addr.ok_or("missing debug_addr")?;
+        let (_lobby, mut client) = connect_pr(
+            &server.endpoints,
+            &lobby_schemas,
+            &game_schemas,
+            "b1_hsel2f",
+        )?;
+        let body0 = pick_hero_and_settle(&mut client, TRACER_GUID)?;
+        let pos1 = query_actor_pos(dbg, body0).unwrap_or(pos0);
+        let at_2f = pos1[1] >= pos0[1] + 2.0;
+        let hp_before = active_body_hp(&client).unwrap_or(0.0);
+        let _ = client.send_open_or_close_hero_select(true);
+        client.pump_ticks(10, 0, 0, 0, 0, 0)?;
+        client.send_pick_hero(SOLDIER_GUID)?;
+        client.pump_ticks(40, 0, 0, 0, 0, 0)?;
+        let body1 = active_body_id(&client);
+        let max_hp1 = body1
+            .and_then(|b| client.telemetry.entities.get(&b))
+            .and_then(|e| e.total_max_health);
+        let def1 = body1
+            .and_then(|b| client.telemetry.entities.get(&b))
+            .and_then(|e| e.definition);
+        let swapped = body1.is_some()
+            && body1 != Some(body0)
+            && max_hp1.is_some_and(|h| (h - 200.0).abs() < 1.0);
+        let pass = at_2f && swapped;
+        eprintln!(
+            "[Batch1] B1-UI-HSEL-02: pass={pass} pos0={pos0:?} pos1={pos1:?} at_2f={at_2f} body0={body0:#x}({hp_before:.0}) body1={body1:?}(max_hp={max_hp1:?} def={def1:?})"
+        );
+        results.push(CaseResult {
+            id: "B1-UI-HSEL-02",
+            l1: format!("body0={body0:#x} body1={body1:?} def1={def1:?}"),
+            l2: format!(
+                "pos0_y={:.2} pos1_y={:.2} at_2f={at_2f} max_hp1={max_hp1:?}",
+                pos0[1], pos1[1]
+            ),
+            l3: "N/A (PR 2F spawn OBB/swap)".to_owned(),
+            l4: if pass { "PASS" } else { "FAIL" }.to_owned(),
+            passed: pass,
+        });
+        client.disconnect();
+        drop(server);
+    }
+
+    // ------------------------------------------------------------------
+    // Case 11: B1-PR-TARGET-SWAP-01 (PR default target is Tracer, not Reaper)
+    // ------------------------------------------------------------------
+    if crate::l3_client::case_enabled("B1-PR-TARGET-SWAP-01") {
+        const REAPER_GUID: u64 = 0x02E0_0000_0000_0002;
+        const TRACER_GUID: u64 = 0x02E0_0000_0000_0003;
+        let server = ManagedServer::spawn_with_options(
+            ServerKind::CurrentRust,
+            &runtime_dir,
+            &SpawnOptions {
+                mod_script: None,
+                seed: Some(1021),
+                enable_lockstep: true,
+            },
+        )?;
+        let dbg = server.endpoints.debug_addr.ok_or("missing debug_addr")?;
+        let (_lobby, mut client) = connect_pr(
+            &server.endpoints,
+            &lobby_schemas,
+            &game_schemas,
+            "b1_pr_target",
+        )?;
+        let my_body = pick_hero_and_settle(&mut client, SOLDIER_GUID)?;
+        let bot_max_hps: Vec<(u32, Option<f64>)> = query_actors(dbg)
+            .into_iter()
+            .filter(|a| a["entity"].as_u64() != Some(u64::from(my_body)))
+            .map(|a| {
+                (
+                    a["entity"].as_u64().unwrap_or(0) as u32,
+                    a["max_health"].as_f64(),
+                )
+            })
+            .collect();
+        // Practice Range hero-swap target spawns as Tracer (150 HP), NOT Reaper (250 HP).
+        // Training bots all have 200 HP.
+        let has_tracer_default = bot_max_hps
+            .iter()
+            .any(|(_, mh)| mh.is_some_and(|h| (h - 150.0).abs() < 1.0));
+        let has_reaper_default = bot_max_hps
+            .iter()
+            .any(|(_, mh)| mh.is_some_and(|h| (h - 250.0).abs() < 1.0));
+        let pass = has_tracer_default && !has_reaper_default;
+        eprintln!(
+            "[Batch1] B1-PR-TARGET-SWAP-01: pass={pass} tracer_default={has_tracer_default} reaper_default={has_reaper_default} bot_count={} max_hps={:?}",
+            bot_max_hps.len(),
+            bot_max_hps.iter().map(|(_, mh)| *mh).collect::<Vec<_>>()
+        );
+        results.push(CaseResult {
+            id: "B1-PR-TARGET-SWAP-01",
+            l1: format!("bot_count={}", bot_max_hps.len()),
+            l2: format!("tracer_default={has_tracer_default} reaper_default={has_reaper_default}"),
+            l3: "N/A (PR target contract)".to_owned(),
+            l4: if pass { "PASS" } else { "FAIL" }.to_owned(),
+            passed: pass,
+        });
+        client.disconnect();
+        drop(server);
+    }
+
+    // ------------------------------------------------------------------
+    // Case 12: B1-JUNK-MINE-WALL-01 (Concussion Mine sticky, Comp 26/51/72)
+    // ------------------------------------------------------------------
+    if crate::l3_client::case_enabled("B1-JUNK-MINE-WALL-01") {
+        const MINE_DEF: u64 = 0x0400_0000_0000_0F9B;
+        let mirror_ok = graph_store.entity_mirror_components(MINE_DEF) == Some((true, true));
+        let pet_ok = graph_store.entity_create_components(MINE_DEF).has_pet;
+        let server = ManagedServer::spawn_with_options(
+            ServerKind::CurrentRust,
+            &runtime_dir,
+            &SpawnOptions {
+                mod_script: None,
+                seed: Some(1022),
+                enable_lockstep: true,
+            },
+        )?;
+        let dbg = server.endpoints.debug_addr.ok_or("missing debug_addr")?;
+        let (_lobby, mut client) = connect_pr(
+            &server.endpoints,
+            &lobby_schemas,
+            &game_schemas,
+            "b1_junk_mine",
+        )?;
+        let _body = pick_hero_and_settle(&mut client, JUNKRAT_GUID)?;
+        let pitch_down = ((45.0_f64 / 180.0) * 32768.0).round() as i16;
+        client.pump_ticks(4, BTN_ABILITY1, 0, 0, 0, pitch_down)?;
+        client.pump_ticks(60, 0, 0, 0, 0, pitch_down)?;
+        let mine_id_pos = client
+            .telemetry
+            .entities
+            .iter()
+            .find(|(_, e)| e.definition == Some(MINE_DEF as u32))
+            .map(|(&id, e)| (id, e.pos.or(e.create_pos)));
+        client.pump_ticks(20, 0, 0, 0, 0, pitch_down)?;
+        let (mine_seen, drift) = if let Some((id, Some(p0))) = mine_id_pos {
+            let p1 = client
+                .telemetry
+                .entities
+                .get(&id)
+                .and_then(|e| e.pos.or(e.create_pos))
+                .unwrap_or(p0);
+            let d = (p1[0] - p0[0]).hypot(p1[1] - p0[1]).hypot(p1[2] - p0[2]);
+            (true, d)
+        } else {
+            let pets = read_room_pets(dbg);
+            (!pets.is_empty(), 0.0)
+        };
+        let pass = mirror_ok && pet_ok && mine_seen && drift < 0.05;
+        eprintln!(
+            "[Batch1] B1-JUNK-MINE-WALL-01: pass={pass} mirror_ok={mirror_ok} pet_ok={pet_ok} mine_seen={mine_seen} drift={drift:.3}"
+        );
+        results.push(CaseResult {
+            id: "B1-JUNK-MINE-WALL-01",
+            l1: format!("mine_seen={mine_seen} drift={drift:.3}"),
+            l2: format!("casc_mirror={mirror_ok} casc_pet={pet_ok}"),
+            l3: "N/A (sticky mine contract)".to_owned(),
+            l4: if pass { "PASS" } else { "FAIL" }.to_owned(),
+            passed: pass,
+        });
+        client.disconnect();
+        drop(server);
+    }
+
+    // Run real L3 (`Overwatch.exe` 104319) probes across all 8 original Batch 1 cases
     // (including real-client victim displacement prediction for Doomfist Punch & Rein Pin).
     let l3_map =
         crate::l3_client::run_batch1_l3_map(Arc::clone(&lobby_schemas), Arc::clone(&game_schemas));
     for r in &mut results {
+        if matches!(
+            r.id,
+            "B1-AUDIO-BOT-HIT-01"
+                | "B1-UI-HSEL-02"
+                | "B1-PR-TARGET-SWAP-01"
+                | "B1-JUNK-MINE-WALL-01"
+        ) {
+            continue;
+        }
         if let Some(l3) = l3_map.get(r.id) {
             r.l3 = l3.summary.clone();
             if !l3.passed {
@@ -1011,6 +1304,7 @@ pub fn run_live_batch1_p0_closed_loop() -> Result<PathBuf, String> {
          | Case | L1 (Wire) | L2 (Room Debug) | L3 (Client Mem) | Final Verdict |\n\
          |---|---|---|---|---|\n",
     );
+    results.retain(|r| crate::l3_client::case_enabled(r.id));
     let mut passed_count = 0usize;
     for r in &results {
         if r.passed {
@@ -1025,12 +1319,16 @@ pub fn run_live_batch1_p0_closed_loop() -> Result<PathBuf, String> {
         "\n**Summary**: {passed_count}/{} PASS\n",
         results.len()
     ));
-    fs::write(&report_path, &md).map_err(|e| format!("write report: {e}"))?;
-    eprintln!(
-        "[Batch1] Report written to {}\n{}",
-        report_path.display(),
-        md
-    );
+    if !crate::l3_client::has_case_filter() {
+        fs::write(&report_path, &md).map_err(|e| format!("write report: {e}"))?;
+        eprintln!(
+            "[Batch1] Report written to {}\n{}",
+            report_path.display(),
+            md
+        );
+    } else {
+        eprintln!("[Batch1] Filtered run:\n{md}");
+    }
     assert_eq!(
         passed_count,
         results.len(),

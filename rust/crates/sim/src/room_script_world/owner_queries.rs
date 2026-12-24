@@ -129,7 +129,13 @@ impl RoomScriptWorld<'_> {
         applied
     }
 
-    pub(super) fn owner_queue_blink(&mut self, site: Site, frame: u32, distance: f64) -> bool {
+    pub(super) fn owner_queue_blink(
+        &mut self,
+        site: Site,
+        frame: u32,
+        distance: f64,
+        duration_secs: f64,
+    ) -> bool {
         if !self.is_owner_site(site)
             || self
                 .vitals_comp()
@@ -164,11 +170,19 @@ impl RoomScriptWorld<'_> {
             forward
         };
         let delta = [dir[0] * distance, 0.0, dir[2] * distance];
+        let _ = duration_secs;
         let Some(displacement) = SweptDisplacement::new(delta) else {
             return false;
         };
-        self.owner_queue_scripted_motion(site, frame, ScriptedMotion::Sweep(displacement))
-            == Some(true)
+        let queued =
+            self.owner_queue_scripted_motion(site, frame, ScriptedMotion::Sweep(displacement))
+                == Some(true);
+        if queued {
+            if let Some(pose) = self.pose_mut() {
+                pose.blink_sweep = None;
+            }
+        }
+        queued
     }
 
     pub(super) fn owner_queue_scripted_motion(
@@ -581,6 +595,7 @@ impl RoomScriptWorld<'_> {
         end_offset: Option<[f64; 3]>,
         local_space: bool,
         radius: f64,
+        sight_origin: Option<[f64; 3]>,
         visible: bool,
         filter: &Json,
     ) -> Option<Vec<TrackedTarget>> {
@@ -650,7 +665,9 @@ impl RoomScriptWorld<'_> {
         {
             let target = frame.actor_target_pose(candidate.entity, candidate.position);
             let distance = target.surface_distance(start, end);
-            if distance <= radius && (!visible || frame.aim_point_visible(start, target)) {
+            if distance <= radius
+                && (!visible || frame.aim_point_visible(sight_origin.unwrap_or(start), target))
+            {
                 matches.push((distance, candidate.entity));
             }
         }

@@ -329,7 +329,7 @@ pub fn run_live_batch3_cc_cleanse_and_sustain() -> Result<PathBuf, String> {
     let mut results: Vec<CaseResult> = Vec::new();
 
     // 1. B3-ANA-KIT-01: Sleep Dart + Biotic Grenade (anti-heal) + Rifle DoT (no crit)
-    {
+    if crate::l3_client::case_enabled("B3-ANA-KIT-01") {
         let (_srv, dbg, _lob, mut host, mut guest, h_body, g_body, hp, gp) = spawn_duel(
             &tmp,
             &runtime_dir,
@@ -441,7 +441,7 @@ pub fn run_live_batch3_cc_cleanse_and_sustain() -> Result<PathBuf, String> {
     }
 
     // 2. B3-MEI-CC-01: LMB freeze + RMB icicle (75 body)
-    {
+    if crate::l3_client::case_enabled("B3-MEI-CC-01") {
         let (_srv, dbg, _lob, mut host, mut guest, h_body, g_body, hp, gp) = spawn_duel(
             &tmp,
             &runtime_dir,
@@ -479,8 +479,64 @@ pub fn run_live_batch3_cc_cleanse_and_sustain() -> Result<PathBuf, String> {
         let g_hp1 = query_actor_val(dbg, g_body)
             .and_then(|a| a["health"].as_f64())
             .unwrap_or(g_hp0);
-        let pass = saw_stun && g_hp1 < g_hp0 - 15.0;
-        let note = format!("frozen_stun={saw_stun} soldier_hp={g_hp0:.0}->{g_hp1:.0}");
+        let pass_lmb = saw_stun && g_hp1 < g_hp0 - 15.0;
+        let _ = h_body;
+
+        // Sub-check: Mei Q Blizzard (Snowball 0x0400000000000946 stops on floor, Comp 26 caster team, freezes)
+        const SNOWBALL_DEF: u64 = 0x0400_0000_0000_0946;
+        let (_qsrv, qdbg, _qlob, mut qhost, mut qguest, _qh, qg, qhp, qgp) = spawn_duel(
+            &tmp,
+            &runtime_dir,
+            &lobby_schemas,
+            &game_schemas,
+            "mei_ult",
+            3209,
+            4.0,
+            MEI_GUID,
+            SOLDIER_GUID,
+            true,
+        )?;
+        let (qyaw, qpitch) = aim_body(qhp, qgp, 1.4, 0.2);
+        pump_ticks_pair(
+            &mut qhost,
+            &mut qguest,
+            6,
+            (BTN_ULTIMATE, 0, 0, qyaw, qpitch),
+            (0, 0, 0, 0, 0),
+        )?;
+        let mut q_saw_stun = false;
+        let mut snowball_team_ok = false;
+        for _ in 0..32 {
+            pump_ticks_pair(
+                &mut qhost,
+                &mut qguest,
+                10,
+                (0, 0, 0, qyaw, qpitch),
+                (0, 0, 0, 0, 0),
+            )?;
+            if let Some(sb) = qhost
+                .telemetry
+                .entities
+                .values()
+                .find(|e| e.definition == Some(SNOWBALL_DEF as u32))
+            {
+                if let Some(t) = sb.team_filter {
+                    let team_bits = (t >> 23) & 0x1FF;
+                    snowball_team_ok = team_bits != 0 && sb.team.is_some();
+                }
+            }
+            if query_actor_val(qdbg, qg)
+                .and_then(|a| a["stunned"].as_bool())
+                .unwrap_or(false)
+            {
+                q_saw_stun = true;
+                break;
+            }
+        }
+        let pass = pass_lmb && q_saw_stun && snowball_team_ok;
+        let note = format!(
+            "frozen_stun={saw_stun} soldier_hp={g_hp0:.0}->{g_hp1:.0} blizzard_stun={q_saw_stun} sb_team_ok={snowball_team_ok}"
+        );
         eprintln!(
             "[Batch3] B3-MEI-CC-01: {} {note}",
             if pass { "PASS" } else { "LOGIC_FAIL" }
@@ -488,17 +544,16 @@ pub fn run_live_batch3_cc_cleanse_and_sustain() -> Result<PathBuf, String> {
         results.push(CaseResult {
             id: "B3-MEI-CC-01",
             hero: "mei",
-            l1: format!("frozen={saw_stun}"),
-            l2: format!("hp={g_hp0:.0}->{g_hp1:.0}"),
+            l1: format!("frozen={saw_stun} sb_team_ok={snowball_team_ok}"),
+            l2: format!("hp={g_hp0:.0}->{g_hp1:.0} blizzard_stun={q_saw_stun}"),
             verdict: if pass { "PASS" } else { "LOGIC_FAIL" },
             note,
             passed: pass,
         });
-        let _ = h_body;
     }
 
     // 3. B3-SOMBRA-KIT-01: EMP breaks Reinhardt barrier & strips shields + Translocator E
-    {
+    if crate::l3_client::case_enabled("B3-SOMBRA-KIT-01") {
         let (_srv, dbg, _lob, mut host, mut guest, h_body, g_body, hp, gp) = spawn_duel(
             &tmp,
             &runtime_dir,
@@ -565,7 +620,7 @@ pub fn run_live_batch3_cc_cleanse_and_sustain() -> Result<PathBuf, String> {
     }
 
     // 4. B3-HOG-KIT-01: Take a Breather DR=0.5 + Chain Hook / Whole Hog
-    {
+    if crate::l3_client::case_enabled("B3-HOG-KIT-01") {
         let (_srv, dbg, _lob, mut host, mut guest, h_body, g_body, hp, gp) = spawn_duel(
             &tmp,
             &runtime_dir,
@@ -642,7 +697,7 @@ pub fn run_live_batch3_cc_cleanse_and_sustain() -> Result<PathBuf, String> {
     }
 
     // 5. B3-BRIG-SUP-01: Rally temporary_armor capped <= 100 + Whip Shot
-    {
+    if crate::l3_client::case_enabled("B3-BRIG-SUP-01") {
         let (_srv, dbg, _lob, mut host, mut guest, h_body, g_body, hp, gp) = spawn_duel(
             &tmp,
             &runtime_dir,
@@ -698,7 +753,7 @@ pub fn run_live_batch3_cc_cleanse_and_sustain() -> Result<PathBuf, String> {
     }
 
     // 6. B3-MOIRA-KIT-01: RMB drain beam deals damage + LShift Fade invulnerable
-    {
+    if crate::l3_client::case_enabled("B3-MOIRA-KIT-01") {
         let (_srv, dbg, _lob, mut host, mut guest, h_body, g_body, hp, gp) = spawn_duel(
             &tmp,
             &runtime_dir,
@@ -777,7 +832,7 @@ pub fn run_live_batch3_cc_cleanse_and_sustain() -> Result<PathBuf, String> {
     }
 
     // 7. B3-REAPER-KIT-01: Wraith Form + Shadow Step + Death Blossom blocked by barrier
-    {
+    if crate::l3_client::case_enabled("B3-REAPER-KIT-01") {
         let (_srv, dbg, _lob, mut host, mut guest, h_body, g_body, hp, gp) = spawn_duel(
             &tmp,
             &runtime_dir,
@@ -831,7 +886,7 @@ pub fn run_live_batch3_cc_cleanse_and_sustain() -> Result<PathBuf, String> {
     }
 
     // 8. B3-TRACER-KIT-01: Right-strafe Blink + Pulse Bomb (350 dmg + explosion coord)
-    {
+    if crate::l3_client::case_enabled("B3-TRACER-KIT-01") {
         let (_srv, dbg, _lob, mut host, mut guest, h_body, g_body, hp, gp) = spawn_duel(
             &tmp,
             &runtime_dir,
@@ -927,6 +982,7 @@ pub fn run_live_batch3_cc_cleanse_and_sustain() -> Result<PathBuf, String> {
         });
     }
 
+    results.retain(|r| crate::l3_client::case_enabled(r.id));
     let l3_map = crate::l3_client::run_batch3_l3_map();
     let mut l3_col: Vec<String> = Vec::with_capacity(results.len());
     for r in &mut results {
@@ -965,8 +1021,12 @@ pub fn run_live_batch3_cc_cleanse_and_sustain() -> Result<PathBuf, String> {
         ));
     }
     md.push_str(&format!("\n**Summary**: {passed}/{total} PASS\n"));
-    fs::write(&report_path, &md).map_err(|e| format!("write report: {e}"))?;
-    eprintln!("[Batch3] Report written to {}\n{md}", report_path.display());
+    if !crate::l3_client::has_case_filter() {
+        fs::write(&report_path, &md).map_err(|e| format!("write report: {e}"))?;
+        eprintln!("[Batch3] Report written to {}\n{md}", report_path.display());
+    } else {
+        eprintln!("[Batch3] Filtered run:\n{md}");
+    }
     assert_eq!(
         passed, total,
         "Batch 3 hard-asserted suite had failures: {passed}/{total}"

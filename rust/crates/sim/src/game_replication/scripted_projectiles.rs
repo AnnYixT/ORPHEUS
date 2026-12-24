@@ -528,6 +528,8 @@ mod tests {
                 lifetime_ticks: 10,
                 skip_owner: false,
                 script_actor: None,
+                team: None,
+                pet_owner: None,
             })),
         };
 
@@ -1058,6 +1060,8 @@ mod tests {
                     lifetime_ticks: 30,
                     skip_owner: false,
                     script_actor: None,
+                    team: None,
+                    pet_owner: None,
                 })),
             }
         };

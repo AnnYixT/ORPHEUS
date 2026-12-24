@@ -709,6 +709,10 @@ pub fn run_live_batch2_barriers_and_absorbs() -> Result<PathBuf, String> {
         let bar = bar
             .into_iter()
             .find(|b| barrier_belongs_to_player(b, h_body, h_ctrl));
+        let bar_def = bar
+            .as_ref()
+            .and_then(|b| b["definition"].as_u64())
+            .unwrap_or(0);
         let bar_hp0 = bar
             .as_ref()
             .and_then(|b| b["health"].as_f64())
@@ -737,9 +741,13 @@ pub fn run_live_batch2_barriers_and_absorbs() -> Result<PathBuf, String> {
             .as_ref()
             .and_then(|a| a["cc_immune"].as_bool())
             .unwrap_or(false);
-        let pass = bar_hp0 >= 550.0 && in_mult <= 0.65 && cc_imm;
+        const ORISA_BARRIER_DEF: u64 = 0x0400_0000_0000_14A1;
+        let def_ok = bar_def == ORISA_BARRIER_DEF;
+        let pass = def_ok && bar_hp0 >= 550.0 && in_mult <= 0.65 && cc_imm;
         let verdict = if pass { "PASS" } else { "LOGIC_FAIL" };
-        let note = format!("bar_hp={bar_hp0:.0} in_dmg_mult={in_mult:.2} cc_immune={cc_imm}");
+        let note = format!(
+            "def=0x{bar_def:x} bar_hp={bar_hp0:.0} in_dmg_mult={in_mult:.2} cc_immune={cc_imm}"
+        );
         eprintln!("[Batch2] B2-ORISA-BARRIER-01: {verdict} {note}");
         results.push(CaseResult {
             id: "B2-ORISA-BARRIER-01",
@@ -1202,6 +1210,7 @@ pub fn run_live_batch2_barriers_and_absorbs() -> Result<PathBuf, String> {
     }
 
     let _ = PR_OPEN_SPOT;
+    results.retain(|r| crate::l3_client::case_enabled(r.id));
     let l3_map = crate::l3_client::run_batch2_l3_map();
     let mut l3_col: Vec<String> = Vec::with_capacity(results.len());
     for r in &mut results {
@@ -1239,8 +1248,12 @@ pub fn run_live_batch2_barriers_and_absorbs() -> Result<PathBuf, String> {
         ));
     }
     md.push_str(&format!("\n**Summary**: {passed}/{total} PASS\n"));
-    fs::write(&report_path, &md).map_err(|e| format!("write report: {e}"))?;
-    eprintln!("[Batch2] Report written to {}\n{md}", report_path.display());
+    if !crate::l3_client::has_case_filter() {
+        fs::write(&report_path, &md).map_err(|e| format!("write report: {e}"))?;
+        eprintln!("[Batch2] Report written to {}\n{md}", report_path.display());
+    } else {
+        eprintln!("[Batch2] Filtered run:\n{md}");
+    }
 
     assert_eq!(
         passed, total,
