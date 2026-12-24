@@ -55,33 +55,43 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git fetch origin --tags
 
-          # Determine highest existing SemVer across Cargo.toml and v*.*.* tags
+          # Determine highest existing SemVer across v*.*.* tags vs Cargo.toml
           toml_ver=$(awk '/^\[workspace\.package\]/{in_sec=1;next} /^\[/{in_sec=0} in_sec && /^version *= *"/{gsub(/.*"|".*/,""); print; exit}' Cargo.toml)
-          max_ver="$toml_ver"
+          max_tag_ver="0.0.0"
           for t in $(git tag -l 'v[0-9]*.[0-9]*.[0-9]*'); do
             v="${t#v}"
-            if [[ "$(printf '%s\n%s\n' "$max_ver" "$v" | sort -V | tail -n1)" == "$v" ]]; then
-              max_ver="$v"
+            if [[ "$(printf '%s\n%s\n' "$max_tag_ver" "$v" | sort -V | tail -n1)" == "$v" ]]; then
+              max_tag_ver="$v"
             fi
           done
 
-          IFS='.' read -r major minor patch <<< "$max_ver"
-          bump="${INPUT_BUMP:-patch}"
-          if [[ "${HEAD_MSG:-}" == *"[bump:major]"* ]]; then
-            bump="major"
-          elif [[ "${HEAD_MSG:-}" == *"[bump:minor]"* ]]; then
-            bump="minor"
+          if [[ -z "${INPUT_BUMP:-}" && "$toml_ver" != "$max_tag_ver" && "$(printf '%s\n%s\n' "$max_tag_ver" "$toml_ver" | sort -V | tail -n1)" == "$toml_ver" ]]; then
+            new_ver="$toml_ver"
+            echo "Using bumped Cargo.toml version: ${max_tag_ver} -> ${new_ver}"
+          else
+            max_ver="$max_tag_ver"
+            if [[ "$(printf '%s\n%s\n' "$max_ver" "$toml_ver" | sort -V | tail -n1)" == "$toml_ver" ]]; then
+              max_ver="$toml_ver"
+            fi
+            IFS='.' read -r major minor patch <<< "$max_ver"
+            bump="${INPUT_BUMP:-patch}"
+            if [[ "${HEAD_MSG:-}" == *"[bump:major]"* ]]; then
+              bump="major"
+            elif [[ "${HEAD_MSG:-}" == *"[bump:minor]"* ]]; then
+              bump="minor"
+            fi
+
+            case "$bump" in
+              major) major=$((major + 1)); minor=0; patch=0 ;;
+              minor) minor=$((minor + 1)); patch=0 ;;
+              *)     patch=$((patch + 1)) ;;
+            esac
+
+            new_ver="${major}.${minor}.${patch}"
+            echo "Auto-tagging ORPHEUS release: ${max_ver} -> ${new_ver}"
           fi
-
-          case "$bump" in
-            major) major=$((major + 1)); minor=0; patch=0 ;;
-            minor) minor=$((minor + 1)); patch=0 ;;
-            *)     patch=$((patch + 1)) ;;
-          esac
-
-          new_ver="${major}.${minor}.${patch}"
           new_tag="v${new_ver}"
-          echo "Auto-tagging ORPHEUS release: ${max_ver} -> ${new_ver} (${new_tag}) at ${GITHUB_SHA}"
+          echo "Tagging ${new_tag} at ${GITHUB_SHA}"
 
           # Tag the merged commit directly (compatible with branch protection on refs/heads/main)
           git tag -a "${new_tag}" "${GITHUB_SHA}" -m "ORPHEUS ${new_tag}"
@@ -167,10 +177,39 @@ jobs:
             '.\orpheus.exe play --game "D:\Overwatch" --windowed --debug-port 3726 --debug-control',
             '```'
           )
+          if (Test-Path "CHANGELOG.md") {
+            $clLines = Get-Content -LiteralPath "CHANGELOG.md" -Encoding utf8
+            $escapedTag = [regex]::Escape($tag)
+            $inSection = $false
+            $sectionLines = New-Object System.Collections.Generic.List[string]
+            foreach ($line in $clLines) {
+              if ($line -match "^## $escapedTag\b") {
+                $inSection = $true
+                continue
+              }
+              if ($inSection -and ($line -match '^## ')) {
+                break
+              }
+              if ($inSection) {
+                $sectionLines.Add($line)
+              }
+            }
+            if ($sectionLines.Count -gt 0) {
+              $lines += @(
+                "",
+                "---",
+                "",
+                "## Release Notes / 更新日志",
+                ""
+              )
+              $lines += $sectionLines
+            }
+          }
           Set-Content -Path $notesPath -Value ($lines -join "`n") -Encoding utf8
           gh release view "$tag" *> $null
           if ($LASTEXITCODE -eq 0) {
             gh release upload "$tag" "$env:ZIP_PATH" "$env:SHA_PATH" --clobber
+            gh release edit "$tag" --notes-file "$notesPath"
           } else {
             gh release create "$tag" "$env:ZIP_PATH" "$env:SHA_PATH" `
               --target "$env:RELEASE_COMMIT" `

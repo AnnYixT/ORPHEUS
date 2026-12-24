@@ -4,6 +4,39 @@ This log records tested changes and their acceptance status. Entries are grouped
 
 ## Unreleased
 
+## v0.2.0 (2026-12-24)
+
+### Core Engine & Retail `104319` Client Alignment (`G1–G8`, Waves 1–5)
+- **Contact-body & corner stalling (`G1`):** Separated enemy/bot soft and cap constraints from wall plane clipping so large-radius heroes (`r=0.7m`) no longer stall against bot+wall corners; restricted rising-blocker lift to real ice-wall pillars while preserving hemisphere and ceiling checks.
+- **Movement reconciliation & wire encoding (`G2–G3`):** Fixed `ch3 +28` (`speed_scale`) so locally predicted `STU_316CFEF2` speed modifiers are not double-applied, and removed the `ACK_LEAD=2` / `frame <= tick` deadlock that permanently dropped `ch3` corrections when `input_lead > 2`.
+- **Shared StateScript & motion primitives (`G4–G7`):** Fixed `STU_D32169F6` from authored forward to entity UP (`[0,1,0]` / surface normal), read surface-normal/radius offsets on `STUStatescriptStateMoveTo`, aligned knockback impulse & ground-friction timing, added Modifier Slot `27` (WASD disable), fixed batched scripted-motion framing, and cleared residual velocity / recall history on Lua `Teleport`.
+- **Projectiles, Wrecking Ball & D.Va (`G8`):** Persistent sticky-wall mines no longer unconditionally stop their controller on wall attach; refined Wrecking Ball tether tangential momentum and `BallRoll` wall-impact angles; wired `pet_owner()` so D.Va's mech delivers `Component 72` ownership cleanly and isolated `temporary_control` frame ordering.
+
+### Hero Gameplay & Practice Range Parity (30/31 Live L3 Conformance PASS)
+- **UI & Practice Range (`ui_and_mobility`):** Guarded outdoor `H`-key hero-select so it cannot open/freeze outside spawn rooms, fixed 2F spawn-room hero-select coverage, fixed outdoor hero-swap target behavior, and aligned training-bot hit audio.
+- **Mobility & Knockback (`ui_and_mobility`):** Fixed Doomfist ground Seismic Slam (`B1-DF-SLAM-GND-01` PASS: `mean=3.3cm, max=79.1cm`) and Rocket Punch knockback/contact (`B1-DF-PUNCH-KB-01` PASS: `3.09m/3.09m`, issues `#232` & `#217`); added Reinhardt Charge `A`/`D` steering and pin; fixed Junkrat Frag indirect splash damage, Concussion Mine wall-sticking without tumbling, Steel Trap, and RIP-Tire detonation/camera.
+- **Barriers, Walls & Absorbs (`barriers_and_absorbs` — 11/11 PASS):** Fixed Reinhardt, Orisa (decoupled from Ana Biotic Grenade), Sigma, Winston, Brigitte, and Symmetra barriers; Mei Ice Wall `E` preview and 5-pillar spawn; D.Va Defense Matrix; Genji Deflect ownership flip; Sigma Kinetic Grasp; and Zarya bubbles.
+- **CC, Cleanse & Sustain (`cc_cleanse_and_sustain` — 7/8 L3 PASS, 8/8 L1/L2 PASS):** Fixed Mei primary slow-to-freeze (`1.3s`), Cryo-Freeze `LShift`, Blizzard team VFX and freeze, Sombra Translocator/Hack, Moira Fade, Reaper Wraith, Ana Sleep Dart / Biotic Grenade / DoT, and Tracer Blink / Recall / Pulse Bomb.
+  - *Known remaining gap (honestly tracked):* `B3-MEI-CC-01` L3 Cryo-Freeze client-side `STUContactSetComponent` pushout (`mean=9.7cm, max=120.5cm`); L1+L2 assertions pass without loosening any threshold.
+
+### Two-Tier Conformance Suite, Golden Traces & Repository Cleanup
+- **Test tiering & Golden Traces:** Split conformance into (1) headless GitHub CI tests (`golden_trace_offline_client_prediction_regression`, protocol/V2 coverage) and (2) local `#[ignore]` live-client L3 suites under `rust/tests/conformance/suites/` backed by the reusable `rust/tests/conformance/live_harness.rs` API. Added 6 pure-data Golden Trace fixtures in `fixtures/conformance/golden_traces/` (zero copyright assets).
+- **Guardrails & CI:** Added `--all-targets --no-run` compile checks in `.github/workflows/public-checks.yml`, required `golden_trace_offline_client_prediction_regression`, and added `no_legacy_batch_or_three_way_conformance_remains` and `golden_traces_are_pure_data_and_valid` to `code_quality_gates` (now **16/16**).
+- **Cleanup & branch transition:** Removed 10 obsolete 3-way / `tier*_v1` conformance files, merged `feat/memcpy-unified` with 7/7 CI green, archived 11 obsolete remote branches as `archive/<branch>` tags before deleting them, and transitioned the default branch from `rust` to `main`.
+
+---
+
+### 中文更新说明（v0.2.0）
+- **核心引擎与 `104319` 客户端预测对齐（`G1–G8`，Wave 1–5）：** 修复大体型英雄贴墙+机器人夹角卡死、`ch3 +28` 移速双算、`ACK_LEAD=2` 回正死锁、`STU_D32169F6` 上向量、`MoveTo` 表面偏移、击退冲量/地面摩擦时序、Modifier Slot `27`、Teleport 残留清除、黏墙投射物不误停控制器，以及破坏球绳索切向动量/撞墙角度和 D.Va 机甲 `Component 72` 归属。
+- **英雄技能与靶场实机对齐（30/31 项 L3 实机 PASS）：**
+  - **界面与靶场：** 禁止重生室外按 `H` 打开/卡死换人界面，修复重生室二楼换人区域、室外换人靶子与机器人受击音效。
+  - **位移与击退：** 修复末日铁拳地面 `E`（`mean=3.3cm, max=79.1cm`）与右键击退/判定（`3.09m/3.09m`，关联 `#232`、`#217`）；补齐大锤冲锋 `A`/`D` 微调转向与撞墙；修复狂鼠左键溅射伤害、地雷黏墙不翻滚、夹子与轮胎引爆/视角。
+  - **屏障、冰墙与吸收（11/11 PASS）：** 修复大锤/奥丽莎（解除与安娜生物手雷错误绑定）/西格玛/温斯顿/布丽吉塔/秩序之光屏障、小美冰墙 `E` 预览与 5 根冰柱生成、D.Va 矩阵、源氏反弹归属翻转、西格玛动能俘获与查莉娅护盾。
+  - **控制、净化与续航（7/8 L3 PASS，8/8 L1/L2 PASS）：** 修复小美左键减速至 `1.3s` 冻结、`LShift` 冰箱、暴风雪敌我特效与冻结、黑影信标/黑客、莫伊拉消散、死神幽灵、安娜睡针/禁疗/持续伤害、猎空闪回/脉冲炸弹。仅 `B3-MEI-CC-01` 的 L3 冰箱客户端碰撞推开（`mean=9.7cm, max=120.5cm`）如实保留待后续修复，未放宽任何断言阈值。
+- **双层测试架构、Golden Trace 与仓库清理：** 拆分云端无客户端 CI 与本地 `#[ignore]` 实机测试（`live_harness.rs` + `rust/tests/conformance/suites/`），新增 6 份纯数据 Golden Trace 离线回归样本；清理 10 个废弃三端/`tier*_v1` 文件；`code_quality_gates` 扩充至 **16/16**；合并 `feat/memcpy-unified`（CI 7/7 绿），11 个历史远端分支打 `archive/<分支>` 标签备份后清理，主分支切换为 `main`。
+
+### Previous Unreleased Notes (carried into v0.2.0)
+
 - Fix missed Rocket Punch contacts on selectable Practice Range targets. Keep observer health in sync with settled damage and preserve the selected hero's health pools and identity across respawns.
 
 - **fix(npc): admit authored velocity operations on every live scene enemy, not only in Junkenstein mode (issue #217):** Doomfist Uppercut (hero graph `0x0DD8`) plays the knockback status graph `0x0E7D` on each Practice Range training bot, but the NPC pair host gated every `STU_FF3471E9` velocity operation behind Junkenstein mode. On the strict scene-enemy VM the graph's velocity node fell through to `UnsupportedAction("STU_FF3471E9")`, `commit_status_change` aborted the whole status attach, and the knockback never applied — the console spammed one failure line per bot per attempt and Uppercut/Rocket Punch failed to launch or displace training bots. The combat consumer already drains `control_records.velocity_changes` for every scene enemy each tick regardless of the room mode, so the admission is now mode-independent at the subject's own site; the vertical-impulse and scalar-edit velocity shapes gained matching NPC pair paths so all four `STU_FF3471E9` entry points behave uniformly. Pinned by the Rust-only fixture `fixtures/behavior/npc-status-velocity-admission-v1.json` and the updated `shared_flashbang_velocity_action_contract` (non-Junkenstein admission).
